@@ -183,6 +183,7 @@ fn a_world_whose_dimension_is_already_parked_is_refused_before_startup_changes_a
             );
             let request = crate::game::world_loading::WorldRequest {
                 owner: None,
+                safe_mode: false,
                 chunk_reports: sunrise_sim::chunk_io::PROCESS_REPORTS.clone(),
                 stem_order: None,
                 save_root: dir.path().to_path_buf(),
@@ -210,6 +211,94 @@ fn a_world_whose_dimension_is_already_parked_is_refused_before_startup_changes_a
 
 #[test]
 #[ignore = "daily"]
+fn a_world_whose_data_packs_fail_to_load_opens_in_safe_mode_and_keeps_its_packs() {
+    use sunrise_gameplay_common::game::function_pack_stack::PacksRefused;
+
+    // The world it opens publishes its levels for the whole process.
+    if sunrise_gameplay_common::game::test_fixtures::run_fresh_cases(
+        "game::server_side::levels::level_open_tests::a_world_whose_data_packs_fail_to_load_opens_in_safe_mode_and_keeps_its_packs",
+        "SUNRISE_SAFE_MODE_OPEN_CHILD",
+        &["open"],
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    for (path, text) in [
+        (
+            "datapacks/broken/pack.mcmeta",
+            r#"{"pack":{"description":"","min_format":121,"max_format":121}}"#,
+        ),
+        ("datapacks/broken/data/test/enchantment/bad.json", "{}"),
+        (
+            "datapacks/off/pack.mcmeta",
+            r#"{"pack":{"description":"","min_format":121,"max_format":121}}"#,
+        ),
+        (
+            "datapacks.json",
+            r#"{"enabled":["vanilla","file/broken"],"disabled":["file/off"]}"#,
+        ),
+    ] {
+        let path = world.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let settings = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(world.join("datapacks.json")).unwrap()).unwrap()
+    };
+    let saved = settings();
+    with_game(|game| {
+        game.with_turn(|game, lp| {
+            let mut request = crate::game::world_loading::WorldRequest::new(
+                "broken",
+                Some("broken"),
+                Some(1),
+                false,
+                None,
+                game.common.level.rule_registry.clone(),
+            )
+            .unwrap();
+            request.save_root = world.to_path_buf();
+            let mut safe = crate::game::world_loading::WorldRequest::new(
+                "broken",
+                Some("broken"),
+                Some(1),
+                false,
+                None,
+                game.common.level.rule_registry.clone(),
+            )
+            .unwrap();
+            safe.save_root = world.to_path_buf();
+            safe.safe_mode = true;
+
+            let prepared = game.prepare_world_and_rules(request).unwrap();
+            let Err(error) = game.finish_open_world(lp, prepared) else {
+                panic!("a world with a broken enchantment opened");
+            };
+            assert!(error.is::<PacksRefused>(), "{error}");
+            assert_eq!(settings(), saved);
+
+            let prepared = game.prepare_world_and_rules(safe).unwrap();
+            let stack = game.finish_open_world(lp, prepared).unwrap();
+            assert!(stack.builtin.is_some());
+            assert_eq!(stack.enabled, ["vanilla"]);
+            assert_eq!(game.server.fns.0.enabled(), ["vanilla"]);
+        });
+    });
+    // Nothing is disabled for good: the next open finds both packs new and turns them on.
+    assert_eq!(
+        settings(),
+        serde_json::json!({"enabled": ["vanilla"], "disabled": []})
+    );
+    let packs = sunrise_level::datapack::discover(world);
+    assert_eq!(
+        sunrise_level::datapack::enabled_ids(world, &packs, &[]),
+        ["file/broken", "file/off"]
+    );
+}
+
+#[test]
+#[ignore = "daily"]
 fn a_world_whose_spawn_dimension_is_parked_is_refused_before_startup_publishes_anything() {
     let dir = tempfile::tempdir().unwrap();
     let sentinel = sunrise_core::LevelKey::parse("test:sentinel").unwrap();
@@ -230,6 +319,7 @@ fn a_world_whose_spawn_dimension_is_parked_is_refused_before_startup_publishes_a
             );
             let request = crate::game::world_loading::WorldRequest {
                 owner: None,
+                safe_mode: false,
                 chunk_reports: sunrise_sim::chunk_io::PROCESS_REPORTS.clone(),
                 stem_order: None,
                 save_root: dir.path().to_path_buf(),
@@ -346,6 +436,40 @@ fn read_raids_for_loads_target_dimension_raids_while_placeholder_is_active() {
             game.read_raids_for(lp, Dim::Nether);
             assert_eq!(lp.lv.raiding.loaded, Some(Dim::Nether));
             assert_eq!(lp.lv.raiding.raids.next_id, 77);
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn openings_of_one_world_seed_share_terrain_but_not_level_randoms() {
+    use sunrise_core::random::RandomSource;
+    use sunrise_level::random_source::{record_seeds, replay_seeds, unique_seed};
+    with_game(|game| {
+        game.with_turn(|game, lp| {
+            let open = |game: &mut crate::game::ServerGame<'_>| {
+                let record = game.open_level(lp, Dim::Nether).unwrap();
+                let mut random = record.common.world.random.get().clone();
+                let terrain = record.common.end.locator().expect("a noise level");
+                (
+                    random.next_long(),
+                    record.common.block_ticks.random_tick_value,
+                    terrain.region_random(3, 5).long(),
+                )
+            };
+            let (first, second) = (open(game), open(game));
+            assert_ne!(first.0, second.0, "Level.random");
+            assert_ne!(first.1, second.1, "Level.randValue");
+            assert_eq!(first.2, second.2, "terrain follows the world seed");
+
+            let (seed, seeds) = record_seeds(unique_seed);
+            let replayed = replay_seeds(seeds.clone(), || open(game));
+            assert!(seeds.complete(), "Level.randValue takes no unique seed");
+            let mut random = sunrise_core::random::LegacyRandom::new(seed);
+            assert_eq!(replayed.0, random.next_long(), "Level.random's one seed");
+
+            game.common.level.seed ^= 1;
+            assert_ne!(open(game).2, first.2);
         });
     });
 }

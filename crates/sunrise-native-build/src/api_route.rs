@@ -79,6 +79,7 @@ pub(super) fn compile(
         );
         let (rlib, _) = prebuilt::compile_mod(
             project,
+            sdk,
             &declared[index],
             out,
             search,

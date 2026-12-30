@@ -56,8 +56,9 @@ Usage: sunrise-server [--dir DIR] <command>
               The settings in server.toml
   config set KEY=VALUE... [--json]
               Change settings (for example world.difficulty=hard server.max_players=10), checked first;
-              a running server takes the difficulty, default game mode and whitelist at once, the rest
-              at its next start
+              a running server applies difficulty, default game mode, whitelist, the message of the day and
+              player limit at once; backup and update settings are live through the supervisor. The rest
+              apply at the next start
   import FILE Write server.toml from a vanilla server.properties
   engine-command [--json]
               The game command `run` would start here (program, arguments, folder, environment and

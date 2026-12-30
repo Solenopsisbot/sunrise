@@ -144,3 +144,49 @@ fn fake_host_resolves_block_entity_part_holder_and_rejects_stale_or_other_level(
         Err(crate::PartStateError::Stale)
     );
 }
+
+#[test]
+fn fake_living_declines_broadcast_item_break() {
+    use crate::prelude::ItemsHost;
+    let mut host = FakeHost::new();
+    let id = crate::Identifier::parse("minecraft:diamond_pickaxe").unwrap();
+    host.registries.resolve_items([id.clone()]).unwrap();
+    let stack = crate::ItemStack::new(host.item_key(&id).unwrap(), 1).unwrap();
+    let living = crate::LivingRef::new(crate::EntityRef::new(
+        host.level.level().epoch(),
+        crate::EntityId::new(7).unwrap(),
+        crate::Incarnation::ENTITY,
+    ));
+    assert!(!living.broadcast_item_break(&mut host, crate::EquipmentSlot::MainHand, &stack));
+}
+
+#[test]
+fn known_uuid_reads_current_and_refuses_stale_zero_and_unavailable() {
+    use crate::host::entities::EntitiesHost;
+    let mut host = FakeHost::new();
+    host.join(111, 10);
+    host.join(0, 11);
+    host.level.entity(20, "minecraft:pig").uuid = 222;
+    host.level.entity(21, "minecraft:pig").uuid = 0;
+    let player = host.entity(10).unwrap();
+    assert_eq!(player.known_uuid(&host), Some(111));
+    let stale_incarnation = crate::EntityRef::new(
+        player.epoch(),
+        player.id(),
+        crate::Incarnation::new(2).unwrap(),
+    );
+    assert_eq!(stale_incarnation.known_uuid(&host), None);
+    let stale_epoch = crate::EntityRef::new(
+        crate::WorldEpoch::new(player.epoch().get() + 1),
+        player.id(),
+        player.incarnation(),
+    );
+    assert_eq!(stale_epoch.known_uuid(&host), None);
+    assert_eq!(host.entity(11).unwrap().known_uuid(&host), None);
+    assert_eq!(host.entity(20).unwrap().known_uuid(&host), Some(222));
+    assert_eq!(host.entity(21).unwrap().known_uuid(&host), None);
+    struct Bare;
+    impl crate::Host for Bare {}
+    crate::impl_host_areas!(Bare);
+    assert_eq!(player.known_uuid(&Bare), None);
+}

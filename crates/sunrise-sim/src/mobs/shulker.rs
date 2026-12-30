@@ -866,6 +866,8 @@ impl ProjectileWorld for Probe<'_, '_> {
             self.w.world,
             self.w.collision,
             sunrise_core::position::BlockPos::new(p[0], p[1], p[2]),
+            // The bullet being aimed is given its id when it is spawned.
+            sunrise_world::entity_obstruction::EntityIdentity(0),
             entity_y,
         )
     }

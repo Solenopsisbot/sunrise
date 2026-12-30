@@ -336,8 +336,8 @@ fn after_tick<S: BlockEntityTickSlot>(
 }
 
 impl ServerGame<'_> {
-    /// Builds the block entity state, container, fluid, and energy tables together so an early caller never leaves only the state table populated.
-    pub(in crate::game) fn ensure_block_entity_tables(
+    /// Build the ticking states on first use.
+    pub(in crate::game) fn ensure_ticking_states(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
     ) {
@@ -345,16 +345,6 @@ impl ServerGame<'_> {
             return;
         }
         self.bind_server_ticking_states(lp);
-        let containers = self.native_containers();
-        lp.common
-            .lv
-            .world
-            .block_entities
-            .set_mod_containers(containers);
-        let fluids = self.native_fluid_tables();
-        lp.common.lv.world.block_entities.set_mod_fluids(fluids);
-        let energy = self.native_energy_tables();
-        lp.common.lv.world.block_entities.set_mod_energy(energy);
     }
     /// The published loop `block_entities.tick` (`published_loops.rs`): with no
     /// `[[native.loop]]` mod its slot is `()`, and a mod build installs its own copy of this
@@ -398,7 +388,7 @@ impl ServerGame<'_> {
         this.tick_craft_table(lp);
         this.tick_container_reach(lp);
         this.ensure_stateful_entity_table(lp);
-        this.ensure_block_entity_tables(lp);
+        this.ensure_ticking_states(lp);
         // Only lingering cooldowns are dropped; a hopper that ticks checks
         // its own block. Once a second is soon enough for the rest.
         if this.common.level_data.game_time % 20 == 0 {
@@ -652,7 +642,13 @@ impl ServerGame<'_> {
         ticking: &dyn Fn(i32, i32) -> bool,
     ) {
         let state = lp.common.lv.world.block(pos[0], pos[1], pos[2]);
-        let Some(Ticker::Shulker { facing }) = self.server.be_anims.ticker(state.0) else {
+        let Some(Ticker::Shulker { facing }) = self
+            .server
+            .be_anims
+            .ticker(state.0)
+            .filter(|_| !Self::stale_shulker(lp, pos))
+        else {
+            lp.lv.shulker_opener_entities.remove(&pos);
             lp.lv.anims.remove_shulker(pos);
             lp.common.lv.world.shulkers.remove(&pos);
             return;

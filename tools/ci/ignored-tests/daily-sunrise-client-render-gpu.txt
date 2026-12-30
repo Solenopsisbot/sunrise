@@ -212,7 +212,6 @@ sunrise-client-render gfx::pack_post::terrain_parts_tests::solid_terrain_keeps_a
 sunrise-client-render gfx::pack_post::terrain_parts_tests::the_vertex_stage_reads_its_parts_alpha_test_ref lib daily gpu
 sunrise-client-render gfx::pack_post::terrain_parts_tests::without_a_cutout_program_cutout_terrain_falls_back_to_gbuffers_terrain lib daily gpu
 sunrise-client-render gfx::pack_post::terrain_parts_tests::without_a_solid_program_solid_terrain_falls_back_to_gbuffers_terrain lib daily gpu
-sunrise-client-render gfx::pack_post::tests::a_composite_program_blends_onto_its_buffer lib daily gpu
 sunrise-client-render gfx::pack_post::tests::a_custom_texture_over_a_buffer_ends_when_its_stage_flips_it lib daily gpu
 sunrise-client-render gfx::pack_post::tests::a_png_under_a_name_of_its_own_is_not_bound lib daily gpu
 sunrise-client-render gfx::pack_post::tests::a_shader_compiler_panic_skips_the_pass lib daily gpu
@@ -231,7 +230,7 @@ sunrise-client-render gfx::pack_post::world_target_tests::replacing_only_world_d
 sunrise-client-render gfx::pack_post::world_target_tests::resized_world_views_match_fresh_bindings lib daily gpu
 sunrise-client-render gfx::pack_post::world_target_tests::retained_world_views_read_updated_contents lib daily gpu
 sunrise-client-render gfx::pack_post::wrong_type_uniform_tests::built_ins_declared_with_another_type_read_zero lib daily gpu
-sunrise-client-render gfx::sprite_arrays_tests::a_pass_samples_a_sprite_layer_sharp lib daily gpu
+sunrise-client-render gfx::sprite_arrays_tests::sprite_views_sample_array_layers_with_nearest_repeat lib daily gpu
 sunrise-client-render gfx::submit::tests::writes_after_a_frame_on_the_thread_land_after_it lib daily gpu
 sunrise-client-render gfx::surface_setup::ray_query::ray_scene::tests::without_ray_queries_there_is_no_scene lib daily gpu
 sunrise-client-render gfx::timing::tests::destroyed_readback_stops_timing_without_unmapping lib daily gpu

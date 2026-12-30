@@ -15,6 +15,43 @@ pub mod tests {
     use crate::*;
 
     #[test]
+    fn fluid_listens_distinguishes_subscribed_and_unsubscribed_fluids() {
+        struct Hot;
+        #[crate::sunrise_part]
+        impl FluidPart for Hot {
+            fn fluid_entity_inside(
+                &self,
+                _: LevelRandomSide<'_>,
+                _: &mut FluidEntityInsideEvent<'_>,
+            ) {
+            }
+        }
+        struct OilMod;
+        #[crate::__subscriptions]
+        impl Hooks for OilMod {
+            fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+                r.declare_world_fluid("oil", WorldFluid::default());
+                r.declare_world_fluid("cold", WorldFluid::default());
+                r.fluid_part("oily:oil", Hot);
+            }
+        }
+        let entries = vec![ModEntry::new("oily", Box::new(OilMod))];
+        crate::__private::install_parts(&entries, &crate::parts::tests::rule_schema(), |_| false)
+            .unwrap();
+        let mods: Mods = entries.into();
+        crate::testing::with_dispatch(mods, || {
+            assert!(mod_vocab::__private::fluid_listens(
+                HookId::FluidEntityInside,
+                "oily:oil"
+            ));
+            assert!(!mod_vocab::__private::fluid_listens(
+                HookId::FluidEntityInside,
+                "oily:cold"
+            ));
+        });
+    }
+
+    #[test]
     fn world_fluid_declarations_refuse_generated_names() {
         for (first, second) in [("oil", "flowing_oil"), ("flowing_oil", "oil")] {
             let mut registrar = super::PartRegistrar::new("maker");
@@ -284,17 +321,19 @@ pub mod tests {
                 &crate::backend_of(host).and_then(|backend| backend.fluid_tank(self.at, index))?,
             ))
         }
-        fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-            crate::backend_of(host)
-                .and_then(|backend| backend.fluid_tank(self.at, index))
-                .map_or(0, |held| held.amount)
+        fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
+            i64::from(
+                crate::backend_of(host)
+                    .and_then(|backend| backend.fluid_tank(self.at, index))
+                    .map_or(0, |held| held.amount),
+            )
         }
         fn capacity(
             &self,
             host: &mut dyn ServerHost,
             index: usize,
             resource: Option<&FluidResource>,
-        ) -> u32 {
+        ) -> i64 {
             crate::backend_of(host).map_or(0, |backend| {
                 backend.fluid_tank_capacity(
                     self.at,
@@ -481,11 +520,13 @@ pub mod tests {
             BlockSide { pos, .. }: BlockSide,
             _: usize,
             _: Option<&FluidStack>,
-        ) -> u32 {
-            self.tanks
-                .get(&pos)
-                .filter(|tank| tank.fills)
-                .map_or(0, |tank| tank.capacity)
+        ) -> i64 {
+            i64::from(
+                self.tanks
+                    .get(&pos)
+                    .filter(|tank| tank.fills)
+                    .map_or(0, |tank| tank.capacity),
+            )
         }
     }
     #[cfg(test)]

@@ -287,6 +287,9 @@ fn build_command(
     if let Some(bundle) = page::write_bundle(root, &output.dir, &package.manifest)? {
         println!("Built {}", bundle.display());
     }
+    if native && let Some(hint) = sdk_cmds::archived_rebuild_hint(&path) {
+        eprintln!("note: {hint}");
+    }
     Ok(path)
 }
 
@@ -923,7 +926,7 @@ fn check(wanted: CheckFile<'_>) -> Result<(), String> {
     } = wanted;
     let path = Path::new(file);
     let kind = kind.map(|k| sunrise_mod_package::index::Kind::from(k.to_string()));
-    let report = check::check_release(path, kind, attestation, repository);
+    let report = check::check_release(path, kind, attestation, repository, !json);
     if json {
         let json = match &report {
             Ok(r) => serde_json::json!({"ok": true, "report": r.json()}),
@@ -934,6 +937,9 @@ fn check(wanted: CheckFile<'_>) -> Result<(), String> {
     let report = report?;
     if !json {
         print!("{}", report.text());
+        if let Some(hint) = report.rebuild_hint {
+            eprintln!("note: {hint}");
+        }
     }
     Ok(())
 }

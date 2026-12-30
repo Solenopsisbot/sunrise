@@ -1,9 +1,10 @@
-//! The sprite arrays a render hook samples.
-/// A mod samples `BlockSpriteArrays` as the renderer hands them over: a layer of the second
-/// array through its view, texels sharp and repeating with the nearest sampler.
+//! Sampling fixture for `sprite_views`, with texture arrays and bind-group setup built directly.
+/// This fixture builds the texture arrays by hand, calls `sprite_views`, and binds the returned
+/// views directly. It checks layer selection and nearest repeating samples without exercising
+/// the production `WorldDrawn` bridge.
 #[test]
 #[ignore = "daily"]
-fn a_pass_samples_a_sprite_layer_sharp() {
+fn sprite_views_sample_array_layers_with_nearest_repeat() {
     let _gpu = crate::gfx::test_gpu::lock();
     let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
         return;

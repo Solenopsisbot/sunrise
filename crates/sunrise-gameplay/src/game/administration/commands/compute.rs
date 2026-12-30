@@ -37,6 +37,36 @@ pub struct ComputeContext {
     pub without_this: Option<[f64; 3]>,
 }
 
+/// A provider to compute, with the NBT it was read from when a command typed it.
+#[derive(Clone, Copy)]
+pub struct Provider<'a> {
+    value: &'a Value,
+    nbt: Option<&'a Tag>,
+}
+
+impl<'a> From<&'a Value> for Provider<'a> {
+    fn from(value: &'a Value) -> Self {
+        Self { value, nbt: None }
+    }
+}
+
+/// A provider argument.
+pub(in crate::game::server_side) struct ProviderArg {
+    /// Its registry id; none for one typed in place.
+    id: Option<String>,
+    value: Value,
+    nbt: Option<Tag>,
+}
+
+impl ProviderArg {
+    pub(in crate::game::server_side) fn provider(&self) -> Provider<'_> {
+        Provider {
+            value: &self.value,
+            nbt: self.nbt.as_ref(),
+        }
+    }
+}
+
 /// An ArithmeticException's message.
 pub(in crate::game) type Arith = String;
 
@@ -77,6 +107,17 @@ pub(in crate::game) fn command_facts<'a>(
     }
 }
 
+impl ServerGame<'_> {
+    /// THIS_ENTITY of a command's loot context: the entity that runs it.
+    pub(in crate::game) fn command_subject(&mut self, lp: &ServerTurn) -> Option<Subject> {
+        let entity = match &self.server.command_source {
+            Some(source) => source.entity,
+            None => self.player_source(lp).entity,
+        };
+        entity.and_then(|entity| self.loot_subject(lp, entity))
+    }
+}
+
 /// A loan that did not open, lend or restore ends the command; the fault is the log's.
 pub(in crate::game) fn loan_failed(fault: impl std::fmt::Debug) -> CommandError {
     log::error!("a command's level random loan failed: {fault:?}");
@@ -110,12 +151,11 @@ fn provider_message(failure: ProviderFailure) -> Arith {
 }
 
 impl ServerGame<'_> {
-    /// A provider argument: its registry id (None when inline) and value.
     pub(in crate::game::server_side) fn provider_arg(
         &self,
         ctx: &Context,
         registry: &str,
-    ) -> R<(Option<String>, Value)> {
+    ) -> R<ProviderArg> {
         let raw = match ctx.get("provider") {
             Some(Arg::Resource(s) | Arg::Str(s)) => s.clone(),
             _ => return Err(err("command.failed", &[])),
@@ -125,7 +165,11 @@ impl ServerGame<'_> {
         if first == '{' || first == '[' || first == '-' || first.is_ascii_digit() || first == '"' {
             let (tag, _) = sunrise_core::nbt::parse_snbt(&raw)
                 .map_err(|e| err("argument.nbt.invalid", &[&e]))?;
-            return Ok((None, sunrise_game_data::scoreboard::tag_to_json(&tag)));
+            return Ok(ProviderArg {
+                id: None,
+                value: sunrise_game_data::scoreboard::codec_tag_to_json(&tag),
+                nbt: Some(tag),
+            });
         }
         let id = if raw.contains(':') {
             raw
@@ -135,7 +179,11 @@ impl ServerGame<'_> {
         let value = self
             .provider_file(registry, &id)
             .ok_or_else(|| err("argument.resource_or_id.no_such_element", &[&id, &registry]))?;
-        Ok((Some(id), value))
+        Ok(ProviderArg {
+            id: Some(id),
+            value,
+            nbt: None,
+        })
     }
     /// The compute context the command's source literal selects.
     pub(in crate::game::server_side) fn compute_context(
@@ -168,10 +216,11 @@ impl ServerGame<'_> {
         } else {
             "minecraft:context_float_provider"
         };
-        let (id, provider) = self.provider_arg(ctx, registry)?;
+        let argument = self.provider_arg(ctx, registry)?;
+        let (id, provider) = (&argument.id, argument.provider());
         let c = self.compute_context(lp, ctx)?;
         let invalid = |value: String| -> CommandError {
-            match &id {
+            match id {
                 Some(id) => CommandError::new(Text::translate(
                     "command.compute.result.named.invalid",
                     &[Text::literal(id.clone()), Text::literal(value)],
@@ -182,7 +231,7 @@ impl ServerGame<'_> {
                 )),
             }
         };
-        let exact = |result: i32| match &id {
+        let exact = |result: i32| match id {
             Some(id) => Text::translate(
                 "command.compute.result.named.exact",
                 &[Text::literal(id.clone()), Text::literal(result.to_string())],
@@ -193,7 +242,7 @@ impl ServerGame<'_> {
             ),
         };
         if integer {
-            let result = self.provider_int(lp, &provider, &c).map_err(invalid)?;
+            let result = self.provider_int(lp, provider, &c).map_err(invalid)?;
             self.feedback(lp, exact(result));
             return Ok(result);
         }
@@ -201,7 +250,7 @@ impl ServerGame<'_> {
             Some(Arg::Float(s)) => *s,
             _ => 1.0,
         };
-        let original = self.provider_float(lp, &provider, &c).map_err(invalid)?;
+        let original = self.provider_float(lp, provider, &c).map_err(invalid)?;
         if !original.is_finite() {
             return Err(invalid(float_to_string(original)));
         }
@@ -211,7 +260,7 @@ impl ServerGame<'_> {
             self.feedback(lp, exact(result));
         } else {
             let original_text = Text::literal(float_to_string(original));
-            let message = match &id {
+            let message = match id {
                 Some(id) => Text::translate(
                     "command.compute.result.named.rounded",
                     &[
@@ -239,17 +288,19 @@ impl ServerGame<'_> {
         Ok(Arc::clone(&ops.generation))
     }
 
-    /// One command argument bound on top of the live generation: the only parser of an inline loot value.
+    /// One command argument bound on top of the live generation: the only parser of an inline loot value. `nbt` is the tag of a
+    /// value typed in place.
     pub(in crate::game) fn bind_command_loot(
         &mut self,
         lp: &ServerTurn,
         kind: InlineKind,
         value: &Value,
+        nbt: Option<&Tag>,
         path: &str,
     ) -> Result<InlineNode, String> {
         let ops = loot_operands(self, lp).ok_or_else(|| NO_LOOT_TABLES.to_owned())?;
         ops.generation
-            .bind_inline(kind, value, &ops.generation_sources(), path)
+            .bind_typed(kind, value, nbt, &ops.generation_sources(), path)
             .map_err(|error| error.to_string())
     }
 
@@ -272,10 +323,10 @@ impl ServerGame<'_> {
 
     // ---- evaluation ---------------------------------------------------------------
 
-    pub fn provider_int(
+    pub fn provider_int<'v>(
         &mut self,
         lp: &mut ServerTurn,
-        v: &Value,
+        v: impl Into<Provider<'v>>,
         c: &ComputeContext,
     ) -> Result<i32, Arith> {
         self.with_compute_random(lp, |game, lp, random| {
@@ -283,26 +334,26 @@ impl ServerGame<'_> {
         })
     }
 
-    pub fn provider_float(
+    pub fn provider_float<'v>(
         &mut self,
         lp: &mut ServerTurn,
-        v: &Value,
+        v: impl Into<Provider<'v>>,
         c: &ComputeContext,
     ) -> Result<f32, Arith> {
         self.with_compute_random(lp, |game, lp, random| {
-            game.provider_float_with(lp, v, c, random)
+            game.provider_float_with(lp, v.into(), c, random)
         })
     }
 
     /// `ContextIntProvider.getIntUnsafe` of `v` in the compute context, drawing from `random`.
-    pub(in crate::game) fn provider_int_with(
+    pub(in crate::game) fn provider_int_with<'v>(
         &mut self,
         lp: &mut ServerTurn,
-        v: &Value,
+        v: impl Into<Provider<'v>>,
         c: &ComputeContext,
         random: &mut LevelRandom,
     ) -> Result<i32, Arith> {
-        match self.provider_with(lp, v, c, random, InlineKind::IntProvider)? {
+        match self.provider_with(lp, v.into(), c, random, InlineKind::IntProvider)? {
             Computed::Int(value) => Ok(value),
             Computed::Float(_) => Err("the bound provider is not an int provider".to_owned()),
         }
@@ -312,7 +363,7 @@ impl ServerGame<'_> {
     fn provider_float_with(
         &mut self,
         lp: &mut ServerTurn,
-        v: &Value,
+        v: Provider<'_>,
         c: &ComputeContext,
         random: &mut LevelRandom,
     ) -> Result<f32, Arith> {
@@ -362,14 +413,14 @@ impl ServerGame<'_> {
     fn provider_with(
         &mut self,
         lp: &mut ServerTurn,
-        v: &Value,
+        v: Provider<'_>,
         c: &ComputeContext,
         random: &mut LevelRandom,
         kind: InlineKind,
     ) -> Result<Computed, Arith> {
         let origin = c.without_this.unwrap_or_else(|| self.source_position(lp));
         let subjects = self.compute_subjects(lp, c)?;
-        let node = self.bind_command_loot(lp, kind, v, "provider")?;
+        let node = self.bind_command_loot(lp, kind, v.value, v.nbt, "provider")?;
         let capture = self.capture_roll(
             lp,
             node.read_needs(),

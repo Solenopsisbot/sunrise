@@ -363,6 +363,17 @@ pub struct StructureRegistry {
     /// its structure state the origin it has.
     origin: ChunkPos,
 }
+/// `ResourceManagerRegistryLoadTask`'s order: by file, path (with `.json`) before namespace.
+// LOOKUP
+fn registry_order(entries: &BTreeMap<String, String>) -> Vec<(&String, &String)> {
+    // ORDER-FREE: sorted next.
+    let mut out: Vec<_> = entries.iter().collect();
+    out.sort_by_cached_key(|(name, _)| {
+        let (namespace, path) = name.split_once(':').unwrap_or(("minecraft", name));
+        (format!("{path}.json"), namespace.to_owned())
+    });
+    out
+}
 impl StructureRegistry {
     pub fn new(
         structures: &BTreeMap<String, String>, // LOOKUP
@@ -374,14 +385,14 @@ impl StructureRegistry {
         mod_types: &ModStructureTypes,
     ) -> Result<Self, DecodeError> {
         let mut defs = Vec::new();
-        for (name, json) in structures {
+        for (name, json) in registry_order(structures) {
             let v: Value = serde_json::from_str(json)?;
             let terrain = terrain(v["terrain_adaptation"].as_str());
-            let kind = match v["type"].as_str().unwrap_or_default() {
+            let kind = match super::qualified(v["type"].as_str().unwrap_or_default()).as_str() {
                 "minecraft:jigsaw" => {
                     let (depth, max_distance) = jigsaw_depth_and_reach(&v);
                     let def = JigsawDef {
-                        start_pool: v["start_pool"].as_str().unwrap_or_default().to_owned(),
+                        start_pool: super::qualified(v["start_pool"].as_str().unwrap_or_default()),
                         start_jigsaw: v["start_jigsaw_name"].as_str().map(str::to_owned),
                         max_depth: depth.unwrap_or(0) as i32,
                         start_height: HeightProvider::from_json(&v["start_height"].to_string())?,
@@ -471,9 +482,12 @@ impl StructureRegistry {
                     .transpose()?,
             });
         }
-        let index = |name: &str| defs.iter().position(|d| d.name == name);
+        let index = |name: &str| {
+            let name = super::qualified(name);
+            defs.iter().position(|d| d.name == name)
+        };
         let mut out = Vec::new();
-        for (name, json) in sets {
+        for (name, json) in registry_order(sets) {
             let v: Value = serde_json::from_str(json)?;
             let p = &v["placement"];
             // AbstractSpreadingStructurePlacement's codec: `frequency` is a
@@ -542,7 +556,7 @@ impl StructureRegistry {
                 },
                 exclusion: p.get("exclusion_zone").map(|z| {
                     (
-                        z["other_set"].as_str().unwrap_or_default().to_owned(),
+                        super::qualified(z["other_set"].as_str().unwrap_or_default()),
                         z["chunk_count"].as_i64().unwrap_or(0) as i32,
                     )
                 }),
@@ -1572,8 +1586,8 @@ impl PoolAliasBinding {
             let raw: Box<RawValue> = serde_json::from_str(&binding[key].to_string()).ok()?;
             WeightedList::decode(&raw, decode).ok()
         }
-        let text = |key: &str| binding[key].as_str().unwrap_or_default().to_owned();
-        Some(match binding["type"].as_str().unwrap_or_default() {
+        let text = |key: &str| super::qualified(binding[key].as_str().unwrap_or_default());
+        Some(match text("type").as_str() {
             "minecraft:direct" => Self::Direct {
                 alias: text("alias"),
                 target: text("target"),
@@ -1581,10 +1595,11 @@ impl PoolAliasBinding {
             "minecraft:random" => Self::Random {
                 alias: text("alias"),
                 targets: weighted(binding, "targets", |v| {
-                    Ok(serde_json::from_str::<Value>(v.get())?
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned())
+                    Ok(super::qualified(
+                        serde_json::from_str::<Value>(v.get())?
+                            .as_str()
+                            .unwrap_or_default(),
+                    ))
                 })?,
             },
             "minecraft:random_group" => Self::RandomGroup {
@@ -1892,6 +1907,59 @@ mod tests {
     }
 
     #[test]
+    fn pool_alias_ids_take_the_default_namespace_in_nested_groups() {
+        let binding = PoolAliasBinding::from_json(&json!({
+            "type": "random_group",
+            "groups": [{"weight": 1, "data": [
+                {"type": "direct", "alias": "a", "target": "b"},
+                {"type": "random_group", "groups": [{"weight": 1, "data": [
+                    {"type": "random", "alias": "c", "targets": [{"weight": 1, "data": "d"}]},
+                    {"type": "minecraft:direct", "alias": "t:e", "target": "t:f"},
+                ]}]},
+            ]}],
+        }))
+        .unwrap();
+        let aliases = resolve_aliases(&[binding], [0, 64, 0], 1);
+        let expected = [
+            ("minecraft:a", "minecraft:b"),
+            ("minecraft:c", "minecraft:d"),
+            ("t:e", "t:f"),
+        ]
+        .map(|(alias, target)| (alias.to_owned(), target.to_owned()));
+        assert_eq!(aliases, BTreeMap::from(expected));
+    }
+
+    #[test]
+    fn a_packs_structures_are_ordered_among_vanillas_by_path() {
+        let s = json!({"type": "minecraft:igloo", "biomes": [], "step": "surface_structures"});
+        let ids = [
+            "a:hut",
+            "minecraft:fortress",
+            "minecraft:igloo",
+            "z:igloo",
+            "z:b/tent",
+            "b:b",
+        ];
+        let registry = registry(&ids.map(|id| (id, s.clone())), &[]);
+        let names: Vec<_> = registry
+            .structures
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "b:b",
+                "z:b/tent",
+                "minecraft:fortress",
+                "a:hut",
+                "minecraft:igloo",
+                "z:igloo"
+            ]
+        );
+    }
+
+    #[test]
     fn structure_weights_decode_positive_int() {
         let placement = json!({"type": "minecraft:dimension_origin"});
         for weight in [
@@ -2027,6 +2095,28 @@ mod tests {
         assert!(r.is_structure_chunk(&r.sets[set(&r, "t:other")], 0, 2, 2, &Rings::new()));
         assert!(r.is_structure_chunk(&r.sets[set(&r, "t:origin")], 0, 2, 2, &Rings::new()));
         assert!(!r.is_structure_chunk(&r.sets[set(&r, "t:origin")], 0, 3, 2, &Rings::new()));
+    }
+
+    #[test]
+    fn a_name_without_a_namespace_is_minecrafts() {
+        let registry = registry(
+            &[(
+                "minecraft:hut",
+                json!({"type": "jigsaw", "size": 1, "max_distance_from_center": 80,
+                    "start_pool": "huts", "start_height": {"absolute": 0}, "biomes": [],
+                    "step": "surface_structures"}),
+            )],
+            &[(
+                "t:set",
+                json!({"structures": [{"structure": "hut", "weight": 1}],
+                    "placement": {"type": "minecraft:dimension_origin"}}),
+            )],
+        );
+        let StructureKind::Jigsaw(def) = &registry.structures[0].kind else {
+            panic!()
+        };
+        assert_eq!(def.start_pool, "minecraft:huts");
+        assert_eq!(registry.sets[0].structures, [(0, 1)]);
     }
 
     #[test]

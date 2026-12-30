@@ -52,7 +52,7 @@ EnderDragon.<init>	port	crates/sunrise-gameplay-common/src/game/mobs/dragon_comm
 EnderDragon.isFlapping	port	crates/sunrise-gameplay/src/game/mobs/dragon.rs::Game::tick_dragon
 EnderDragon.onFlap	port	crates/sunrise-gameplay/src/game/mobs/dragon.rs::Game::tick_dragon	flap sound at volume 5 and pitch 0.8 plus random 0.3
 EnderDragon.defineSynchedData	port	crates/sunrise-sim/src/store/classes_generated.rs::class_spec	the class's synched slots are generated from the vanilla class (store/classes_generated.rs, EnderDragonC)
-EnderDragon.tickPart	port	crates/sunrise-gameplay-common/src/game/mobs/dragon_common.rs::Game::place_dragon_parts
+EnderDragon.tickPart	port	crates/sunrise-gameplay-common/src/game/mobs/dragon_common.rs::Dragon::place_part	aiStep places the body and wings before the contacts, the head, neck and tail after them
 EnderDragon.getHeadYOffset	inline	crates/sunrise-gameplay-common/src/game/mobs/dragon_common.rs::Game::place_dragon_parts	sitting gives -1, else flight sample 5 minus sample 0
 EnderDragon.knockBack	port	crates/sunrise-gameplay/src/game/mobs/dragon.rs::Game::dragon_contacts	wing zones push players and living mobs; head/neck contacts hurt living mobs
 EnderDragon.handleKillingBlow	inline	crates/sunrise-gameplay/src/game/mobs/dragon.rs::Dragon::hurt	health set to 1 and dying phase unless sitting

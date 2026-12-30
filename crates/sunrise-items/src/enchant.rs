@@ -341,6 +341,7 @@ pub struct ItemProps {
 pub struct Enchantments {
     pub list: Vec<Enchantment>,
     index: BTreeMap<Arc<str>, usize>, // ORDER: enchantment registry ids, lexical
+    exclusive_set_tags: FxHashMap<Arc<str>, Arc<str>>, // LOOKUP: retain tag-backed compatibility
     bound_effects: Arc<FxHashMap<Arc<str>, BoundEffects>>, // LOOKUP
     /// Enchantment tags in vanilla `HolderSet` order (nested tags expanded in place).
     pub tags: FxHashMap<String, Vec<Arc<str>>>, // LOOKUP
@@ -554,6 +555,10 @@ fn parse_entry(
     })
 }
 
+fn exclusive_set_tag(v: &Value) -> Option<&str> {
+    v["exclusive_set"].as_str()?.strip_prefix('#')
+}
+
 /// A composed root's folder (its own `data/` layout) of content mods' enchantments, read only by [`Enchantments::load`].
 pub const ROOT_ONLY_REGISTRIES: &str = "sunrise-root-only-registries";
 
@@ -742,12 +747,16 @@ impl Enchantments {
             }
         }
         let mut bound_effects = FxHashMap::default(); // LOOKUP
+        let mut exclusive_set_tags = FxHashMap::default(); // LOOKUP
         let empty = EnchantmentEffectRegistry::default();
         let types = EFFECT_TYPES.get().unwrap_or(&empty);
         let list = files
             .into_iter()
             .map(|(id, value)| {
                 let entry = parse_entry(id, value, &tags, &lang)?;
+                if let Some(tag) = exclusive_set_tag(value) {
+                    exclusive_set_tags.insert(entry.id.clone(), Arc::from(tag));
+                }
                 let has_admitted = |id: &str| admitted.contains(id);
                 let has_tag = |tag: &str| tags.contains_key(tag);
                 let has_damage_tag = |tag: &str| damage_tags.contains_key(tag);
@@ -789,6 +798,7 @@ impl Enchantments {
         Ok(Self {
             list,
             index,
+            exclusive_set_tags,
             bound_effects: Arc::new(bound_effects),
             tags,
             entity_tags: Default::default(),
@@ -841,6 +851,65 @@ impl Enchantments {
     pub fn registry_ids(&self) -> impl Iterator<Item = &str> {
         self.index.keys().map(AsRef::as_ref)
     }
+    /// Build the client table from the server's complete enchantment registry snapshot.
+    /// Definitions with data replace local entries, while known-pack entries without data use
+    /// their local definitions. Entries absent from the server registry are excluded.
+    pub fn with_synced_registry(
+        &self,
+        entries: impl IntoIterator<Item = (String, Option<Value>)>,
+        tags: impl IntoIterator<Item = (String, Vec<String>)>,
+    ) -> crate::Result<Self> {
+        let tags: FxHashMap<String, Vec<Arc<str>>> = tags
+            .into_iter()
+            .map(|(tag, members)| (tag, members.into_iter().map(Arc::<str>::from).collect()))
+            .collect();
+        let mut list = Vec::new();
+        let mut exclusive_set_tags = FxHashMap::default(); // LOOKUP
+        let mut bound_effects = FxHashMap::default(); // LOOKUP
+        for (id, definition) in entries {
+            let known_pack = definition.is_none();
+            let (entry, exclusive_tag) = match definition {
+                Some(value) => (
+                    parse_entry(&id, &value, &tags, &self.lang)?,
+                    exclusive_set_tag(&value).map(Arc::from),
+                ),
+                None => {
+                    let exclusive_tag = self.exclusive_set_tags.get(id.as_str()).cloned();
+                    let mut entry = self.get(&id).cloned().ok_or_else(|| {
+                        format!("known-pack enchantment {id} has no local definition")
+                    })?;
+                    if let Some(tag) = &exclusive_tag {
+                        entry.exclusive = tags
+                            .get(tag.as_ref())
+                            .cloned()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .collect();
+                    }
+                    (entry, exclusive_tag)
+                }
+            };
+            if let Some(tag) = exclusive_tag {
+                exclusive_set_tags.insert(entry.id.clone(), tag);
+            }
+            if known_pack && let Some(bound) = self.bound_effects.get(&entry.id) {
+                bound_effects.insert(entry.id.clone(), bound.clone());
+            }
+            list.push(entry);
+        }
+        let index = list
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| (entry.id.clone(), i))
+            .collect();
+        let mut table = self.clone();
+        table.list = list;
+        table.index = index;
+        table.exclusive_set_tags = exclusive_set_tags;
+        table.bound_effects = Arc::new(bound_effects);
+        table.tags = tags;
+        Ok(table)
+    }
     /// The table a client plays a server with: this one and the server's
     /// entries it lacks (a data pack's), from the definitions the registry
     /// sync sent; `None` when there are none. The names then come from the
@@ -858,6 +927,9 @@ impl Enchantments {
             // A remote definition supplies display data; only the authoritative
             // side binds and invokes its native handlers.
             let e = parse_entry(id, v, &t.tags, &t.lang)?;
+            if let Some(tag) = exclusive_set_tag(v) {
+                t.exclusive_set_tags.insert(e.id.clone(), Arc::from(tag));
+            }
             t.index.insert(e.id.clone(), t.list.len());
             t.list.push(e);
         }
@@ -2781,6 +2853,12 @@ pub mod tests {
             .enumerate()
             .map(|(i, e)| (e.id.clone(), i))
             .collect();
+        let exclusive_set_tags = defs
+            .iter()
+            .filter_map(|(id, definition)| {
+                exclusive_set_tag(definition).map(|tag| (Arc::from(*id), Arc::from(tag)))
+            })
+            .collect();
         let pool: Vec<Arc<str>> = [
             "minecraft:feather_falling",
             "minecraft:sharpness",
@@ -2831,6 +2909,7 @@ pub mod tests {
         Enchantments {
             list,
             index,
+            exclusive_set_tags,
             bound_effects: Arc::default(),
             tags,
             entity_tags: Arc::new(entity_tags),
@@ -3310,6 +3389,78 @@ pub mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn synced_registry_overrides_local_entries_and_uses_server_order_and_tags() {
+        let mut local = sample();
+        local.tags.insert(
+            "minecraft:curse".into(),
+            vec![Arc::from("minecraft:binding_curse")],
+        );
+        let sharpness = json!({
+            "description": {"text": "Server edge"},
+            "max_level": 9,
+            "weight": 1
+        });
+        let server_curse = json!({
+            "description": {"text": "Server hex"},
+            "max_level": 2,
+            "weight": 1
+        });
+
+        let synced = local
+            .with_synced_registry(
+                [
+                    ("minecraft:mending".into(), None),
+                    ("test:server_curse".into(), Some(server_curse)),
+                    ("minecraft:sharpness".into(), Some(sharpness)),
+                ],
+                [("minecraft:curse".into(), vec!["test:server_curse".into()])],
+            )
+            .unwrap();
+
+        let ids: Vec<_> = synced.list.iter().map(|entry| &*entry.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "minecraft:mending",
+                "test:server_curse",
+                "minecraft:sharpness"
+            ]
+        );
+        assert_eq!(synced.get("minecraft:mending").unwrap().max_level, 1);
+        assert_eq!(
+            synced.get("minecraft:sharpness").unwrap().description,
+            "Server edge"
+        );
+        assert_eq!(synced.get("minecraft:sharpness").unwrap().max_level, 9);
+        assert!(synced.is_curse("test:server_curse"));
+        assert!(!synced.is_curse("minecraft:binding_curse"));
+        assert!(synced.get("minecraft:unbreaking").is_none());
+        assert!(synced.get("test:clinging").is_none());
+    }
+
+    #[test]
+    fn synced_known_pack_exclusive_sets_follow_synced_tags() {
+        let local = sample();
+        assert!(!local.compatible("minecraft:sharpness", "minecraft:smite"));
+
+        let synced = local
+            .with_synced_registry(
+                [
+                    ("minecraft:sharpness".into(), None),
+                    ("minecraft:smite".into(), None),
+                    ("minecraft:feather_falling".into(), None),
+                ],
+                [(
+                    "minecraft:exclusive_set/damage".into(),
+                    vec!["minecraft:feather_falling".into()],
+                )],
+            )
+            .unwrap();
+
+        assert!(synced.compatible("minecraft:sharpness", "minecraft:smite"));
     }
 
     /// The enchantment's name and its level come from the selected language,

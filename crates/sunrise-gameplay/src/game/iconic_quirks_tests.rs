@@ -446,7 +446,7 @@ fn shot_zombie_flesh(
     victim.ai.last_hurt_by_player = 100;
     let mut damage = Damage::of(DamageKind::Arrow);
     damage.attacker = Some(Who::Player);
-    victim.last_damage = Some((damage, 0));
+    victim.last_damage = Some(sunrise_sim::health::CommittedBlow::synthetic(damage, 0));
     let base = EntityBase::new(
         EntityId::new(id).unwrap(),
         ty.type_key,

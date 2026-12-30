@@ -5,7 +5,7 @@ use sunrise_client::{item_sync, items::ItemStack, lan::guest::stack_to_network};
 use sunrise_core::{nbt::Tag, vanilla_bytes::Writer};
 use sunrise_items::{
     bundle::{BundleSpec, CustomBundleContents, destroyed_component},
-    item_nbt::{item_from_nbt, item_to_nbt},
+    item_nbt::{item_from_nbt_as_written, item_to_nbt},
     items::Items,
 };
 use sunrise_protocol::{
@@ -103,7 +103,7 @@ fn custom_bundle_contents_survive_save_wire_and_nested_pouches() {
     outer_contents.store(&items, &mut outer);
 
     // Save NBT round-trip.
-    let saved = item_from_nbt(&item_to_nbt(&outer, &items)).unwrap();
+    let saved = item_from_nbt_as_written(&item_to_nbt(&outer, &items)).unwrap();
     assert!(outer.same_item_same_components(&saved));
 
     // Network Slot / DelimitedSlot / Template / Hashed round-trip.

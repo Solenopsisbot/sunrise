@@ -107,9 +107,11 @@ impl crate::game::ClientGame<'_> {
         }
         let full_tag = Tag::Compound(full);
         let block_name = self.common.res.facts().get(block).name.clone();
-        if let Some((_, mut loaded)) =
-            sunrise_sim::save::decode_block_entity_for_block(&full_tag, &block_name)
-        {
+        if let Some((_, mut loaded)) = sunrise_sim::save::decode_block_entity_for_block(
+            &full_tag,
+            &block_name,
+            self.common.res.items(),
+        ) {
             sunrise_gameplay_common::game::native_hooks::SharedGameExt1::apply_sign_defaults_for_missing_sides(
                 self,
                 lp,
@@ -172,7 +174,8 @@ impl crate::game::ClientGame<'_> {
         for (k, v) in ["x", "y", "z"].into_iter().zip(pos) {
             full.insert(k.into(), Tag::Int(v));
         }
-        if let Some((_, mut loaded)) = sunrise_sim::save::decode_block_entity(&Tag::Compound(full))
+        if let Some((_, mut loaded)) =
+            sunrise_sim::save::decode_block_entity(&Tag::Compound(full), self.common.res.items())
         {
             keep_client_state(Some(&kept.entity), &mut loaded);
             kept.entity = loaded;

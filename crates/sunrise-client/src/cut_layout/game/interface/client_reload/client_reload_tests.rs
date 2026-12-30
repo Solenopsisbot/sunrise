@@ -1420,6 +1420,112 @@ fn client_completion_reads_published_resources_without_world_access() {
 
 #[test]
 #[ignore = "daily"]
+fn block_sprites_are_unavailable_during_atlas_stitch_until_new_models_publish() {
+    use crate::game::server_side::native_entity_refs::tests::with_client_game;
+    use mod_api::prelude::{BlockStatesHost, ClientRenderClientHost};
+    use mod_api::{
+        ClientHost, ClientReloadHost, ClientResourcesReloadedEvent, Hooks, ModEntry, TextureAtlas,
+        TextureAtlasStitchedEvent,
+    };
+    use mod_platform::testing::with_mods;
+    use std::sync::Mutex;
+    use sunrise_client_gameplay::game::client_side::packs::ReloadKind;
+
+    struct Probe(Arc<Mutex<Vec<(&'static str, u64, Option<String>)>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for Probe {
+        fn texture_atlas_stitched(
+            &self,
+            host: &mut dyn ClientHost,
+            event: &mut TextureAtlasStitchedEvent,
+        ) {
+            if event.atlas != TextureAtlas::Blocks {
+                return;
+            }
+            let stone = host.block_state_id("minecraft:stone").unwrap();
+            let texture = host.block_sprites(&[stone])[0]
+                .as_ref()
+                .and_then(|sprites| sprites.sides.iter().find_map(|side| side.first()))
+                .map(|face| face.texture.clone());
+            self.0
+                .lock()
+                .unwrap()
+                .push(("stitched", host.block_sprites_version(), texture));
+        }
+
+        fn client_resources_reloaded(
+            &self,
+            host: &dyn ClientReloadHost,
+            _: &mut ClientResourcesReloadedEvent,
+        ) {
+            let stone = host.block_state_id("minecraft:stone").unwrap();
+            let texture = host.block_sprites(&[stone])[0]
+                .as_ref()
+                .and_then(|sprites| sprites.sides.iter().find_map(|side| side.first()))
+                .map(|face| face.texture.clone());
+            self.0
+                .lock()
+                .unwrap()
+                .push(("reloaded", host.block_sprites_version(), texture));
+        }
+    }
+
+    let observations = Arc::new(Mutex::new(Vec::new()));
+    let mods: mod_api::Mods = vec![ModEntry::new(
+        "sprite_epoch_probe",
+        Box::new(Probe(observations.clone())),
+    )]
+    .into();
+    with_mods(mods, || {
+        with_client_game(|game| {
+            game.with_here(|game, lp| {
+                let (previous_version, previous_texture) = {
+                    let published = game.at_ref(lp);
+                    let stone = published.block_state_id("minecraft:stone").unwrap();
+                    let texture = published.block_sprites(&[stone])[0]
+                        .as_ref()
+                        .and_then(|sprites| sprites.sides.iter().find_map(|side| side.first()))
+                        .map(|face| face.texture.clone());
+                    (published.block_sprites_version(), texture)
+                };
+                assert_eq!(previous_texture.as_deref(), Some("block/stone"));
+
+                observations.lock().unwrap().clear();
+                game.spawn_pack_reload(lp, ReloadKind::Selection).unwrap();
+                let started = std::time::Instant::now();
+                while game.client.pack_reload.0.is_some() {
+                    assert!(
+                        started.elapsed().as_secs() < 300,
+                        "the resource reload never finished"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    game.drive_pack_reload(lp);
+                }
+                assert_eq!(game.client.chat_ui.options.resource_error, None);
+
+                assert_eq!(
+                    *observations.lock().unwrap(),
+                    [
+                        ("stitched", previous_version, None),
+                        (
+                            "reloaded",
+                            game.at_ref(lp).block_sprites_version(),
+                            Some("block/stone".into()),
+                        ),
+                    ]
+                );
+                assert_ne!(
+                    observations.lock().unwrap()[1].1,
+                    previous_version,
+                    "the published model generation changes on reload"
+                );
+            });
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn client_startup_finishes_configs_before_the_first_runtime_callback() {
     // Startup holds two Game values, which exceed libtest's default thread stack.
     std::thread::Builder::new()
@@ -1528,17 +1634,18 @@ fn client_startup_finishes_configs_before_the_first_runtime_callback() {
                         // The event loop dispatches this before any per-tick work,
                         // even on the title screen, without a world or renderer.
                         started.with_here(|started, lp| started.native_client_tick_pre(lp));
+                        // `clearResourcePacksOnError`: the title with the load-failure toast, no packs screen.
+                        assert_eq!(started.client.chat_ui.options.resource_error, None);
+                        assert!(!started.client.chat_ui.options.resource_packs_open());
+                        let id = sunrise_client_gameplay::game::toast_manager::SystemToastId::PackLoadFailure;
                         assert_eq!(
-                            started.client.chat_ui.options.resource_error.as_deref(),
-                            pack_error
+                            started.client.toast_manager.system_mut(id).is_some(),
+                            pack_error.is_some()
                         );
-                        let mut expected = vec!["setup", "Client", "Common", "screen"];
-                        if pack_error.is_some() {
-                            assert!(started.client.chat_ui.options.resource_packs_open());
-                            expected.push("screen");
-                        }
-                        expected.push("tick");
-                        assert_eq!(*seen.lock().unwrap(), expected);
+                        assert_eq!(
+                            *seen.lock().unwrap(),
+                            ["setup", "Client", "Common", "screen", "tick"]
+                        );
                     })
                 }
             });

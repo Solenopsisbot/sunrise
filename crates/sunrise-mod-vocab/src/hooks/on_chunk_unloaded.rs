@@ -31,7 +31,8 @@ it fires when the server forgets a chunk or the view moves away from it, while t
 
 It fires once per block entity per unload and never for a vanilla block entity. It does not fire when the world
 closes (those moments have `level_unload`, `server_stopping`, and `server_stopped`), nor on a client when its whole level goes (a respawn, a
-dimension change, leaving the server). The chunk-wide notice stays `chunk_unload`, a server hook: on a server
+dimension change, leaving the server). An instance a write or an explicit removal takes out of a live level is
+`set_removed`, on its server. The chunk-wide notice stays `chunk_unload`, a server hook: on a server
 it is told after the chunk's block entities, and a client is told of them alone. A chunk unload with no part
 subscribed costs one check."##]
     #[hook(

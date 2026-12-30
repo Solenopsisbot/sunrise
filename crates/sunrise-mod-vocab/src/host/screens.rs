@@ -5,7 +5,8 @@ use crate::*;
 #[sunrise_mod_api_macros::host_area]
 pub trait ScreensClientHost {
     /// Submit a notification to the window's toast manager. The next toast update offers
-    /// it to `toast_add` as `ToastKind::Mod` before inserting or replacing anything.
+    /// it to `toast_add` as `ToastKind::Mod`; `ToastAddEvent.source` includes this mod's id
+    /// and the request's optional `ModToast.kind` before inserting or replacing anything.
     /// An accepted matching kind restarts the display time in place; a veto leaves any
     /// existing toast untouched. Calls from `toast_add` itself wait for the following update.
     /// Refuses the whole request if its text or item icon cannot be represented.
@@ -309,6 +310,26 @@ pub trait ScreensClientHost {
     /// Side: client.
     /// The same screen identifier provided to screen hooks.
     fn observed_screen_id(&self) -> Option<ScreenId>;
+    /// Side: client.
+    /// Identity of the screen instance open right now: minted when a screen
+    /// opens, stable across resize and widget rebuilds of that opening, and
+    /// distinct for every later opening, even of the same screen kind.
+    /// `None` while no screen or overlay is open (playing, or outside a
+    /// client window), so a cached value from a closed screen never matches
+    /// again. Read it in `screen_init_post` to key per-screen state, or live
+    /// from a tick, input, or render hook; inside `screen_opening` it still
+    /// names the screen being left, and inside `screen_closing` the screen
+    /// being closed. An overlay (a prompt, server dialog, book or sign editor)
+    /// opening over a screen mints its own value, and the covered screen reads
+    /// its original value again when the overlay closes; a screen that replaced
+    /// it under the overlay reads a new one.
+    ///
+    /// Known limit: a child screen opened by a normal transition (options from
+    /// the pause menu, for example) is not an overlay, so returning from it
+    /// gives the parent a new value, although vanilla may show the same
+    /// `Screen` object again.
+    #[decline_unavailable]
+    fn current_screen_instance(&self) -> Option<ScreenInstanceId>;
     /// Side: client.
     /// Whether the client draws its debug overlay this frame. Always-on debug entries can
     /// make it visible with F3 off. F1 hides the overlay unless a screen is open.

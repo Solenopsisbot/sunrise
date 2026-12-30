@@ -236,6 +236,9 @@ fn replay(window: Arc<Window>) -> Result<(), Box<dyn std::error::Error>> {
     ))?;
     drop(pixels);
     render.pixels.pack();
+    // The game's own lightmap shader draws the light texture, as with no pack selected; without it the texture stays white.
+    let game = sunrise_client_render::resource_source::ResourceSource::directory(root.clone());
+    renderer.set_game_lightmap_shader(&game)?;
     let state = &scene.renderer;
     let [width, height] = o.size.unwrap_or(state.size);
     renderer.resize(width, height);

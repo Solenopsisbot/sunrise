@@ -1,7 +1,7 @@
 //! Client-host notifications use the ordinary system-toast update and slots.
 
 use super::toast_manager::Toast;
-use mod_api::{AddToastError, Identifier, ModToast, ToastIcon, ToastKind};
+use mod_api::{AddToastError, Identifier, ModToast, ToastIcon, ToastKind, ToastSource};
 use sunrise_client::{
     hud::HudBatch,
     toasts::{SystemToast, SystemToastLayout},
@@ -11,6 +11,7 @@ use sunrise_sim::api_text::to_engine;
 
 pub struct Pending {
     pub toast: SystemToast,
+    mod_id: Option<&'static str>,
     kind: Option<Identifier>,
     icon: Option<Icon>,
 }
@@ -65,6 +66,7 @@ impl crate::game::ClientGame<'_> {
             .borrow_mut()
             .push(Pending {
                 toast,
+                mod_id: mod_api::content::crash::current_native_mod(),
                 kind: request.kind,
                 icon,
             });
@@ -78,9 +80,14 @@ impl crate::game::ClientGame<'_> {
         // Take one snapshot before invoking listeners. A request from toast_add is
         // for the next update, not a recursive add or part of this snapshot.
         for mut request in std::mem::take(self.client.toast_manager.pending_mod.get_mut()) {
+            let source = ToastSource::Mod {
+                mod_id: request.mod_id,
+                kind: request.kind.as_ref(),
+            };
             if !self.admit_toast(
                 lp,
                 ToastKind::Mod,
+                source,
                 &mut request.toast.title,
                 &mut request.toast.message,
             ) {

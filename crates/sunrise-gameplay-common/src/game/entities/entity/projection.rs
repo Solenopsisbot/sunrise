@@ -283,10 +283,7 @@ impl EntityProjection for ProjectedBody<'_, OminousItemSpawner> {
     }
     #[inline(always)]
     fn projected_rotation(&self) -> Option<[f32; 2]> {
-        self.body
-            .raw
-            .as_deref()
-            .map(sunrise_sim::entity_nbt::rotation)
+        Some([self.base.yaw, self.base.pitch])
     }
 }
 

@@ -1512,7 +1512,7 @@ pub(in crate::game::client_side) fn browser_stack(
     s: &BrowserStack,
 ) -> Option<ItemStack> {
     let item = mod_api::__private::item_key_id(s.item)?;
-    items.get(item)?;
+    let info = items.get(item)?;
     let (damage, extra) = if s.components.is_empty() {
         (0, None)
     } else {
@@ -1520,12 +1520,14 @@ pub(in crate::game::client_side) fn browser_stack(
             sunrise_items::item_data::decode_components(Some(&tag))
         })
     };
-    Some(ItemStack {
+    let mut stack = ItemStack {
         item: item.into(),
-        count: s.count.clamp(1, 99),
+        count: s.count.clamp(1, info.stack_ceiling()),
         damage,
         extra,
-    })
+    };
+    stack.settle(items);
+    Some(stack)
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -1076,6 +1076,7 @@ pub fn compile(
         );
         let (rlib, krate) = compile_mod(
             project,
+            &sdk,
             &declared[index],
             out,
             |edition| rustc(rust, game, out, edition),
@@ -1274,6 +1275,7 @@ pub(super) fn stage_entry(
 #[allow(clippy::too_many_arguments)]
 pub fn compile_mod<'a>(
     project: &api::Project<'_>,
+    sdk: &Identity,
     declared: &[dependencies::Dependency],
     out: &Path,
     rustc: impl Fn(&str) -> Command,
@@ -1331,17 +1333,16 @@ pub fn compile_mod<'a>(
             .arg(format!("{alias}={}", path.display()));
     }
     for dependency in declared {
-        let Some(rlib) = rlibs.get(dependency.id.as_str()) else {
-            continue;
-        };
-        cmd.arg("--extern").arg(format!(
-            "{}={}",
-            dependency.id.replace('-', "_"),
-            rlib.display()
-        ));
-        if dependency.optional {
-            cmd.arg("--cfg")
-                .arg(format!("feature=\"{}\"", dependency.id));
+        let rlib = rlibs.get(dependency.id.as_str());
+        if let Some(rlib) = rlib {
+            cmd.arg("--extern").arg(format!(
+                "{}={}",
+                dependency.id.replace('-', "_"),
+                rlib.display()
+            ));
+        }
+        if let Some(cfg) = dependency_feature_cfg(dependency, project, sdk, rlib.is_some()) {
+            cmd.arg("--cfg").arg(cfg);
         }
     }
     let library = if check_only {
@@ -1384,6 +1385,25 @@ pub fn compile_mod<'a>(
     }
     fs::write(saved, fingerprint).map_err(|e| e.to_string())?;
     Ok((library, krate))
+}
+
+/// The rustc feature cfg for an optional dependency linked as a mod rlib or SDK built-in.
+pub(super) fn dependency_feature_cfg(
+    dependency: &dependencies::Dependency,
+    project: &api::Project<'_>,
+    sdk: &Identity,
+    has_rlib: bool,
+) -> Option<String> {
+    let is_builtin = project
+        .builtin_library_dependencies()
+        .iter()
+        .any(|(_, krate)| {
+            sdk.builtin_libraries
+                .iter()
+                .any(|builtin| builtin.krate == *krate && builtin.id == dependency.id)
+        });
+    (dependency.optional && (has_rlib || is_builtin))
+        .then(|| format!("feature=\"{}\"", dependency.id))
 }
 
 /// Refuses mod `id`'s library file `name` when another library already takes it. Names compare

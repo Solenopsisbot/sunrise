@@ -465,7 +465,7 @@ pub(crate) mod tests {
             let enabled = game.server.fns.0.enabled.clone();
             let context = game.loop_context.clone();
             let generation = game.damage_tag_generation;
-            assert!(!game.run_command(lp, "datapack disable \"file/candidate\""));
+            assert!(game.reload_refused_by(lp, "datapack disable \"file/candidate\""));
             assert_eq!(game.server.fns.0.enabled, enabled);
             assert_eq!(
                 std::fs::read(root.join("datapacks.json")).unwrap(),

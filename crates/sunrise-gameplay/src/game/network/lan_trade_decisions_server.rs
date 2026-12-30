@@ -17,7 +17,7 @@ use sunrise_protocol::packets::play;
 use sunrise_sim::lan::{PlayerProgress as _, PlayerRecords as _};
 use sunrise_sim::{
     lan::conn::transaction_packets::Scope,
-    menu::{Input, StackedOutcome},
+    menu::{Env, Input, Menu, StackedOutcome},
     merchant::Event,
 };
 
@@ -283,6 +283,8 @@ impl crate::game::ServerGame<'_> {
         let mut edited = false;
         let mut refresh = false;
         loop {
+            let merchant = mob_key(lp, mob);
+            let (merchant, capture) = self.merchant_subject(lp, merchant);
             let Some(host) = self.server.lan.as_ref() else {
                 return false;
             };
@@ -312,10 +314,13 @@ impl crate::game::ServerGame<'_> {
                 .map_or(MerchantRun::Plain, |s| MerchantRun::Decided(Some(s)));
             let mut moved = None;
             let map_id = self.peek_map_id();
-            let Some((menu, made)) = self.read_merchant_menu(lp, conn, gm, run, |menu, env| {
+            let merchant = (merchant, &capture);
+            let step = |menu: &mut Menu, env: &Env| {
                 moved =
                     menu.merchant_result_step(env, button, input, previous.as_ref(), throw_amount);
-            }) else {
+            };
+            let Some((menu, made)) = self.read_merchant_menu(lp, conn, gm, merchant, run, step)
+            else {
                 return false;
             };
             if stacked.as_ref().is_some_and(|s| s.refused.get()) {

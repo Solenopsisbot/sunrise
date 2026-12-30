@@ -127,6 +127,20 @@ impl crate::game::CommonGame<'_> {
         }
     }
 
+    /// The parts `EnderDragon.aiStep` places before `knockBack` and `hurt`: the body and the wings.
+    pub fn place_dragon_body_and_wings(&mut self, lp: &mut crate::game::CommonTurn) {
+        for (_, d) in lp.lv.bodies.dragons.iter_mut() {
+            d.place_body_and_wings();
+        }
+    }
+
+    /// The parts `EnderDragon.aiStep` places after `knockBack` and `hurt`: the head, the neck and the tail.
+    pub fn place_dragon_head_and_tail(&mut self, lp: &mut crate::game::CommonTurn) {
+        for (_, d) in lp.lv.bodies.dragons.iter_mut() {
+            d.place_head_and_tail();
+        }
+    }
+
     /// `EnderDragon.checkCrystals`' search: the nearest crystal whose box meets the dragon's box grown by 32.
     pub fn nearest_crystal_to(&self, lp: &crate::game::CommonTurn, p: Vec3) -> Option<EntityKey> {
         self.nearest_crystal_to_in(lp, &lp.lv.store, p)
@@ -508,6 +522,10 @@ pub struct Dragon {
     pub yaw_accel: f32,
     pub health: f32,
     pub hurt_time: i32,
+    /// Client-visible hurt animation ticks (`handleDamageEvent`), separate from server `hurt_time`.
+    pub hurt_animation_time: i32,
+    /// Enabled damage-event hits waiting for the LAN flush, in hit order.
+    pub pending_damage_events: Vec<(&'static str, Option<i32>, Option<i32>)>,
     /// `LivingEntity.damageCooldownTime` and `lastHurt`: within the window
     /// only damage above the last hit lands, and only the excess.
     pub invulnerable: i32,
@@ -670,6 +688,8 @@ impl Dragon {
             yaw_accel: 0.0,
             health: MAX_HEALTH,
             hurt_time: 0,
+            hurt_animation_time: 0,
+            pending_damage_events: Vec::new(),
             invulnerable: 0,
             last_hurt: 0.0,
             last_hurt_mob: None,
@@ -707,36 +727,41 @@ impl Dragon {
     }
     /// `EnderDragon.aiStep`'s part placement from the yaw and the flight history.
     fn place_parts(&mut self) {
-        // Mth.sin / Mth.cos on floats, as EnderDragon.aiStep places them.
-        let msin = |a: f32| trig::sin(f64::from(a));
-        let mcos = |a: f32| trig::cos(f64::from(a));
-        let tilt = (self.sample(5).0 - self.sample(10).0) as f32 * 10.0 * trig::DEG_TO_RAD;
-        let (ct, st) = (mcos(tilt), msin(tilt));
-        let r1 = self.yaw * trig::DEG_TO_RAD;
-        let (s1, c1) = (msin(r1), mcos(r1));
+        self.place_body_and_wings();
+        self.place_head_and_tail();
+    }
+    /// `EnderDragon.tickPart`: part `i` at an offset from the dragon.
+    fn place_part(&mut self, i: usize, x: f32, y: f64, z: f32) {
         let p = self.position;
-        let set = |d: &mut Dragon, i: usize, x: f32, y: f64, z: f32| {
-            d.parts[i].0 = Vec3::new(p.x + f64::from(x), p.y + y, p.z + f64::from(z));
-        };
-        set(self, 2, s1 * 0.5, 0.0, -c1 * 0.5);
-        set(self, 6, c1 * 4.5, 2.0, s1 * 4.5);
-        set(self, 7, c1 * -4.5, 2.0, s1 * -4.5);
-        let r2 = self.yaw * trig::DEG_TO_RAD - self.yaw_accel * 0.01;
-        let (s2, c2) = (msin(r2), mcos(r2));
+        self.parts[i].0 = Vec3::new(p.x + f64::from(x), p.y + y, p.z + f64::from(z));
+    }
+    /// Mth.sin and Mth.cos of a float angle in radians, as `EnderDragon.aiStep` takes them.
+    fn sin_cos(angle: f32) -> (f32, f32) {
+        (trig::sin(f64::from(angle)), trig::cos(f64::from(angle)))
+    }
+    fn place_body_and_wings(&mut self) {
+        let (s1, c1) = Self::sin_cos(self.yaw * trig::DEG_TO_RAD);
+        self.place_part(2, s1 * 0.5, 0.0, -c1 * 0.5);
+        self.place_part(6, c1 * 4.5, 2.0, s1 * 4.5);
+        self.place_part(7, c1 * -4.5, 2.0, s1 * -4.5);
+    }
+    fn place_head_and_tail(&mut self) {
+        let tilt = (self.sample(5).0 - self.sample(10).0) as f32 * 10.0 * trig::DEG_TO_RAD;
+        let (st, ct) = Self::sin_cos(tilt);
+        let (s1, c1) = Self::sin_cos(self.yaw * trig::DEG_TO_RAD);
+        let (s2, c2) = Self::sin_cos(self.yaw * trig::DEG_TO_RAD - self.yaw_accel * 0.01);
         let y_off = if self.phase.sitting() {
             -1.0
         } else {
             self.sample(5).0 - self.sample(0).0
         } as f32;
-        set(
-            self,
+        self.place_part(
             0,
             s2 * 6.5 * ct,
             f64::from(y_off + st * 6.5),
             -c2 * 6.5 * ct,
         );
-        set(
-            self,
+        self.place_part(
             1,
             s2 * 5.5 * ct,
             f64::from(y_off + st * 5.5),
@@ -747,12 +772,12 @@ impl Dragon {
             let p0 = self.sample(12 + i * 2);
             let rot =
                 self.yaw * trig::DEG_TO_RAD + mth::wrap_degrees_f32(p0.1 - p1.1) * trig::DEG_TO_RAD;
-            let (ss, cc) = (msin(rot), mcos(rot));
+            let (ss, cc) = Self::sin_cos(rot);
             let dd = (i as f32 + 1.0) * 2.0;
             let x = -(s1 * 1.5 + ss * dd) * ct;
             let y = p0.0 - p1.0 - f64::from((dd + 1.5) * st) + 1.5;
             let z = (c1 * 1.5 + cc * dd) * ct;
-            set(self, 3 + i, x, y, z);
+            self.place_part(3 + i, x, y, z);
         }
     }
     /// DragonFlightHistory.record.
@@ -951,17 +976,44 @@ impl Dragon {
         }
         tag
     }
-    pub fn from_nbt(tag: &Tag, random: EntityRandom) -> Option<Self> {
+    pub fn from_nbt(
+        tag: &Tag,
+        random: EntityRandom,
+        items: &sunrise_items::items::Items,
+    ) -> Option<Self> {
         let (position, velocity, _) = sunrise_sim::entity_nbt::boat_from_nbt(tag)?;
         let [yaw, pitch] = sunrise_sim::entity_nbt::loaded_rotation(tag);
         let mut d = Self::new(position, yaw, random);
         d.pitch = pitch;
         d.velocity = velocity;
-        d.apply_saved_fields(tag);
+        d.apply_saved_fields(tag, items);
         Some(d)
     }
 
-    fn apply_saved_fields(&mut self, tag: &Tag) {
+    /// Loads `tag` into the live dragon at `at` (`/data merge`); its angles are the caller's.
+    pub fn load_live(
+        &mut self,
+        tag: &Tag,
+        at: Vec3,
+        velocity: Vec3,
+        items: &sunrise_items::items::Items,
+    ) {
+        (self.position, self.previous, self.velocity) = (at, at, velocity);
+        // What a compound without the key leaves (`getFloatOr`, `getIntOr`, `EntityEquipment.setAll`).
+        (self.health, self.death_time) = (MAX_HEALTH, 0);
+        self.equipment = Default::default();
+        let held = std::mem::replace(&mut self.phase, Phase::Hover { target: None });
+        self.apply_saved_fields(tag, items);
+        self.phase = held;
+        // The phase manager's `setPhase` keeps the phase it holds.
+        if let Some(phase) = saved_dragon_phase(tag.get("DragonPhase"))
+            && phase.id() != self.phase.id()
+        {
+            self.set_phase(phase);
+        }
+    }
+
+    fn apply_saved_fields(&mut self, tag: &Tag, items: &sunrise_items::items::Items) {
         // Vanilla getFloatOr/getIntOr accept any numeric tag type.
         self.health = nbt_value::float(tag.get("Health")).map_or(self.health, |h| h as f32);
         self.sitting_damage =
@@ -975,7 +1027,7 @@ impl Dragon {
         self.left_handed = sunrise_sim::entity_nbt::flag(tag, "LeftHanded");
         self.persistent = sunrise_sim::entity_nbt::flag(tag, "PersistenceRequired");
         if let Some(equipment) = tag.get("equipment") {
-            self.equipment = sunrise_items::equipment::Equipment::read(equipment);
+            self.equipment = sunrise_items::equipment::Equipment::read(equipment, items);
         }
         self.live.load(tag.get("attributes"), |_| true);
         self.no_ai = matches!(tag.get("NoAI"), Some(Tag::Byte(b)) if *b != 0);
@@ -1022,11 +1074,13 @@ pub fn saved_dragon_death_time(tag: Option<&Tag>) -> Option<i32> {
 }
 
 impl Crystal {
-    pub fn to_nbt(&self, uuid: [i32; 4], raw: Option<&Tag>) -> Tag {
+    /// `velocity` is the store base's `Entity.deltaMovement`: a crystal never
+    /// moves by it, but saves the one it was loaded with.
+    pub fn to_nbt(&self, velocity: Vec3, uuid: [i32; 4], raw: Option<&Tag>) -> Tag {
         let mut tag = sunrise_sim::entity_nbt::vehicle_to_nbt(
             "minecraft:end_crystal",
             self.position,
-            Vec3::ZERO,
+            velocity,
             self.rotation,
             self.fall,
             uuid,
@@ -1131,7 +1185,14 @@ mod left_handed_tests {
         d.left_handed = true;
         let saved = d.to_nbt([0; 4], None, &Default::default());
         assert_eq!(saved.get("LeftHanded"), Some(&Tag::Byte(1)));
-        let load = |saved| Dragon::from_nbt(saved, random_source::fresh_entity_random()).unwrap();
+        let load = |saved| {
+            Dragon::from_nbt(
+                saved,
+                random_source::fresh_entity_random(),
+                &Default::default(),
+            )
+            .unwrap()
+        };
         assert!(load(&saved).left_handed);
         // `Mob.addAdditionalSaveData` writes the flag either way.
         let mut d = dragon();

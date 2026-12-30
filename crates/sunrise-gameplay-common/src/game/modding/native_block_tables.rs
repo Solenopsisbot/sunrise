@@ -476,6 +476,12 @@ impl<'a> BlockTables<'a> {
         Some(self.res.facts().get(state).solid_render)
     }
 
+    /// Whether the state can occlude (`canOcclude()`). None for an unknown state.
+    pub fn block_state_can_occlude(&self, state: BlockStateId) -> Option<bool> {
+        self.pack.assets.registry.state(state)?;
+        Some(self.res.facts().get(state).can_occlude)
+    }
+
     /// `BlockState.isSolid()`, the exported `legacySolid`. None for an unknown state.
     pub fn block_state_is_solid(&self, state: BlockStateId) -> Option<bool> {
         self.pack.assets.registry.state(state)?;

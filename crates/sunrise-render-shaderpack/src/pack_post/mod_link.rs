@@ -388,4 +388,78 @@ mod tests {
         let error = link_vertex_stage(&module(VERTEX), &fragment, &pack, false, 8).unwrap_err();
         assert!(error.contains("group 1"));
     }
+
+    /// Verifies translated `dh_terrain` programs link with mod vertex stages by varying name without phantom `dhMaterialId` inputs.
+    #[test]
+    fn dh_terrain_programs_link_with_mod_vertex_stage_by_varying_name() {
+        use sunrise_shaders::{
+            DH_MATERIAL_ID, GbuffersInputs, Preprocessed, Target, translate_dh_gbuffers,
+        };
+        let stage = |file: &str, code: &str| {
+            let mut pp = Preprocessed::from_source(file, code);
+            pp.version = Some((130, None));
+            pp
+        };
+        let limits = naga::front::glsl::InterfaceLimits::WGPU_DEFAULT;
+        let vertex_only_pack = translate_dh_gbuffers(
+            &stage(
+                "dh_terrain.vsh",
+                "flat out int mat;\nvoid main() { gl_Position = vec4(1.0); mat = dhMaterialId; }\n",
+            ),
+            &stage(
+                "dh_terrain.fsh",
+                "flat in int mat;\nstruct M { int dhMaterialId; };\n\
+                 void main() { M m; m.dhMaterialId = mat; gl_FragData[0] = vec4(float(m.dhMaterialId)); }\n",
+            ),
+            Target::Buffers,
+            &GbuffersInputs::default(),
+            limits,
+        )
+        .expect("vertex-read dh_terrain translates");
+        let mod_vs_mat = module(
+            "struct Out { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) mat: i32 };\n\
+             @vertex fn vs(@location(0) p: vec3<f32>) -> Out { return Out(vec4<f32>(p, 1.0), 1); }",
+        );
+        let linked_mat = link_vertex_stage(
+            &mod_vs_mat,
+            &vertex_only_pack.fragment,
+            &vertex_only_pack.varyings,
+            false,
+            8,
+        )
+        .expect("mod vertex stage without dhMaterialId links when fragment only reads mat");
+        assert_eq!(output_locations(&linked_mat), [("mat".to_owned(), 0)]);
+
+        let fragment_read_pack = translate_dh_gbuffers(
+            &stage(
+                "dh_terrain.vsh",
+                "void main() { gl_Position = vec4(1.0); }\n",
+            ),
+            &stage(
+                "dh_terrain.fsh",
+                "void main() { gl_FragData[0] = vec4(float(dhMaterialId)); }\n",
+            ),
+            Target::Buffers,
+            &GbuffersInputs::default(),
+            limits,
+        )
+        .expect("fragment-read dh_terrain translates");
+        let mod_vs_dh = module(
+            "struct Out { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) dhMaterialId: i32 };\n\
+             @vertex fn vs(@location(0) p: vec3<f32>) -> Out { return Out(vec4<f32>(p, 1.0), 1); }",
+        );
+        let linked_dh = link_vertex_stage(
+            &mod_vs_dh,
+            &fragment_read_pack.fragment,
+            &fragment_read_pack.varyings,
+            false,
+            8,
+        )
+        .expect("mod vertex stage outputting flat i32 dhMaterialId links by name");
+        let loc = fragment_read_pack.varyings[DH_MATERIAL_ID];
+        assert_eq!(
+            output_locations(&linked_dh),
+            [(DH_MATERIAL_ID.to_owned(), loc)]
+        );
+    }
 }

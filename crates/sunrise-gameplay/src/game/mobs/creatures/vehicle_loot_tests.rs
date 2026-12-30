@@ -3,6 +3,7 @@ use super::*;
 use crate::game::native_entity_refs::tests::{run_fresh_cases, with_game};
 use crate::game::server_side::ride_transitions::RideCause;
 use sunrise_gameplay_common::game::boats_common::Boat;
+use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
 use sunrise_sim::store::{
     base::{DEFAULT_MAX_AIR, EntityBase},
     cold::ColdBase,
@@ -87,7 +88,10 @@ fn spawn_victim(
         .unwrap()
         .clone();
     let mut victim = Mob::new(zombie, 0.0);
-    victim.last_damage = Some((sunrise_sim::mobs::Damage::fall(), 0));
+    victim.last_damage = Some(sunrise_sim::health::CommittedBlow::synthetic(
+        sunrise_sim::mobs::Damage::fall(),
+        0,
+    ));
     let base = EntityBase::new(
         mod_api::EntityId::new(id).unwrap(),
         victim.kind.type_key,
@@ -234,6 +238,86 @@ fn the_target_projection_is_the_entity_the_roll_reads() {
             spawn_victim(game, lp, 71, 70);
 
             assert_eq!(table_drops(game, lp, 71), ["minecraft:diamond"]);
+        })
+    });
+}
+
+/// A nonliving cause and a discarded direct entity retain distinct scoreboard identities.
+#[test]
+#[ignore = "daily"]
+fn death_loot_reads_the_direct_damagers_score() {
+    use crate::game::commands::Target;
+    if run_fresh_cases(
+        "game::server_side::creatures_server::vehicle_loot_tests::death_loot_reads_the_direct_damagers_score",
+        VEHICLE_LOOT_CHILD,
+        &["direct_score"],
+    ) {
+        return;
+    }
+    mod_platform::__private::test_platform::install();
+    const SCORES: &str = r#"{"pools":[
+        {"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:diamond",
+          "modifier":{"type":"minecraft:set_count","count":{"type":"minecraft:score","target":"direct_attacker","score":"points","fallback":1}}}],
+          "condition":{"type":"minecraft:entity_scores","entity":"attacker","scores":{"points":7}}},
+        {"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:emerald"}],
+          "condition":{"type":"minecraft:entity_scores","entity":"direct_attacker","scores":{"points":3}}}
+    ]}"#;
+    with_game(|game| {
+        game.with_turn(|game, lp| {
+            game.build_registries();
+            game.set_allow_commands(true);
+            install_loot(
+                game,
+                &[(
+                    "loot_table/minecraft:entities/zombie".to_owned(),
+                    vec![SCORES.as_bytes().to_vec()],
+                )],
+            );
+            spawn_boat(game, lp, 70, "oak");
+            spawn_boat(game, lp, 72, "birch");
+            let victim = spawn_victim(game, lp, 71, 70);
+            assert!(game.hurt_target(
+                lp,
+                Target::Mob(71),
+                2.0,
+                "minecraft:generic",
+                Some(Target::Boat(72)),
+                Some(Target::Boat(70)),
+                None
+            ));
+            assert!(game.kill_vehicle_object(lp, Target::Boat(72)));
+            assert!(game.run_command(lp, "scoreboard objectives add points dummy"));
+            for (id, score) in [(70, 7), (72, 3)] {
+                let holder = sunrise_sim::save::uuid_text([0, 0, 0, id]);
+                assert!(game.run_command(
+                    lp,
+                    &format!("scoreboard players set {holder} points {score}")
+                ));
+            }
+            assert_eq!(
+                death_drops(game, lp, victim),
+                ["minecraft:diamond", "minecraft:emerald"]
+            );
+            assert!(
+                lp.common
+                    .lv
+                    .bodies
+                    .items
+                    .iter()
+                    .any(|(_, item)| &*item.stack.item == "minecraft:diamond"
+                        && item.stack.count == 3)
+            );
+            lp.common
+                .lv
+                .bodies
+                .mobs
+                .get_mut(victim)
+                .unwrap()
+                .last_damage = Some(sunrise_sim::health::CommittedBlow::synthetic(
+                sunrise_sim::mobs::Damage::fall(),
+                0,
+            ));
+            assert!(death_drops(game, lp, victim).is_empty());
         })
     });
 }

@@ -1844,7 +1844,7 @@ pub(crate) mod tests {
                     original.get("minecraft:item_name").unwrap().clone(),
                 );
                 let saved = sunrise_items::item_nbt::item_to_nbt(&banner(game), game.items());
-                let loaded = sunrise_items::item_nbt::item_from_nbt(&saved).unwrap();
+                let loaded = sunrise_items::item_nbt::item_from_nbt_as_written(&saved).unwrap();
                 for stack in [banner(game), loaded] {
                     let components = encode_extra_components(&stack).unwrap();
                     assert_eq!(components.get("minecraft:rarity"), Some(&rare));
@@ -3055,7 +3055,7 @@ pub(crate) mod tests {
             fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
                 self.inner.resource(host, index)
             }
-            fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+            fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
                 self.inner.amount(host, index)
             }
             fn capacity(
@@ -3063,7 +3063,7 @@ pub(crate) mod tests {
                 host: &mut dyn ServerHost,
                 index: usize,
                 resource: Option<&ItemResource>,
-            ) -> u32 {
+            ) -> i64 {
                 self.inner.capacity(host, index, resource)
             }
             fn is_valid(
@@ -4491,10 +4491,10 @@ pub(crate) mod tests {
             fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
                 None
             }
-            fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+            fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
                 0
             }
-            fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
+            fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> i64 {
                 64
             }
             fn insert_at(

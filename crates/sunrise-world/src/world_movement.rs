@@ -212,24 +212,36 @@ where
     )? {
         return Ok(false);
     }
+    no_entity_or_border_collision(world, request.entity, request.bounds)
+}
+
+/// [`no_world_collision`] after its blocks: the entity selection, then the border geometry.
+pub fn no_entity_or_border_collision<W, E>(
+    world: &mut W,
+    entity: EntityIdentity,
+    bounds: Aabb,
+) -> Result<bool, CollisionScanError<E>>
+where
+    W: EntityMovementWorld<Error = E>,
+{
     if world
-        .has_entity_collision(request.entity, request.bounds)
+        .has_entity_collision(entity, bounds)
         .map_err(CollisionScanError::World)?
     {
         return Ok(false);
     }
     if world
-        .has_moving_collider(request.entity, request.bounds)
+        .has_moving_collider(entity, bounds)
         .map_err(CollisionScanError::World)?
     {
         return Ok(false);
     }
     if let Some(border) = world
-        .movement_border(request.entity, request.bounds)
+        .movement_border(entity, bounds)
         .map_err(CollisionScanError::World)?
     {
         return border
-            .intersects_aabb(request.bounds)
+            .intersects_aabb(bounds)
             .map(|overlap| !overlap)
             .map_err(CollisionScanError::Shape);
     }

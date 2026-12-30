@@ -240,6 +240,7 @@ pub(crate) mod tests {
                     player: "Dev".into(),
                     folder: "loading".into(),
                     new_world: false,
+                    safe_mode: false,
                 });
                 assert!(game.request_client_quit());
                 let event_loop = Loop(Cell::new(0));
@@ -779,6 +780,47 @@ pub(crate) mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn a_world_with_a_broken_pack_asks_and_then_opens_in_safe_mode() {
+        use super::super::native_entity_refs::tests::with_client_game;
+        use sunrise_client::title::{Action, Mode};
+        use sunrise_gameplay_common::game::test_fixtures::run_fresh_cases;
+        const NAME: &str = "cut_layout::game::server_side::integrated::tests::a_world_with_a_broken_pack_asks_and_then_opens_in_safe_mode";
+        if run_fresh_cases(NAME, "SUNRISE_SAFE_MODE_CHILD", &["safe"]) {
+            return;
+        }
+        let saves = std::env::current_dir().unwrap().join("saves");
+        let pack = saves.join("broken_pack/datapacks/broken");
+        let bad = pack.join("data/test/enchantment");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(
+            pack.join("pack.mcmeta"),
+            r#"{"pack":{"description":"","min_format":121,"max_format":121}}"#,
+        )
+        .unwrap();
+        std::fs::write(bad.join("bad.json"), "{}").unwrap();
+        with_client_game(|game| {
+            game.with_here(|game, lp| {
+                game.client.settings.render_distance = 2;
+                game.client.settings.simulation_distance = 2;
+                game.client.title.0 = Some(game.new_title(saves));
+                game.open_integrated(lp, "broken_pack", None, Some(1), true, None)
+                    .unwrap();
+                assert!(game.client.integrated.is_none());
+                let mode = &game.client.title.0.as_ref().unwrap().mode;
+                assert!(
+                    matches!(mode, Mode::PacksRefused { world } if world.folder == "broken_pack"),
+                    "{mode:?}"
+                );
+                let folder = "broken_pack".to_owned();
+                game.title_action(lp, Action::PlaySafe { folder }).unwrap();
+                assert!(game.client.integrated.is_some());
+                game.leave_server(lp, None).unwrap();
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn new_authenticated_world_saves_profile_without_player_before_login() {
         use sunrise_core::nbt::Tag;
         use sunrise_gameplay::game::server_side::integrated::serve;
@@ -805,6 +847,7 @@ pub(crate) mod tests {
                     sunrise_gameplay_common::game::api_values::game_rule_registry(),
                 ),
                 folder: dir.path().to_string_lossy().into_owned(),
+                safe_mode: false,
                 name: Some("Pre-login".into()),
                 seed: Some(1),
                 creative: true,
@@ -985,6 +1028,7 @@ pub(crate) mod tests {
                     sunrise_gameplay_common::game::api_values::game_rule_registry(),
                 ),
                 folder,
+                safe_mode: false,
                 name: Some("Integrated Startup Order".into()),
                 seed: Some(1),
                 creative: true,

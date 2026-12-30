@@ -6,7 +6,10 @@
 use crate::nether_portal::{ENTITY_DELAY, PortalState};
 use crate::projectiles::{Projectile, ProjectileKind};
 use crate::store::entity_store::SyncBits;
-use sunrise_core::{geometry::Vec3, position::BlockPos};
+use sunrise_core::{
+    geometry::{SweepCursor, Vec3},
+    position::BlockPos,
+};
 
 /// The End gateway travel of one entity.
 #[derive(Clone, Copy, Debug, Default)]
@@ -55,30 +58,45 @@ impl Traveller {
     }
 }
 
-/// The End gateway block an entity's box swept through
+/// One gateway block an entity's walk went into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GatewayContact {
+    /// The gateway block.
+    pub gateway: BlockPos,
+    /// Where the block event of its cooldown runs. The walk hands `entityInside`
+    /// its own `MutableBlockPos`, which the block event keeps, and moves on:
+    /// by the next tick it holds the last block of that box.
+    pub event: BlockPos,
+}
+
+/// The End gateway blocks an entity's box swept through, in the walk's order
 /// (`Entity.checkInsideBlocks`, which calls `EndGatewayBlock.entityInside`).
-pub fn swept_gateway(
+pub fn swept_gateways(
     from: Vec3,
     to: Vec3,
     width: f32,
     height: f32,
     mut is_gateway: impl FnMut(BlockPos) -> bool,
-) -> Option<BlockPos> {
+) -> Vec<GatewayContact> {
     let half = f64::from(width) / 2.0;
+    let epsilon = f64::from(1.0e-5_f32);
     let bounds = sunrise_core::geometry::Aabb::new(
         Vec3::new(to.x - half, to.y, to.z - half),
         Vec3::new(to.x + half, to.y + f64::from(height), to.z + half),
     )
-    .deflate(Vec3::new(1.0e-5, 1.0e-5, 1.0e-5));
-    let mut found = None;
-    let _ =
-        sunrise_core::geometry::sweep_intersected_blocks(from, to, bounds, 1_000_000, |p, _| {
-            if is_gateway(p) {
-                found = Some(p);
-                return false;
-            }
-            true
-        });
+    .deflate(Vec3::new(epsilon, epsilon, epsilon));
+    let mut found: Vec<GatewayContact> = Vec::new();
+    let Ok(mut cells) = SweepCursor::new(from, to, bounds, Some(1_000_000)) else {
+        return found;
+    };
+    while let Some(Ok((gateway, _))) = cells.next() {
+        if is_gateway(gateway) {
+            found.push(GatewayContact {
+                gateway,
+                event: cells.box_end(),
+            });
+        }
+    }
     found
 }
 
@@ -95,7 +113,8 @@ pub fn pearl_gateway(
         return None;
     }
     let size = pearl.kind.size() as f32;
-    swept_gateway(pearl.previous, pos, size, size, is_gateway)
+    let found = swept_gateways(pearl.previous, pos, size, size, is_gateway);
+    found.first().map(|contact| contact.gateway)
 }
 
 /// A thrown ender pearl at its gateway's exit `at`
@@ -136,6 +155,49 @@ mod tests {
 
     fn is_gateway(p: BlockPos) -> bool {
         [p.x, p.y, p.z] == GATEWAY
+    }
+
+    fn swept_gateway(
+        from: Vec3,
+        to: Vec3,
+        width: f32,
+        height: f32,
+        is_gateway: fn(BlockPos) -> bool,
+    ) -> Option<BlockPos> {
+        let found = swept_gateways(from, to, width, height, is_gateway);
+        found.first().map(|contact| contact.gateway)
+    }
+
+    /// `BlockPos.betweenClosed` ends at the box's highest corner and
+    /// `betweenCornersInDirection` at the one the entity moves to. The event of
+    /// a gateway runs there, in the gateway itself only when it is that block.
+    #[test]
+    fn a_gateways_event_runs_at_the_last_block_of_the_walk() {
+        let event = |from, to, width, height| {
+            let found = swept_gateways(from, to, width, height, is_gateway);
+            assert_eq!(found.len(), 1);
+            let event = found[0].event;
+            [event.x, event.y, event.z]
+        };
+        let still = at(702.5, 100.2, 0.5);
+        assert_eq!(event(still, still, 0.25, 0.25), GATEWAY);
+        // Primed TNT, and a boat.
+        assert_eq!(event(still, still, 0.98, 0.98), [702, 101, 0]);
+        assert_eq!(event(still, still, 1.375, 0.5625), [703, 100, 1]);
+        // A boat that ends its move here from the east, and from above.
+        assert_eq!(
+            event(at(702.6, 100.2, 0.5), still, 1.375, 0.5625),
+            [701, 100, 1]
+        );
+        assert_eq!(event(at(702.5, 100.3, 0.5), still, 0.98, 0.98), GATEWAY);
+    }
+
+    #[test]
+    fn a_walk_meets_every_gateway_in_its_box() {
+        let boat = at(703.0, 100.2, 0.5);
+        let found = swept_gateways(boat, boat, 1.375, 0.5625, |p| p.y == 100 && p.z == 0);
+        let met: Vec<_> = found.iter().map(|c| (c.gateway.x, c.event.x)).collect();
+        assert_eq!(met, [(702, 703), (703, 703)]);
     }
 
     #[test]

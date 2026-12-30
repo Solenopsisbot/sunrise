@@ -748,6 +748,7 @@ mod cross_tests {
             g.inbox
                 .extend(inbox.into_iter().map(|p| InboxItem::Packet(p, None)));
         });
+        game.tick_lan_ingress(lp);
         game.tick_lan(lp, false);
     }
 

@@ -63,8 +63,13 @@ pub fn item_entity_to_nbt(
 }
 
 /// Load item body fields with `getShortOr` (floored, then narrowed) and read Owner and Thrower with the numeric UUID codec.
-pub fn item_entity_from_nbt(tag: &Tag, position: Vec3, bob_offset: f32) -> Option<ItemEntity> {
-    let stack = item_from_nbt(tag.get("Item")?)?;
+pub fn item_entity_from_nbt(
+    tag: &Tag,
+    position: Vec3,
+    bob_offset: f32,
+    items: &crate::items::Items,
+) -> Option<ItemEntity> {
+    let stack = item_from_nbt(tag.get("Item")?, items)?;
     let short = |key, default| match tag.get(key) {
         Some(Tag::Float(v)) => f32::from_bits(*v).floor() as i32 as i16,
         Some(Tag::Double(v)) => f64::from_bits(*v).floor() as i32 as i16,
@@ -89,6 +94,7 @@ pub fn item_entity_from_nbt(tag: &Tag, position: Vec3, bob_offset: f32) -> Optio
             .and_then(int_value)
             .unwrap_or(ItemEntity::LIFETIME),
         pickup_delay: i32::from(short("PickupDelay", 0)),
+        last_move: None,
         bob_offset,
         sync_delta: SyncBits::EMPTY,
         stuck: Vec3::ZERO,

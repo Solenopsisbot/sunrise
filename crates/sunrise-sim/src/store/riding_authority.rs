@@ -1,4 +1,4 @@
-use super::classes_generated::kind_spec;
+use crate::minecart_types::behavior_spec;
 use mod_api::__private::entity_types as vt;
 use mod_api::EntityTypeKey;
 
@@ -101,7 +101,7 @@ pub trait MoveFacts<O: Copy + Eq>: ControlFacts<O> {
 }
 
 pub fn generated_move_sim_rule(kind: EntityTypeKey) -> MoveSimRule {
-    kind_spec(kind).map_or(MoveSimRule::Fixed(MoveSim::AuthoritativeSide), |spec| {
+    behavior_spec(kind).map_or(MoveSimRule::Fixed(MoveSim::AuthoritativeSide), |spec| {
         spec.traits.move_sim
     })
 }

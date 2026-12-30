@@ -10,6 +10,9 @@ mod server_macros;
 #[path = "world/creation_packs.rs"]
 pub mod creation_packs;
 #[cfg(test)]
+#[path = "administration/commands/damage_level_tests.rs"]
+mod damage_level_tests;
+#[cfg(test)]
 #[path = "interface/fluid_passage_tests.rs"]
 mod fluid_passage_tests;
 #[cfg(test)]
@@ -214,6 +217,9 @@ pub(in crate::game) mod infiniburn;
 pub(in crate::game) mod initial_spawn;
 #[path = "world/integrated.rs"]
 pub mod integrated;
+#[cfg(test)]
+#[path = "items/item_block_effects_tests.rs"]
+mod item_block_effects_tests;
 #[path = "items/item_durability.rs"]
 pub(in crate::game) mod item_durability;
 #[path = "items/item_entities.rs"]
@@ -398,6 +404,9 @@ pub mod native_goal_ticks;
 #[path = "modding/native_guest_turn_tests.rs"]
 pub mod native_guest_turn_tests;
 #[cfg(test)]
+#[path = "modding/native_place_item_back_tests.rs"]
+mod native_place_item_back_tests;
+#[cfg(test)]
 #[path = "modding/native_player_inventory_tests.rs"]
 mod native_player_inventory_tests;
 #[allow(dead_code)]
@@ -455,6 +464,8 @@ pub mod native_living_flags;
 pub mod native_living_position;
 #[path = "modding/native_living_refs.rs"]
 pub mod native_living_refs;
+#[path = "modding/native_living_shield.rs"]
+pub(in crate::game) mod native_living_shield;
 #[path = "modding/native_living_writes.rs"]
 pub(in crate::game) mod native_living_writes;
 #[path = "modding/native_menu_places.rs"]
@@ -1106,6 +1117,8 @@ impl LevelAccessScratch {
 }
 
 pub struct ServerState {
+    /// Owners whose hook body is lent to a tick or retrieval, including nested turns.
+    pub(in crate::game::server_side) fishing_turns: Vec<u128>,
     /// Wind bursts from a guest's turn per originating level, waiting for it to end (game/interface/wind.rs).
     pub(in crate::game::server_side) wind_bursts: Vec<(
         sunrise_sim::lan::hub::levels::HubLevelId,
@@ -1164,11 +1177,6 @@ pub struct ServerState {
     /// The registries native mods registered data map types for, as of the
     /// server tables' last build: what `data_maps_updated` fires for.
     pub(in crate::game::server_side) data_map_registries: Vec<String>,
-    /// The open container and the slots it had when it opened:
-    /// `Container.stillValid` holds only while every block entity the menu
-    /// took is still there, so a half of a double chest (or the container)
-    /// going away closes it.
-    pub open_container_slots: Option<((i32, i32, i32), usize)>,
     /// The prepared world is installed. The session lock is taken earlier so tag
     /// reads see ready tables, and is not this marker: a final save before the
     /// prepared `Level` is installed would replace the world with placeholder state.
@@ -1247,6 +1255,11 @@ pub struct ServerState {
     pub(in crate::game) cart_index: minecarts_server::CartIndex,
     #[allow(dead_code)]
     pub(in crate::game) cart_push_scratch: minecarts_server::CartPushScratch,
+    /// Reused per-tick event timing buckets for `lan_events` slow-step burst notes.
+    pub(in crate::game) event_timings: crate::lan::event_timings::EventTimings<
+        (Option<u32>, Option<String>),
+        crate::lan::event_timings::UseDetail,
+    >,
     /// Negative staged-open identity counter, separate from live protocol IDs.
     pub(in crate::game) staged_menu_open: i32,
     /// Linked containers from a mod menu’s `menu_links`, deduplicated in first-seen order each tick.
@@ -1312,6 +1325,8 @@ pub struct ServerState {
     pub(in crate::game) detached_generators: native_detached_generation::DetachedGenerators,
     /// Scheduled end of the server tick (`MinecraftServer.haveTime`).
     pub server_tick_deadline: Option<Instant>,
+    /// Cached chunk-send host config for `block_entity_update_tag`.
+    pub(in crate::game) mod_send_config: Option<api_values_server::SendConfigCache>,
     /// The block a guest is acting on (game/network/lan_actions/interaction.rs).
     pub forced_hit: Option<Hit>,
     /// The part of a right click a guest's packet asks for (game/network/lan_actions/interaction.rs).
@@ -1460,11 +1475,34 @@ pub struct ActionScope {
     pub spawn_protection: Option<i32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenContainer {
+    pub key: (i32, i32, i32),
+    pub slots: usize,
+    pub openers: sunrise_sim::lan::menu::BlockOpeners,
+}
+
+impl OpenContainer {
+    pub(in crate::game) fn live_positions(
+        self,
+        world: &sunrise_level::world::World,
+    ) -> impl Iterator<Item = (i32, i32, i32)> {
+        self.openers
+            .into_iter()
+            .flatten()
+            .filter_map(move |(part, generation)| {
+                (world.block_entities.generation(&part) == Some(generation)).then_some(part)
+            })
+    }
+}
+
 /// The server's half of the acting player: what a player's turn exchanges as a whole.
 #[derive(Default)]
 pub struct ServerPlayer {
     /// The crafting table the 3x3 grid belongs to (`CraftingMenu.access`).
     pub craft_table: Option<[i32; 3]>,
+    /// Initial size and block entities bound to this player's open menu.
+    pub open_container_slots: Option<OpenContainer>,
     pub destroy_delay: u32,
     pub attack_ticks: i32,
     /// The main hand's item at the last player tick, whose attack damage and
@@ -1645,7 +1683,7 @@ impl ServerState {
         let creaking: creaking::CreakingState = Default::default();
         let creaking_level = Default::default();
         let spawn_scratch = Default::default();
-        let hoppers = HashMap::new();
+        let hoppers = sunrise_core::fast_hash::FxHashMap::default(); // LOOKUP
         let mod_container_viewers = HashMap::new();
         let held_out = Vec::with_capacity(4);
         let vehicle_mobs = Default::default();
@@ -1686,6 +1724,7 @@ impl ServerState {
             lectern_pulses: Vec::new(),
             lid_openers,
             lid_opener_entities,
+            shulker_opener_entities: Default::default(),
             lan_events: Vec::new(),
             codec_cache: Default::default(),
             lan_queues,
@@ -1704,6 +1743,7 @@ impl ServerState {
         });
         let pl = Box::new(ServerPlayer {
             craft_table: None,
+            open_container_slots: None,
             destroy_delay: 0,
             attack_ticks: 100,
             attack_item: None,
@@ -1762,6 +1802,7 @@ impl ServerState {
             posed_rider: None,
         });
         let server = Box::new(Self {
+            fishing_turns: Vec::new(),
             wind_bursts,
             hook_pulls,
             smash_pushes,
@@ -1784,7 +1825,7 @@ impl ServerState {
             broken_cart: None,
             hurt_cart: None,
             data_map_registries: Vec::new(),
-            open_container_slots: None,
+
             world_adopted: false,
             startup_ticket_restore_pending: false,
             ticket_activation: None,
@@ -1824,6 +1865,9 @@ impl ServerState {
             mob_boxes_near: std::cell::Cell::default(),
             cart_index: minecarts_server::CartIndex::default(),
             cart_push_scratch: minecarts_server::CartPushScratch::default(),
+            event_timings: crate::lan::event_timings::EventTimings::new(
+                sunrise_level::spans::NOTE_MS,
+            ),
             staged_menu_open: 0,
             link_scratch,
             inside_visited_scratch,
@@ -1850,6 +1894,7 @@ impl ServerState {
             saved_chunk_readers,
             detached_generators,
             server_tick_deadline: None,
+            mod_send_config: None,
             forced_hit: None,
             guest_use: None,
             use_failed: false,
@@ -2235,7 +2280,7 @@ impl<'a> ServerGame<'a> {
                 ),
             )
         })?;
-        let world = sunrise_gameplay_common::game::authoritative_world_for_mods(res, 0);
+        let world = sunrise_gameplay_common::game::authoritative_world_for_mods(res, 0, registry);
         let now = Instant::now();
         // Until a world is opened the streamer is idle.
         let mut streaming = sunrise_level::chunk_streamer::ChunkStreamer::new(

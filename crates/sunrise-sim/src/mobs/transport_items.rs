@@ -888,3 +888,56 @@ mod namespace_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+    use crate::mobs::TestMob;
+    use std::sync::Arc;
+
+    /// `TransportItemTarget` starts from a `ChestBlockEntity`, which an ender chest's is not:
+    /// a golem with an item passes the ender chest beside it for the chest further off.
+    #[test]
+    #[ignore = "daily"]
+    fn a_golem_does_not_carry_to_an_ender_chest() {
+        let root = crate::prepared_test_root::prepared_root(&[&[
+            "entity-types.json",
+            "movement-properties.nbt",
+            "sunrise-resources.json",
+            "facts.json",
+            "block-tags.json",
+        ]]);
+        for (chest, expected) in [(false, None), (true, Some([6, 64, 1]))] {
+            assert!(crate::mobs::world::with_resource_test_world(
+                &root,
+                &[],
+                true,
+                true,
+                |world, registry| {
+                    let empty = crate::chunk::Chunk::empty(0, 0);
+                    world.chunks.insert((0, 0), Arc::new(empty));
+                    let ender = [(2, "minecraft:ender_chest")];
+                    let further = chest.then_some((6, "minecraft:chest"));
+                    for (x, block) in ender.into_iter().chain(further) {
+                        let state = registry.default_state(block).unwrap();
+                        world.set(x, 64, 1, state).unwrap();
+                        let entity = BlockEntity::for_block(block).unwrap();
+                        world.block_entities.insert((x, 64, 1), entity);
+                    }
+                },
+                |w, types| {
+                    let mut golem = TestMob::new(
+                        1,
+                        Arc::new(types.types["minecraft:copper_golem"].clone()),
+                        Vec3::new(1.5, 64.0, 1.5),
+                        0.0,
+                    );
+                    set_held(&mut golem.mob, Some(ItemStack::new("minecraft:stone", 1)));
+                    crate::mobs::animal_brain::ensure_brain(&mut golem.mob, &golem.base);
+                    let target = Transport::default().find_target(&golem.mob, &golem.base, w);
+                    assert_eq!(target.map(|target| target.pos), expected);
+                },
+            ));
+        }
+    }
+}

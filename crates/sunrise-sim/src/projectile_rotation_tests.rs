@@ -164,7 +164,7 @@ fn a_restored_wind_charge_with_a_huge_rotation_turns_back_into_range() {
             ("Rotation", floats(&rotation)),
             ("acceleration_power", Tag::Double(0.0f64.to_bits())),
         ]);
-        let mut p = fireball_from_nbt(&tag, None).unwrap();
+        let mut p = fireball_from_nbt(&tag, None, &Default::default()).unwrap();
         // Entity.load runs setYRot, setXRot, then setRot(yRot % 360, xRot % 360):
         // 1.0e30 % 360 == 120.0 and clamp(f32::MAX % 360, -90, 90) == 0.0 (26.3 witness).
         assert_eq!([p.yaw, p.pitch], [120.0, 0.0], "{id}");
@@ -186,7 +186,7 @@ fn a_restored_wind_charge_with_a_huge_rotation_turns_back_into_range() {
             "{id}"
         );
         // Direct huge yaw via Entity.setYRot also stays finite and turns cleanly via shift_by_turns.
-        let mut huge = fireball_from_nbt(&tag, None).unwrap();
+        let mut huge = fireball_from_nbt(&tag, None, &Default::default()).unwrap();
         huge.set_yaw(1.0e30);
         let mut huge_pos = Vec3::new(0.5, 100.0, 0.5);
         let mut huge_vel = Vec3::new(0.6, 0.0, 0.0);
@@ -205,7 +205,7 @@ fn a_restored_wind_charge_with_an_infinite_rotation_turns_as_from_zero() {
         ("Motion", doubles(&[0.6, 0.0, 0.0])),
         ("Rotation", floats(&[f32::INFINITY, f32::NEG_INFINITY])),
     ]);
-    let mut p = fireball_from_nbt(&tag, None).unwrap();
+    let mut p = fireball_from_nbt(&tag, None, &Default::default()).unwrap();
     let mut pos = Vec3::new(0.5, 100.0, 0.5);
     let mut vel = Vec3::new(0.6, 0.0, 0.0);
     let mut random = LegacyRandom::new(1);

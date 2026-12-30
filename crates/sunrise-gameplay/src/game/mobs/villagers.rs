@@ -69,13 +69,13 @@ impl ServerGame<'_> {
             return;
         };
         let inventory = &villager::ext_mut(m).inventory;
-        let Some(slot) = inventory
-            .iter()
-            .position(|s| s.count > 0 && &*s.item == "minecraft:bone_meal")
+        let Some((slot, mut stack)) = inventory
+            .stacks()
+            .find(|(_, s)| &*s.item == "minecraft:bone_meal")
+            .map(|(slot, s)| (slot, s.clone()))
         else {
             return;
         };
-        let mut stack = inventory[slot].clone();
         let ask = self.bonemeal(lp, pos, false, &mut stack);
         let grown = ask.crop.unwrap_or_else(|| {
             self.with_level(lp, |b, level, ticks| {
@@ -93,14 +93,7 @@ impl ServerGame<'_> {
         let Some(m) = lp.common.lv.bodies.mobs.get_mut(key) else {
             return;
         };
-        let inventory = &mut villager::ext_mut(m).inventory;
-        if slot < inventory.len() {
-            if stack.count == 0 {
-                inventory.remove(slot);
-            } else {
-                inventory[slot] = stack;
-            }
-        }
+        villager::ext_mut(m).inventory.set(slot, Some(stack));
         if grown {
             villager_brain::bonemeal_grown(m, self.level_data.game_time);
             lp.common

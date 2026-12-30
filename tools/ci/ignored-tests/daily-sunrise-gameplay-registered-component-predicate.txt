@@ -1,0 +1,1 @@
+sunrise-gameplay game::server_side::commands::items::registered_component_predicate_tests::item_predicates_read_a_registered_component_type lib daily resources

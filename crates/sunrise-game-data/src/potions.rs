@@ -493,6 +493,14 @@ pub fn potion(id: &str) -> Option<&'static PotionDef> {
     let id = id.trim_start_matches("minecraft:");
     POTIONS.iter().find(|p| p.id == id)
 }
+/// `Potion.getEffects`: each effect of a registered potion with its duration and amplifier.
+pub fn effects_of(id: &str) -> Vec<(String, i32, i32)> {
+    let effects = potion(id).map_or(&[][..], |potion| potion.effects);
+    effects
+        .iter()
+        .map(|&(effect, duration, amplifier)| (format!("minecraft:{effect}"), duration, amplifier))
+        .collect()
+}
 /// `PotionContents.BASE_POTION_COLOR` (ARGB -13083194) as RGB.
 pub const BASE_POTION_COLOR: u32 = 0x385DC6;
 /// `PotionContents.getColor`: amplifier-weighted mix of visible effect colours.

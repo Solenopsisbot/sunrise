@@ -406,7 +406,8 @@ fn a_slotless_mod_block_entitys_loot_fields_stay_in_a_captured_structure() {
         )
         .unwrap()
         .0;
-            let (_, entity) = sunrise_sim::save::decode_block_entity(&saved).unwrap();
+            let (_, entity) =
+                sunrise_sim::save::decode_block_entity(&saved, &Default::default()).unwrap();
             lp.common.lv.world.block_entities.insert(at, entity);
             let mut tag = saved.clone();
             ServerGame::write_pending_loot(&lp.common.lv.world, at, "minecraft:stone", &mut tag);

@@ -1008,6 +1008,15 @@ public final class VanillaCommandExecOracle {
                             mob.getId(), net.minecraft.world.InteractionHand.MAIN_HAND,
                             net.minecraft.world.phys.Vec3.ZERO, false));
                     }
+                    case "entity_interact" -> {
+                        // The player's real Interact packet on any entity, by UUID.
+                        var entity = level.getEntity(UUID.fromString(op.get("uuid").getAsString()));
+                        if (entity == null) throw new IllegalStateException("entity click: missing entity");
+                        player.connection.handleInteract(new net.minecraft.network.protocol.game.ServerboundInteractPacket(
+                            entity.getId(), op.has("off_hand") ? net.minecraft.world.InteractionHand.OFF_HAND
+                                : net.minecraft.world.InteractionHand.MAIN_HAND,
+                            net.minecraft.world.phys.Vec3.ZERO, false));
+                    }
                     case "player_command" -> {
                         // The player's real ServerboundPlayerCommandPacket, through its handler.
                         var action = switch (op.get("action").getAsString()) {
@@ -1274,6 +1283,12 @@ public final class VanillaCommandExecOracle {
                         JsonObject record=new JsonObject();record.addProperty("cmd","#merchant_state "+op.get("label").getAsString());
                         record.add("messages",new JsonArray());record.add("results",new JsonArray());record.add("state",state);
                         out.append(record.toString()).append('\n');
+                    }
+                    case "window_state" -> {
+                        JsonObject state = new JsonObject();state.addProperty("window", player.containerMenu.containerId);
+                        JsonObject record = new JsonObject();record.addProperty("cmd", "#window_state " + op.get("label").getAsString());
+                        record.add("messages", new JsonArray());record.add("results", new JsonArray());record.add("state", state);
+                        out.append(gson.toJson(record)).append('\n');
                     }
                     case "menu_state" -> {
                         int slots = player.containerMenu == player.inventoryMenu ? 0 : player.containerMenu.slots.size() - 36;

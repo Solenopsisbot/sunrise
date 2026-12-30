@@ -2,9 +2,7 @@ use super::*;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use sunrise_assets::{item_model::ItemModels, resource_source::ResourceRoot};
-use sunrise_world::{
-    block_render::FaceVisibility, item_defaults::ItemData, registry::BlockRegistry,
-};
+use sunrise_world::{block_render::FaceVisibility, item_defaults::ItemData};
 use {
     crate::game::client_side::resource_tables_client::ClientPackParts,
     crate::game::client_side::resource_tables_client::ClientPackResources,
@@ -98,12 +96,9 @@ impl CorePresentation for ClientCorePresentation {
         })
         .map_err(|e| e.to_string())
     }
-    fn visibility(
-        root: &Path,
-        registry: &'static BlockRegistry,
-    ) -> std::result::Result<FaceVisibility, String> {
+    fn visibility(root: &Path, assets: &Assets) -> std::result::Result<FaceVisibility, String> {
         startup::time("core.visibility", || {
-            models::load_visibility(root, registry)
+            models::load_visibility_with_tags(root, assets.registry, &assets.block_tags)
         })
         .map_err(|e| e.to_string())
     }
@@ -253,6 +248,7 @@ pub fn load_resources_for_mods_with_limit(
         selected,
         cleared,
     } = roots;
+    let launch_world = launch_world.map(|folder| std::path::Path::new("saves").join(folder));
     let mut recover = |failure: &str, required: &[sunrise_client::packs::Pack]| -> Result<_> {
         log::warn!("Sunrise: resource packs failed to load: {failure}");
         clear_pack_selection()?;
@@ -344,7 +340,7 @@ pub fn load_resources_for_mods_with_limit(
                 // A failed pack starts core again from the game's own
                 // resources, which the world's preload must read: with packs
                 // it waits for the core that loaded.
-                let early = launch_world.filter(|_| root == vanilla_root);
+                let early = launch_world.as_deref().filter(|_| root == vanilla_root);
                 let build = || {
                     startup::time("core", || {
                         if is_client {
@@ -452,7 +448,7 @@ pub fn load_resources_for_mods_with_limit(
         &additional_data,
         &conditions,
         role,
-        launch_world,
+        launch_world.as_deref(),
         started,
     )?;
     let (client_pack, entity_models) = if let Some(ClientCore {

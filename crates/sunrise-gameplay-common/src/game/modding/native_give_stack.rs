@@ -39,7 +39,8 @@ pub trait NativeGiveStackGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             |id| allow_custom && sunrise_protocol::item::custom::id(id).is_some(),
             |id| self.items().get(id).is_some(),
         )
-        .and_then(|stack| {
+        .and_then(|mut stack| {
+            stack.settle(self.items());
             self.items()
                 .get(&stack.item)
                 .ok_or_else(|| format!("unknown item {}", stack.item))?;
@@ -91,7 +92,7 @@ pub trait NativeGiveStackGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     /// `ItemStack.OPTIONAL_CODEC` (`ExtraCodecs.optionalEmptyMap(ItemStack.CODEC)`) over `JsonOps`.
     fn item_from_json(&self, json: &str) -> Result<Option<mod_api::ItemStack>, ItemJsonError> {
         let allow_custom = self.side_allow_custom_components();
-        let Some(stack) = item_nbt::item_from_json_with(
+        let Some(mut stack) = item_nbt::item_from_json_with(
             json,
             |id| allow_custom && sunrise_protocol::item::custom::id(id).is_some(),
             |id| self.items().get(id).is_some(),
@@ -100,6 +101,7 @@ pub trait NativeGiveStackGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         else {
             return Ok(None);
         };
+        stack.settle(self.items());
         stack.try_into_api().map(Some).map_err(|error| match error {
             StackReadError::UnknownItem => ItemJsonError::InvalidField {
                 field: "id".into(),

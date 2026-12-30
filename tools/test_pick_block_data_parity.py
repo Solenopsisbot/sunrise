@@ -46,7 +46,10 @@ SAMPLES = [
     ('chest', 'chest', ['', items((0, 'stone', 5), (26, 'diamond', 1)), NAME, 'lock:{items:"minecraft:diamond"}',
                         'LootTable:"minecraft:chests/simple_dungeon",LootTableSeed:42L',
                         'LootTable:"minecraft:chests/igloo_chest"', items((3, 'dirt', 1)) + ',' + NAME]),
-    ('trapped_chest', 'trapped_chest', [items((1, 'stone', 2))]),
+    # Items.COPPER_CHEST has no default container: an empty one stays in the patch.
+    ('copper_chest', 'chest', ['', NAME, items((2, 'stone', 1))]),
+    ('waxed_oxidized_copper_chest', 'chest', ['']),
+    ('trapped_chest', 'trapped_chest', ['', items((1, 'stone', 2))]),
     ('barrel', 'barrel', [items((5, 'apple', 3)) + ',' + NAME]),
     ('red_shulker_box', 'shulker_box', ['', items((0, 'stone', 64), (13, 'emerald', 2)) + ',' + NAME]),
     ('hopper', 'hopper', ['TransferCooldown:5', items((4, 'stone', 1)) + ',TransferCooldown:2']),
@@ -141,7 +144,7 @@ def main():
     all_cases = cases()
     (work / 'cases.jsonl').write_text(''.join(json.dumps(c) + '\n' for c in all_cases))
     vanilla.run('VanillaPickBlockDataOracle', work / 'cases.jsonl', work / 'native.txt')
-    lib.cargo_example('sunrise-client', 'pick_block_data_fixture', work / 'cases.jsonl', work / 'rust.txt')
+    lib.cargo_example('sunrise-client', 'pick_block_data_fixture', lib.RESOURCES, work / 'cases.jsonl', work / 'rust.txt')
     errors = sum(line == 'error' for line in (work / 'native.txt').read_text().split('\n'))
     if errors:
         print(f'{errors} cases fail in vanilla')

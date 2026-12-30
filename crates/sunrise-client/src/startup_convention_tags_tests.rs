@@ -142,17 +142,38 @@ fn startup_binds_required_convention_tags() -> crate::Result<()> {
         FluidKind::Water.mask() | FluidKind::FlowingWater.mask(),
     );
 
-    let motion = MotionResources::load_with_facts(root, &assets, &facts)
-        .unwrap_or_else(|error| panic!("MotionResources::load_with_facts: {error}"));
+    // MotionResources must consume the already-bound tags in Assets instead of opening the bundle
+    // a second time.
+    let block_tags_path = root.join("block-tags.json");
+    let block_tags_file = fs::read(&block_tags_path)?;
+    fs::remove_file(&block_tags_path)?;
+    let motion_result = MotionResources::load_with_facts(root, &assets, &facts);
+    let animate_result = AnimateTables::load(root, registry, &assets.block_tags);
+    let visibility_result = models::load_visibility_with_tags(root, registry, &assets.block_tags);
+    fs::write(&block_tags_path, block_tags_file)?;
+    let motion =
+        motion_result.unwrap_or_else(|error| panic!("MotionResources::load_with_facts: {error}"));
+    let animate = animate_result.unwrap_or_else(|error| panic!("AnimateTables::load: {error}"));
+    let visibility = visibility_result?;
     assert!(motion.inside_step_sound.contains("minecraft:barrel"));
     assert!(!motion.inside_step_sound.contains("minecraft:stone"));
+    assert_eq!(
+        motion.inside_step_sound,
+        assets.block_tags["minecraft:inside_step_sound_blocks"]
+            .iter()
+            .cloned()
+            .collect()
+    );
+    assert!(
+        !assets
+            .block_tags
+            .contains_key("minecraft:crystal_sound_blocks")
+    );
     assert!(motion.crystal_sound.is_empty());
 
-    let animate = AnimateTables::load(root, registry)?;
     assert!(animate.terracotta[barrel.0 as usize]);
     assert!(!animate.terracotta[stone.0 as usize]);
 
-    let visibility = models::load_visibility(root, registry)?;
     assert!(visibility.skip_rendering(stone, barrel, Direction::North, false)?);
     assert!(!visibility.skip_rendering(stone, stone, Direction::North, false)?);
     Ok(())

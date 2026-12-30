@@ -479,6 +479,7 @@ pub fn arrow_from_nbt(
     tag: &Tag,
     player: Option<[i32; 4]>,
     effect: impl FnOnce(&crate::items::ItemStack) -> Option<(&'static str, i32)>,
+    items: &crate::items::Items,
 ) -> Option<(Projectile, Option<Tag>)> {
     let position = position(tag)?;
     let owner = uuid_from_tag(tag.get("Owner"));
@@ -496,7 +497,7 @@ pub fn arrow_from_nbt(
     };
     let item = tag
         .get("item")
-        .and_then(item_from_nbt)
+        .and_then(|tag| item_from_nbt(tag, items))
         .unwrap_or_else(|| crate::items::ItemStack::new(default_item, 1));
     let base_damage = float(tag.get("damage"))
         .unwrap_or_else(|| mod_arrow.map_or(2.0, |arrow| arrow.base_damage));
@@ -546,7 +547,7 @@ pub fn arrow_from_nbt(
         a.spectral_duration = number(tag.get("Duration")).unwrap_or(200) as i32;
     }
     a.pickup_item = item;
-    a.load_weapon_and_sound(tag, item_from_nbt);
+    a.load_weapon_and_sound(tag, |tag| item_from_nbt(tag, items));
     p.stuck = a.in_ground;
     Some((p, tag.get("inBlockState").cloned()))
 }
@@ -726,13 +727,12 @@ pub fn decode_throwable_item(
     let components = tag
         .get("components")
         .and_then(|raw| decode_throwable_components(raw, items));
-    let (damage, extra) = crate::item_data::decode_components(components.as_ref());
-    Some(crate::items::ItemStack {
-        item: Arc::from(id.as_str()),
-        count: 1,
-        damage,
-        extra,
-    })
+    Some(crate::items::ItemStack::from_patch(
+        &id,
+        1,
+        components.as_ref(),
+        items,
+    ))
 }
 
 /// Decode the `Item` field of a throwable compound using vanilla's item and component codecs.
@@ -980,7 +980,11 @@ fn owner_ref(owner: Option<[i32; 4]>) -> Option<crate::store::owner::EntityOwner
 /// LeftOwner and `AbstractHurtingProjectile`'s acceleration power): a fireball
 /// also reads the item it is drawn as through `setItem`, whose default is the
 /// fire charge; a wind charge is no `Fireball` and has none.
-pub fn fireball_from_nbt(tag: &Tag, player: Option<[i32; 4]>) -> Option<Projectile> {
+pub fn fireball_from_nbt(
+    tag: &Tag,
+    player: Option<[i32; 4]>,
+    items: &crate::items::Items,
+) -> Option<Projectile> {
     let kind = match kind(tag)?.as_str() {
         "minecraft:fireball" => ProjectileKind::LargeFireball {
             power: i32::from(number(tag.get("ExplosionPower")).unwrap_or(1) as i8),
@@ -1011,7 +1015,7 @@ pub fn fireball_from_nbt(tag: &Tag, player: Option<[i32; 4]>) -> Option<Projecti
     p.ground.on_ground = flag(tag, "OnGround");
     p.fall_distance = float(tag.get("fall_distance")).unwrap_or(0.0);
     p.acceleration = float(tag.get("acceleration_power")).unwrap_or(0.1);
-    if let Some(item) = tag.get("Item").and_then(item_from_nbt) {
+    if let Some(item) = tag.get("Item").and_then(|tag| item_from_nbt(tag, items)) {
         p.set_item(item);
     }
     Some(p)
@@ -1041,14 +1045,20 @@ pub struct RocketNbt {
     /// `Entity.load`'s fall_distance.
     pub fall_distance: f64,
 }
-pub fn firework_rocket_from_nbt(tag: &Tag, player: Option<[i32; 4]>) -> Option<RocketNbt> {
+pub fn firework_rocket_from_nbt(
+    tag: &Tag,
+    player: Option<[i32; 4]>,
+    items: &crate::items::Items,
+) -> Option<RocketNbt> {
     let owner = uuid_from_tag(tag.get("Owner"));
     Some(RocketNbt {
         position: position(tag)?,
         motion: motion(tag),
         life: number(tag.get("Life")).unwrap_or(0) as i32,
         lifetime: number(tag.get("LifeTime")).unwrap_or(0) as i32,
-        item: tag.get("FireworksItem").and_then(item_from_nbt),
+        item: tag
+            .get("FireworksItem")
+            .and_then(|tag| item_from_nbt(tag, items)),
         angled: flag(tag, "ShotAtAngle"),
         owner: (player.is_some() && owner == player).then_some(Who::Player),
         owner_uuid: owner,

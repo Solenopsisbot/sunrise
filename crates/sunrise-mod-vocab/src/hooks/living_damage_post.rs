@@ -25,9 +25,11 @@ pub trait Hooks {
     /// `container.health_damage()` is the amount applied to health. A hit that took no
     /// health (a shield, absorption, armor or a `living_damage_pre` listener took it all) fires
     /// it too, with `container.health_damage()` 0. `container.should_cause_side_effects()`
-    /// carries `hurtServer`'s fresh-hit decision (`shouldCauseSideEffects`): false for a stronger
-    /// hit inside the cooldown unless its source bypasses it, independent of the final damage
-    /// or modded invulnerability ticks. It only listens. It can't write the
+    /// carries `hurtServer`'s side-effects switch (`shouldCauseSideEffects`): starts true
+    /// entering `living_incoming_damage`, cleared to false before `actuallyHurt` for a stronger
+    /// hit inside cooldown (unless bypassing cooldown), and reflects any
+    /// `set_should_cause_side_effects` write from `living_incoming_damage` (on fresh hits) or
+    /// `living_damage_pre`. It only listens. It can't write the
     /// entity or the world's blocks: the host (`HitHost`) gives the hit's random and level
     /// attachments, level sounds, and the own random of the entities the hit lends.
     #[hook(

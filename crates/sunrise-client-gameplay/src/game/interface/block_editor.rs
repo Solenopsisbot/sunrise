@@ -244,9 +244,18 @@ impl crate::game::ClientGame<'_> {
     }
 
     pub fn close_block_editor(&mut self, lp: &mut crate::game::ClientTurn) {
-        self.client.block_editor.0 = None;
-        self.set_screen(lp, Screen::Playing);
-        self.capture(lp, true);
+        let mut accepted = self.client.screen == Screen::Playing;
+        if accepted {
+            self.client.block_editor.0 = None;
+        } else {
+            self.set_screen_with(lp, Screen::Playing, |game, _lp| {
+                game.client.block_editor.0 = None;
+                accepted = true;
+            });
+        }
+        if accepted {
+            self.capture(lp, true);
+        }
     }
 
     /// Test-only helper: open a `Screen::BlockEditor` whose layout has two buttons with identical
@@ -349,8 +358,9 @@ impl crate::game::ClientGame<'_> {
         log
     }
 
-    /// Run `f` on the open screen with its block entity; the screen closes
-    /// when the block is gone (`BlockEntity` removed).
+    /// Run `f` on the open screen with its block entity; when the block is gone
+    /// (`BlockEntity` removed), try to close the screen and keep its editor if a
+    /// screen hook vetoes that transition.
     fn with_block_editor<R>(
         &mut self,
         lp: &mut crate::game::ClientTurn,
@@ -364,11 +374,9 @@ impl crate::game::ClientGame<'_> {
             .block_entities
             .get_mut(&screen.pos)
             .map(|entity| f(&mut screen, entity));
-        if result.is_some() {
-            self.client.block_editor.0 = Some(screen);
-        } else {
-            self.set_screen(lp, Screen::Playing);
-            self.capture(lp, true);
+        self.client.block_editor.0 = Some(screen);
+        if result.is_none() {
+            self.close_block_editor(lp);
         }
         result
     }
@@ -964,6 +972,69 @@ pub(in crate::game) fn on_off(on: bool) -> Text {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "daily"]
+    fn missing_block_editor_entity_keeps_editor_when_close_is_vetoed() {
+        const TEST: &str = "game::client_side::block_editor::tests::missing_block_editor_entity_keeps_editor_when_close_is_vetoed";
+        if crate::game::native_entity_refs::tests::run_fresh_cases(
+            TEST,
+            "SUNRISE_BLOCK_EDITOR_CLOSE_VETO_CHILD",
+            &["missing_entity"],
+        ) {
+            return;
+        }
+
+        struct VetoClose;
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for VetoClose {
+            fn screen_opening(
+                &self,
+                _host: &dyn mod_api::ClientHost,
+                event: &mut mod_api::ScreenOpeningEvent<'_>,
+            ) -> Option<mod_api::ScreenOpening> {
+                (event.current.id == "block_editor" && event.new.id == "playing")
+                    .then_some(mod_api::ScreenOpening::Cancel)
+            }
+        }
+
+        mod_platform::testing::with_mods(
+            vec![mod_api::ModEntry::new("veto_close", Box::new(VetoClose))].into(),
+            || {
+                crate::game::native_entity_refs::tests::with_client_game(|game| {
+                    game.with_here(|game, lp| {
+                        let pos = (0, 64, 0);
+                        let _log = game.open_test_coincident_block_editor(lp, pos);
+                        assert_eq!(game.client.screen, Screen::BlockEditor);
+                        assert!(game.client.block_editor.0.is_some());
+
+                        assert!(lp.common.lv.world.block_entities.remove(&pos).is_some());
+                        assert!(game.with_block_editor(lp, |_, _| ()).is_none());
+
+                        assert_eq!(
+                            game.client.screen,
+                            Screen::BlockEditor,
+                            "the hook veto keeps the editor screen open"
+                        );
+                        assert!(
+                            game.client.block_editor.0.is_some(),
+                            "the editor state survives the veto"
+                        );
+
+                        use sunrise_level::structure_block::{StructureBlock, StructureMode};
+                        lp.common.lv.world.block_entities.insert(
+                            pos,
+                            BlockEntity::StructureBlock(Box::new(StructureBlock::new(
+                                StructureMode::Load,
+                            ))),
+                        );
+                        assert!(game.with_block_editor(lp, |screen, _| screen.pos).is_some());
+                        assert!(game.client.block_editor.0.is_some());
+                    });
+                });
+            },
+        );
+    }
 
     struct TooltipEditor;
 

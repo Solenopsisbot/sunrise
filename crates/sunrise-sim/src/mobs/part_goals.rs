@@ -14,6 +14,7 @@ use super::{
     goals::{Cx, Goal as EngineGoal, GoalSelector},
 };
 use crate::store::base::EntityBase;
+use crate::store::entity_store::SyncBits;
 use mod_api::WorldEpoch;
 
 /// The native side a mod goal runs against (the `mob_hooks` pattern): the
@@ -86,6 +87,10 @@ pub trait GoalHost {
     ) -> Option<mod_api::LivingRef>;
     /// Saved tags borrowed from the host for a mob currently lent to the tick.
     fn mob_tags(&self, mob: &Mob, base: &EntityBase) -> Option<mod_api::EntityTags<'_>>;
+    /// A snapshot mob's known UUID by entity id, without minting one.
+    fn mob_known_uuid(&self, _id: u32) -> Option<u128> {
+        None
+    }
     /// Display name of a mob currently lent to the tick.
     fn mob_name(&self, mob: MobRead<'_>, actor: MobRead<'_>, world: &MobWorld<'_>) -> String;
     /// Whether a mob currently lent to the tick has joined its level.
@@ -108,12 +113,14 @@ pub trait GoalHost {
     ) -> Option<bool>;
     /// Run `goal`'s `op` on the mob in hand with the tick's `MobWorld`, naming
     /// `mod_id`'s `part` in a panic. None where this side runs no mod goals.
+    #[allow(clippy::too_many_arguments)]
     fn run_goal(
         &self,
         goal: &mut Box<dyn mod_api::Goal>,
         m: &mut Mob,
         base: &mut EntityBase,
         synced: MobSyncedRef<'_>,
+        sync: &mut SyncBits,
         w: &MobWorld<'_>,
         op: GoalOp,
         mod_id: &'static str,
@@ -166,12 +173,17 @@ pub enum BehaviorOp {
     Stop,
 }
 
+enum StagedGoal {
+    Mod(ModGoal),
+    Vanilla(mod_api::GoalSpec),
+}
+
 /// Staged `register_goals` additions collected at the owning `Game` boundary and
 /// applied to the mob's original two selectors inside the listener's transaction.
 pub struct StagedGoals {
     mob_entity: u32,
     mob_id: String,
-    goals: Vec<(i32, ModGoal)>,
+    goals: Vec<(i32, StagedGoal)>,
     targets: Vec<(i32, ModGoal)>,
 }
 
@@ -186,19 +198,44 @@ impl StagedGoals {
         }
     }
 
-    /// Apply every accepted staged goal to the mob's goal and target selectors.
-    pub fn apply_to(self, goals: &mut GoalSelector, targets: &mut GoalSelector) {
+    /// Apply accepted goals through the server's vanilla goal factory. Returns whether a
+    /// Float goal was installed, so the caller can enable it on supported navigation types.
+    pub fn apply_to(
+        self,
+        goals: &mut GoalSelector,
+        targets: &mut GoalSelector,
+        mut boxed_goal: impl FnMut(&mod_api::GoalSpec) -> Option<Box<dyn EngineGoal>>,
+    ) -> bool {
+        let mut enables_float = false;
         for (priority, goal) in self.goals {
-            goals.add_boxed(priority, Box::new(goal));
+            match goal {
+                StagedGoal::Mod(goal) => goals.add_boxed(priority, Box::new(goal)),
+                StagedGoal::Vanilla(spec) => {
+                    if let Some(goal) = boxed_goal(&spec) {
+                        enables_float |= matches!(spec, mod_api::GoalSpec::Float);
+                        goals.add_boxed(priority, goal);
+                    }
+                }
+            }
         }
         for (priority, goal) in self.targets {
             targets.add_boxed(priority, Box::new(goal));
         }
+        enables_float
     }
 
     /// Discard all staged goals behind each registering mod's panic fence.
     pub fn discard(self) {
-        for (_, goal) in self.goals.into_iter().chain(self.targets) {
+        for (_, goal) in self.goals {
+            if let StagedGoal::Mod(goal) = goal {
+                mod_api::runtime::discard_registration(
+                    (mod_api::HookId::RegisterGoals, "register_goals"),
+                    Some(goal.mod_id),
+                    goal,
+                );
+            }
+        }
+        for (_, goal) in self.targets {
             mod_api::runtime::discard_registration(
                 (mod_api::HookId::RegisterGoals, "register_goals"),
                 Some(goal.mod_id),
@@ -217,7 +254,17 @@ impl mod_api::GoalRegistrarBackend for StagedGoals {
         goal: Box<dyn mod_api::Goal>,
     ) {
         let goal = ModGoal::new(self.mob_entity, mod_id, part, goal);
-        self.goals.push((priority, goal));
+        self.goals.push((priority, StagedGoal::Mod(goal)));
+    }
+
+    fn add_vanilla_goal(
+        &mut self,
+        _mod_id: &'static str,
+        _part: &'static str,
+        priority: i32,
+        spec: mod_api::GoalSpec,
+    ) {
+        self.goals.push((priority, StagedGoal::Vanilla(spec)));
     }
 
     fn add_target_goal(
@@ -242,7 +289,16 @@ impl mod_api::GoalRegistrarBackend for StagedGoals {
     fn rollback(&mut self, (goals_len, targets_len): (usize, usize)) {
         let discarded_goals = self.goals.split_off(goals_len);
         let discarded_targets = self.targets.split_off(targets_len);
-        for (_, goal) in discarded_goals.into_iter().chain(discarded_targets) {
+        for (_, goal) in discarded_goals {
+            if let StagedGoal::Mod(goal) = goal {
+                mod_api::runtime::discard_registration(
+                    (mod_api::HookId::RegisterGoals, "register_goals"),
+                    Some(goal.mod_id),
+                    goal,
+                );
+            }
+        }
+        for (_, goal) in discarded_targets {
             mod_api::runtime::discard_registration(
                 (mod_api::HookId::RegisterGoals, "register_goals"),
                 Some(goal.mod_id),
@@ -286,16 +342,22 @@ impl ModGoal {
     /// there).
     fn run(&mut self, m: &mut Mob, cx: &mut Cx, op: GoalOp) -> Option<bool> {
         let goal = self.goal.as_mut()?;
-        cx.w.goal_host?.run_goal(
+        let mut sync = SyncBits::EMPTY;
+        let out = cx.w.goal_host?.run_goal(
             goal,
             m,
             cx.base,
             cx.synced.read(),
+            &mut sync,
             cx.w,
             op,
             self.mod_id,
             self.part,
-        )
+        );
+        if !sync.is_empty() {
+            cx.synced.request_sync(sync);
+        }
+        out
     }
 }
 
@@ -356,5 +418,46 @@ impl EngineGoal for ModGoal {
 
     fn name(&self) -> &'static str {
         self.goal.as_ref().map_or("ModGoal", |goal| goal.name())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mobs::goals::Float;
+    use mod_api::{GoalRegistrar, GoalRegistrarBackend as _, GoalSpec};
+
+    #[test]
+    fn staged_vanilla_goals_respect_factory_and_rollback() {
+        let mut staged = StagedGoals::new(7, "minecraft:bat".into());
+        {
+            let mut registrar = GoalRegistrar::new(&mut staged);
+            registrar.vanilla_goal(0, GoalSpec::Float);
+            registrar.vanilla_goal(
+                1,
+                GoalSpec::Panic {
+                    speed: 1.25,
+                    water_range: None,
+                },
+            );
+        }
+        let mark = staged.checkpoint();
+        staged.add_vanilla_goal("test", "part", 2, GoalSpec::RandomLookAround);
+        staged.rollback(mark);
+
+        let mut goals = GoalSelector::default();
+        let mut targets = GoalSelector::default();
+        let floats = staged.apply_to(&mut goals, &mut targets, |spec| match spec {
+            GoalSpec::Float => Some(Box::new(Float)),
+            GoalSpec::Panic { .. } => None,
+            _ => panic!("rolled-back or unexpected goal: {spec:?}"),
+        });
+        let entries: Vec<_> = goals
+            .entries()
+            .map(|(priority, name, _)| (priority, name))
+            .collect();
+        assert!(floats);
+        assert_eq!(entries, [(0, "Float")]);
+        assert_eq!(targets.entries().count(), 0);
     }
 }

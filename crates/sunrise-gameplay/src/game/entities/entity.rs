@@ -129,7 +129,8 @@ pub(in crate::game::server_side) trait ServerEntity: Entity {
         None
     }
     /// Whether this tick's movement can have entered a portal block: a stuck
-    /// arrow or a trident in the ground that did not move enters none.
+    /// arrow or a trident in the ground that did not move enters none, nor does
+    /// an item with `noPhysics`.
     fn portal_sweeps(&self, _base: &EntityBase) -> bool {
         true
     }
@@ -198,13 +199,28 @@ impl sunrise_sim::block_contact::InsideWalk for ItemInside<'_, '_> {
         )
     }
     fn collided_with_fluid(&self, at: BlockPos, from: Vec3, to: Vec3) -> bool {
-        sunrise_sim::entities::swept_fluid_contact(
-            &self.lp.common.lv.world,
-            &self.game.common.res.motion().fluids,
-            at,
-            self.bounds_at(from),
-            to.subtract(from),
-        )
+        let kind = self
+            .game
+            .common
+            .res
+            .motion()
+            .fluids
+            .fluid(self.block(at))
+            .kind();
+        let listens = match kind.declared_mod_fluid() {
+            Some(fluid) => sunrise_sim::block_contact::HOOKS
+                .get()
+                .is_some_and(|hooks| (hooks.fluid_inside_listens)(fluid)),
+            None => kind != sunrise_world::fluid::FluidKind::Empty,
+        };
+        listens
+            && sunrise_sim::entities::swept_fluid_contact(
+                &self.lp.common.lv.world,
+                &self.game.common.res.motion().fluids,
+                at,
+                self.bounds_at(from),
+                to.subtract(from),
+            )
     }
     fn fluid_inside(
         &mut self,
@@ -212,16 +228,27 @@ impl sunrise_sim::block_contact::InsideWalk for ItemInside<'_, '_> {
         _: i32,
         effects: &mut mod_api::InsideEffects,
     ) -> Result<(), ()> {
-        sunrise_sim::block_contact::queue_fluid_effects(
-            effects,
-            self.game
-                .common
-                .res
-                .motion()
-                .fluids
-                .fluid(self.block(at))
-                .kind(),
-        );
+        let kind = self
+            .game
+            .common
+            .res
+            .motion()
+            .fluids
+            .fluid(self.block(at))
+            .kind();
+        // A mod fluid's own parts, where vanilla runs `FluidState.entityInside`.
+        if let Some(fluid) = kind.declared_mod_fluid() {
+            let id = self.id;
+            self.game.fire_batch_fluid_inside(
+                self.lp,
+                id as i32,
+                "minecraft:item",
+                fluid,
+                at,
+                effects,
+            );
+        }
+        sunrise_sim::block_contact::queue_fluid_effects(effects, kind);
         Ok(())
     }
     fn entity_inside(
@@ -269,6 +296,7 @@ pub(in crate::game) struct ProjectileInside<'a, 'g> {
     pub(in crate::game) game: &'a mut crate::game::ServerGame<'g>,
     pub(in crate::game) shot: &'a mut Projectile,
     pub(in crate::game) builtins: bool,
+    pub(in crate::game) fluid_parts: bool,
     pub(in crate::game) id: u32,
     pub(in crate::game) pos: Vec3,
     pub lp: &'a mut crate::game::server_side::ServerTurn,
@@ -317,7 +345,24 @@ impl sunrise_sim::block_contact::InsideWalk for ProjectileInside<'_, '_> {
         )
     }
     fn collided_with_fluid(&self, at: BlockPos, from: Vec3, to: Vec3) -> bool {
-        self.builtins
+        let kind = self
+            .game
+            .common
+            .res
+            .motion()
+            .fluids
+            .fluid(self.block(at))
+            .kind();
+        let listens = match kind.declared_mod_fluid() {
+            Some(fluid) => {
+                self.fluid_parts
+                    && sunrise_sim::block_contact::HOOKS
+                        .get()
+                        .is_some_and(|hooks| (hooks.fluid_inside_listens)(fluid))
+            }
+            None => self.builtins && kind != sunrise_world::fluid::FluidKind::Empty,
+        };
+        listens
             && sunrise_sim::entities::swept_fluid_contact(
                 &self.lp.common.lv.world,
                 &self.game.common.res.motion().fluids,
@@ -332,16 +377,25 @@ impl sunrise_sim::block_contact::InsideWalk for ProjectileInside<'_, '_> {
         _: i32,
         effects: &mut mod_api::InsideEffects,
     ) -> Result<(), ()> {
-        sunrise_sim::block_contact::queue_fluid_effects(
-            effects,
+        let kind = self
+            .game
+            .common
+            .res
+            .motion()
+            .fluids
+            .fluid(self.block(at))
+            .kind();
+        // Dispatch mod fluid parts where vanilla runs `FluidState.entityInside`, independent of builtin fluid effects.
+        if self.fluid_parts
+            && let Some(fluid) = kind.declared_mod_fluid()
+        {
+            let (id, name) = (self.id, self.shot.entity_type());
             self.game
-                .common
-                .res
-                .motion()
-                .fluids
-                .fluid(self.block(at))
-                .kind(),
-        );
+                .fire_batch_fluid_inside(self.lp, id as i32, name, fluid, at, effects);
+        }
+        if self.builtins {
+            sunrise_sim::block_contact::queue_fluid_effects(effects, kind);
+        }
         Ok(())
     }
     fn entity_inside(
@@ -511,6 +565,38 @@ impl mod_api::InsideEntityAccess for ItemInsideAccess<'_, '_> {
         )
     }
 
+    /// The lava burn of a dropped item: skips fire-immune items, deals 4.0 `minecraft:lava` damage, and plays the burn sound when dying or on every tenth tick unless silent.
+    #[inline]
+    fn lava_hurt(&mut self) -> bool {
+        if !item_can_burn(self.game, self.item)
+            || !self.game.hurt_lent_item_entity(
+                self.lp,
+                self.item,
+                (self.motion.id, self.motion.pos),
+                4.0,
+                "minecraft:lava",
+                None,
+                None,
+                None,
+            )
+        {
+            return false;
+        }
+        if (self.item.health <= 0 || self.motion.ticks.is_multiple_of(10))
+            && !self.game.entity_silent(self.lp, self.motion.id)
+        {
+            let pitch = 2.0 + entity_random_of(self.lp, self.motion.id).next_float() * 0.4;
+            self.game.server_play_sound_on(
+                mod_api::SoundSource::Ambient.index(),
+                "minecraft:entity.generic.burn",
+                self.motion.pos.components(),
+                0.4,
+                pitch,
+            );
+        }
+        true
+    }
+
     #[inline]
     fn set_block(&mut self, pos: [i32; 3], state: mod_api::BlockState) -> bool {
         use sunrise_gameplay_common::game::api_values::TryIntoEngine as _;
@@ -606,27 +692,7 @@ impl mod_api::InsideEntityAccess for ItemInsideAccess<'_, '_> {
                 );
             }
             Action::LavaHurt => {
-                if item_can_burn(self.game, self.item)
-                    && self.game.hurt_lent_item_entity(
-                        &mut *self.lp,
-                        self.item,
-                        (self.motion.id, self.motion.pos),
-                        4.0,
-                        "minecraft:lava",
-                        None,
-                        None,
-                        None,
-                    )
-                    && (self.item.health <= 0 || self.motion.ticks.is_multiple_of(10))
-                {
-                    let pitch = 2.0 + entity_random_of(self.lp, self.motion.id).next_float() * 0.4;
-                    self.game.server_play_sound(
-                        "minecraft:entity.generic.burn",
-                        self.motion.pos.components(),
-                        0.4,
-                        pitch,
-                    );
-                }
+                self.lava_hurt();
             }
         }
     }
@@ -676,12 +742,18 @@ impl mod_api::InsideEntityAccess for ProjectileInsideAccess<'_, '_> {
 
     #[inline]
     fn fire_ticks(&self) -> i32 {
-        self.shot.fire_ticks
+        self.shot
+            .arrow
+            .as_ref()
+            .map_or(self.shot.fire_ticks, |arrow| arrow.fire_ticks)
     }
 
     #[inline]
     fn is_on_fire(&self) -> bool {
-        self.shot.burning()
+        self.shot
+            .arrow
+            .as_ref()
+            .map_or_else(|| self.shot.burning(), |arrow| arrow.fire_ticks > 0)
     }
 
     #[inline]
@@ -740,7 +812,11 @@ impl mod_api::InsideEntityAccess for ProjectileInsideAccess<'_, '_> {
 
     #[inline]
     fn set_remaining_fire_ticks(&mut self, ticks: i32) {
-        self.shot.fire_ticks = ticks;
+        if let Some(arrow) = self.shot.arrow.as_mut() {
+            arrow.fire_ticks = ticks;
+        } else {
+            self.shot.fire_ticks = ticks;
+        }
     }
 
     #[inline]
@@ -790,6 +866,29 @@ impl mod_api::InsideEntityAccess for ProjectileInsideAccess<'_, '_> {
         )
     }
 
+    /// The lava burn through the projectile's hurt path: plays the burn sound with its own random and sound source on a landed non-silent hit.
+    #[inline]
+    fn lava_hurt(&mut self) -> bool {
+        // Entity.lavaHurt: the burn plays when `hurtServer` returned true, which only a shulker bullet's does (unless silent).
+        let hurt = self.builtin_hurt("minecraft:lava");
+        if hurt && !self.game.entity_silent(self.lp, self.motion.id) {
+            let pitch = 2.0 + self.motion.random.next_float() * 0.4;
+            let source = if matches!(self.shot.kind, ProjectileKind::ShulkerBullet { .. }) {
+                mod_api::SoundSource::Hostile
+            } else {
+                mod_api::SoundSource::Neutral
+            };
+            self.game.server_play_sound_on(
+                source.index(),
+                "minecraft:entity.generic.burn",
+                [self.motion.pos.x, self.motion.pos.y, self.motion.pos.z],
+                0.4,
+                pitch,
+            );
+        }
+        hurt
+    }
+
     #[inline]
     fn set_block(&mut self, pos: [i32; 3], state: mod_api::BlockState) -> bool {
         use sunrise_gameplay_common::game::api_values::TryIntoEngine as _;
@@ -817,20 +916,25 @@ impl mod_api::InsideEntityAccess for ProjectileInsideAccess<'_, '_> {
 
     #[inline]
     fn apply_effect(&mut self, effect: mod_api::InsideEffect) {
+        let fire_ticks = self
+            .shot
+            .arrow
+            .as_mut()
+            .map_or(&mut self.shot.fire_ticks, |arrow| &mut arrow.fire_ticks);
         match effect {
             mod_api::InsideEffect::Extinguish => {
-                self.shot.fire_ticks = self.shot.fire_ticks.min(0);
+                *fire_ticks = (*fire_ticks).min(0);
             }
             mod_api::InsideEffect::FireIgnite => {
-                if self.shot.fire_ticks < 0 {
-                    self.shot.fire_ticks += 1;
+                if *fire_ticks < 0 {
+                    *fire_ticks += 1;
                 }
-                if self.shot.fire_ticks >= 0 {
-                    self.shot.fire_ticks = self.shot.fire_ticks.max(160);
+                if *fire_ticks >= 0 {
+                    *fire_ticks = (*fire_ticks).max(160);
                 }
             }
             mod_api::InsideEffect::LavaIgnite => {
-                self.shot.fire_ticks = self.shot.fire_ticks.max(300);
+                *fire_ticks = (*fire_ticks).max(300);
             }
             mod_api::InsideEffect::Freeze | mod_api::InsideEffect::ClearFreeze => {}
         }
@@ -882,19 +986,7 @@ impl mod_api::InsideEntityAccess for ProjectileInsideAccess<'_, '_> {
                 self.builtin_hurt("minecraft:in_fire");
             }
             Action::LavaHurt => {
-                // Entity.lavaHurt: the burn plays when `hurtServer` returned true,
-                // which only a shulker bullet's does (unless silent).
-                if self.builtin_hurt("minecraft:lava")
-                    && !self.game.entity_silent(&*self.lp, self.motion.id)
-                {
-                    let pitch = 2.0 + self.motion.random.next_float() * 0.4;
-                    self.game.server_play_sound(
-                        "minecraft:entity.generic.burn",
-                        [self.motion.pos.x, self.motion.pos.y, self.motion.pos.z],
-                        0.4,
-                        pitch,
-                    );
-                }
+                self.lava_hurt();
             }
         }
     }
@@ -1195,6 +1287,71 @@ pub(in crate::game) struct VehicleWalkBuffers {
     steps: Vec<InsideStep>,
 }
 
+/// The blocks awaiting an entity ([`sunrise_world::level::Behaviours::awaits_entities`]) that a walk meets, in its order.
+#[derive(Default)]
+struct AwaitingBlocks(Vec<BlockPos>);
+
+impl sunrise_sim::block_contact::StepCollector for AwaitingBlocks {
+    fn advance_step(&mut self, _step: i32) {}
+}
+
+/// The view of the shared inside walk that only collects [`AwaitingBlocks`].
+struct AwaitingInside<'a, 'g, B> {
+    game: &'a crate::game::ServerGame<'g>,
+    lp: &'a crate::game::server_side::ServerTurn,
+    bounds_at: B,
+}
+
+impl<B: Fn(Vec3) -> Aabb> sunrise_sim::block_contact::InsideWalk for AwaitingInside<'_, '_, B> {
+    type Effects = AwaitingBlocks;
+    type Error = std::convert::Infallible;
+    /// `makeBoundingBox(to).deflate(1.0E-5F)`.
+    const DEFLATE: f64 = 1.0e-5_f32 as f64;
+    fn bounds_at(&self, at: Vec3) -> Aabb {
+        (self.bounds_at)(at)
+    }
+    fn is_alive(&self) -> bool {
+        true
+    }
+    fn block(&self, at: BlockPos) -> sunrise_world::registry::BlockStateId {
+        self.lp.common.lv.world.block(at.x, at.y, at.z)
+    }
+    /// Every other block is passed over like air: it neither answers nor changes the step count.
+    fn is_air(&self, state: sunrise_world::registry::BlockStateId) -> bool {
+        !self.game.common.res.behaviours().awaits_entities(state)
+    }
+    /// `TripWireBlock` gives its outline; plates, buttons and detector rails keep the whole block.
+    fn inside_shape(
+        &mut self,
+        state: sunrise_world::registry::BlockStateId,
+        _at: BlockPos,
+    ) -> sunrise_sim::block_contact::InsideShape {
+        use sunrise_sim::block_contact::InsideShape;
+        match self.game.common.pack.assets.registry.state(state) {
+            Some(def) if def.name == "minecraft:tripwire" => {
+                let attached = def.properties.get("attached").is_some_and(|v| v == "true");
+                InsideShape::Fixed(column_shape(if attached {
+                    Column::AttachedTripwire
+                } else {
+                    Column::Tripwire
+                }))
+            }
+            _ => InsideShape::Full,
+        }
+    }
+    fn entity_inside(
+        &mut self,
+        at: BlockPos,
+        _state: sunrise_world::registry::BlockStateId,
+        _step: i32,
+        _precise: bool,
+        found: &mut AwaitingBlocks,
+    ) -> Result<(), Self::Error> {
+        found.0.push(at);
+        Ok(())
+    }
+}
+
 /// A boat's or minecart's view of the shared inside walk (`Entity.checkInsideBlocks`, [`sunrise_sim::block_contact::sweep_movements`]): the walk decides which cells the vehicle is inside and where its steps fall, as for every kind (a cell whose inside or fluid shape the move touches is visited and advances the step, whether or not the vehicle acts on it); this view collects the effects vehicles act on so far: lava when `with_lava`, fire blocks when `with_fire`, water and powder snow.
 struct VehicleInside<'a, 'g, B> {
     game: &'a crate::game::ServerGame<'g>,
@@ -1320,6 +1477,57 @@ impl<B: Fn(Vec3) -> Aabb> sunrise_sim::block_contact::InsideWalk for VehicleInsi
 }
 
 impl crate::game::ServerGame<'_> {
+    /// `Entity.checkInsideBlocks` over `moves` for the plates, tripwires, buttons and detector rails: those awaiting an entity that the moves pass through, in the walk's order.
+    pub(in crate::game) fn awaiting_blocks_along(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        moves: &[sunrise_sim::entities::Movement],
+        bounds_at: impl Fn(Vec3) -> Aabb,
+    ) -> Vec<BlockPos> {
+        let behaviours = self.common.res.behaviours();
+        let world = &lp.common.lv.world;
+        // Most moves meet none of these blocks, so the walk runs only when one is in reach.
+        let near = moves.iter().any(|m| {
+            let (a, b) = (bounds_at(m.from), bounds_at(m.to));
+            let (a0, a1, b0, b1) = (
+                a.min_position(),
+                a.max_position(),
+                b.min_position(),
+                b.max_position(),
+            );
+            let cells = |lo: f64, hi: f64| lo.floor() as i32..=hi.floor() as i32;
+            cells(a0.x.min(b0.x), a1.x.max(b1.x)).any(|x| {
+                cells(a0.z.min(b0.z), a1.z.max(b1.z)).any(|z| {
+                    cells(a0.y.min(b0.y), a1.y.max(b1.y))
+                        .any(|y| behaviours.awaits_entities(world.block(x, y, z)))
+                })
+            })
+        });
+        let mut found = AwaitingBlocks::default();
+        if near {
+            let movements: Vec<_> = moves
+                .iter()
+                .map(|m| sunrise_world::entity_move::MovementRecord {
+                    from: m.from,
+                    to: m.to,
+                    original: m.wanted,
+                })
+                .collect();
+            let mut walk = AwaitingInside {
+                game: self,
+                lp,
+                bounds_at,
+            };
+            let _ = sunrise_sim::block_contact::sweep_movements(
+                &mut walk,
+                &movements,
+                &mut Default::default(),
+                &mut found,
+            );
+        }
+        found.0
+    }
+
     /// The steps of one `applyEffectsFromBlocks` of a vehicle over `moves` (`Entity.checkInsideBlocks` through the shared walk, [`VehicleInside`]): lava when `with_lava`, fire blocks when `with_fire`, water and powder snow. `fall_distance` is the vehicle's.
     pub(in crate::game) fn vehicle_inside_steps(
         &self,
@@ -1533,7 +1741,7 @@ impl crate::game::ServerGame<'_> {
                 .bodies
                 .carts
                 .get(key)
-                .map(|c| c.kind.id().to_owned()),
+                .map(|c| c.id().to_owned()),
         });
         let Some(entity_kind) = entity_kind else {
             return !present(&*lp);
@@ -1825,11 +2033,14 @@ impl crate::game::ServerGame<'_> {
         };
         effects.apply_and_clear(&mut access);
         let at = access.motion.pos;
-        if access
-            .game
-            .rain_falls_on(&*access.lp, at, access.item.bounds_at(at).max_position().y)
+        if *access.motion.fire > 0
+            && access.game.rain_falls_on(
+                &*access.lp,
+                at,
+                access.item.bounds_at(at).max_position().y,
+            )
         {
-            *access.motion.fire = (*access.motion.fire).min(0);
+            *access.motion.fire = 0;
         }
         if !access.is_on_fire() {
             if burning_before {
@@ -1901,10 +2112,19 @@ impl crate::game::ServerGame<'_> {
         shot: &mut Projectile,
         motion: ProjectileMotion<'_>,
     ) {
+        if shot.arrow.as_ref().is_some_and(|arrow| arrow.no_physics) {
+            return;
+        }
         // A client's copy takes no block effects of its own: its fire is the
         // server's flag, and the blocks are the server's.
         let builtins = shot.applies_block_effects() && self.is_logical_server();
+        let fluid_parts = self.is_logical_server()
+            && (builtins || shot.arrow.is_some())
+            && sunrise_sim::block_contact::HOOKS
+                .get()
+                .is_some_and(|hooks| (hooks.any_fluid_inside)());
         if !builtins
+            && !fluid_parts
             && !sunrise_sim::block_contact::HOOKS
                 .get()
                 .is_some_and(|hooks| (hooks.any_inside)())
@@ -1917,6 +2137,7 @@ impl crate::game::ServerGame<'_> {
             game: self,
             shot,
             builtins,
+            fluid_parts,
             id: motion.id,
             pos: motion.pos,
             lp: &mut *lp,
@@ -2100,6 +2321,53 @@ impl crate::game::ServerGame<'_> {
         {
             return;
         }
+        self.with_inside_level(lp, entity, |level| {
+            if let Some(hooks) = sunrise_sim::block_contact::HOOKS.get() {
+                (hooks.inside_fire)(level, dimension, entity, kind, state, at, precise, effects);
+            }
+        });
+    }
+
+    /// A `fluid_entity_inside` part's contact for a batch-ticked entity, staged and lent like [`Self::fire_batch_inside`].
+    pub(in crate::game::server_side) fn fire_batch_fluid_inside(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        entity: i32,
+        kind: &'static str,
+        fluid: &'static str,
+        at: sunrise_core::position::BlockPos,
+        effects: &mut mod_api::InsideEffects,
+    ) {
+        let Some(dimension) = sunrise_sim::block_contact::current_level() else {
+            return;
+        };
+        let Some(hooks) = sunrise_sim::block_contact::HOOKS.get() else {
+            return;
+        };
+        if !(hooks.fluid_inside_listens)(fluid) {
+            return;
+        }
+        self.with_inside_level(lp, entity, |level| {
+            (hooks.fluid_inside_fire)(
+                sunrise_sim::block_contact::StepLevel::Server(level),
+                dimension,
+                sunrise_sim::block_contact::FluidInside {
+                    entity,
+                    kind,
+                    fluid,
+                    position: at,
+                },
+                effects,
+            );
+        });
+    }
+
+    fn with_inside_level(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        entity: i32,
+        fire: impl FnOnce(&mut sunrise_sim::health::DamageLevel<'_>),
+    ) {
         let mut lent = match sunrise_sim::health::LentLevel::take(&mut lp.common.lv.world) {
             Ok(lent) => lent,
             Err(refusal) => {
@@ -2128,11 +2396,7 @@ impl crate::game::ServerGame<'_> {
         .with_clocks(self.common.ui.clocks.loot_values())
         .with_effects(crate::game::entity_server::hit_effects_of!(lp; self, None))
         .with_reads(crate::game::entity_server::hit_reads_of!(lp; self));
-        if let Some(hooks) = sunrise_sim::block_contact::HOOKS.get() {
-            (hooks.inside_fire)(
-                &mut level, dimension, entity, kind, state, at, precise, effects,
-            );
-        }
+        fire(&mut level);
         if let Err(refusal) = lent.give_back(&mut lp.common.lv.world) {
             log::error!(
                 "Sunrise: entity {entity} inside contact could not settle the level random: {refusal:?}"
@@ -2261,6 +2525,7 @@ macro_rules! hit_reads_of {
             .epoch()
             .map(|epoch| sunrise_sim::health::HitReads {
                 epoch,
+                behaviours: $game.common.res.behaviours(),
                 living_types: $game.common.res.living_type_keys(),
                 attributes: $game.common.motion.attributes(),
                 player_effects: Some(&$lp.common.pl.potion_effects),
@@ -2445,6 +2710,7 @@ macro_rules! damage_level_at {
                 &__rides,
             )
             .attacked_by($attack)
+            .with_source_store($lp.common.lv.store.view())
             .no_push()
             .with_variants(world_variants!($game))
             .with_clocks($game.common.ui.clocks.loot_values())
@@ -2472,6 +2738,7 @@ macro_rules! damage_level_at {
                 &__rides,
             )
             .attacked_by($attack)
+            .with_source_store($lp.common.lv.store.view())
             .with_knockback_credit($credit)
             .with_variants(world_variants!($game))
             .with_clocks($game.common.ui.clocks.loot_values())
@@ -2497,6 +2764,7 @@ macro_rules! damage_level_at {
                 ),
             )
             .attacked_by($attack)
+            .with_source_store($lp.common.lv.store.view())
             .no_push()
             .with_variants(world_variants!($game))
             .with_clocks($game.common.ui.clocks.loot_values())
@@ -2523,6 +2791,7 @@ macro_rules! damage_level_at {
                 ),
             )
             .attacked_by($attack)
+            .with_source_store($lp.common.lv.store.view())
             .with_knockback_credit($credit)
             .with_variants(world_variants!($game))
             .with_clocks($game.common.ui.clocks.loot_values())
@@ -2582,7 +2851,7 @@ pub(in crate::game) use player_resolver;
 
 /// The type ids the minecart kind loads.
 pub(in crate::game::server_side) fn loads_as_cart(kind: &str) -> bool {
-    super::minecarts::CartKind::from_id(kind).is_some()
+    super::minecarts::CartType::from_id(kind).is_some()
 }
 /// The type id the primed TNT kind loads.
 pub(in crate::game::server_side) fn loads_as_tnt(kind: &str) -> bool {
@@ -2748,6 +3017,9 @@ impl ServerEntity for ItemEntity {
     fn portal_size(&self) -> Option<(f32, f32)> {
         Some((0.25, 0.25))
     }
+    fn portal_sweeps(&self, base: &EntityBase) -> bool {
+        self.is_affected_by_blocks(base)
+    }
 }
 
 impl ServerEntity for ExperienceOrb {
@@ -2828,7 +3100,7 @@ impl ServerEntity for Boat {
 impl ServerEntity for Minecart {
     #[inline(always)]
     fn type_key(&self) -> mod_api::EntityTypeKey {
-        sunrise_gameplay_common::game::minecarts::cart_key(self.kind)
+        sunrise_gameplay_common::game::minecarts::cart_key(self.cart_type())
     }
     fn save_nbt(
         lp: &mut crate::game::server_side::ServerTurn,

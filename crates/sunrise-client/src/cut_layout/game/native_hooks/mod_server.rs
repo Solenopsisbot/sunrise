@@ -49,8 +49,16 @@ pub(crate) mod build_creative_mode_tab_contents;
 #[path = "block_entity_tick_server.rs"]
 pub(crate) mod block_entity_tick;
 
+#[cfg(test)]
 #[path = "block_entity_save_additional_tests_server.rs"]
 pub(crate) mod block_entity_save_additional_tests;
+#[cfg(test)]
+#[path = "exp_drop_contents_tests.rs"]
+mod exp_drop_contents_tests;
+
+#[cfg(test)]
+#[path = "block_entity_update_tag_tests_server.rs"]
+pub(crate) mod block_entity_update_tag_tests;
 
 #[path = "base_server.rs"]
 pub(crate) mod base;

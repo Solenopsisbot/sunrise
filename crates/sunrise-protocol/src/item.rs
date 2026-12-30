@@ -791,6 +791,11 @@ fn effective_wire_patch<'a>(
     (sets, removed)
 }
 
+/// The wire's `int` count of a stored amount, saturated: a negative one reads as the empty stack.
+pub fn wire_count(count: u32) -> i32 {
+    i32::try_from(count).unwrap_or(i32::MAX)
+}
+
 /// A non-empty item stack.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stack {
@@ -833,7 +838,8 @@ impl Codec<Option<Stack>> for Slot {
     }
 }
 fn write_slot(v: Option<&Stack>, w: &mut Writer) {
-    let Some(s) = v else {
+    // `ItemStack.isEmpty`: a stack of 0 or fewer is the empty stack, one zero with nothing after.
+    let Some(s) = v.filter(|s| s.count > 0) else {
         w.varint(0);
         return;
     };
@@ -912,7 +918,7 @@ impl Codec<Option<Stack>> for DelimitedSlot {
         read_stack(r, true)
     }
     fn write(v: &Option<Stack>, w: &mut Writer) {
-        let Some(s) = v else {
+        let Some(s) = v.as_ref().filter(|s| s.count > 0) else {
             w.varint(0);
             return;
         };
@@ -1343,6 +1349,21 @@ mod tests {
         let mut r = Reader::new(&w.data);
         assert_eq!(C::read(&mut r).unwrap(), v);
         assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn a_stack_without_a_positive_count_is_one_zero_byte() {
+        for count in [0, -1, i32::MIN] {
+            let mut stack = Stack::new(276, count);
+            stack.added.push((component::DAMAGE, Component::Int(17)));
+            let stack = Some(stack);
+            let mut w = Writer::new();
+            Slot::write(&stack, &mut w);
+            assert_eq!(w.data, [0], "{count}");
+            let mut w = Writer::new();
+            DelimitedSlot::write(&stack, &mut w);
+            assert_eq!(w.data, [0], "{count}");
+        }
     }
 
     /// A stack holding bundles `depth` deep, each the only stack in the one around it.

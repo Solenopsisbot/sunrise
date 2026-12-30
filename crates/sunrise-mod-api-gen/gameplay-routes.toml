@@ -577,6 +577,11 @@ borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_components::NativeComponentsGameExt1<'_>"
 
+[host.client."ItemsHost::food_properties"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_components::NativeComponentsGameExt1<'_>"
+
 [host.client."ItemsHost::item_compost_chance"]
 borrow = "shared"
 kind = "shared_trait"
@@ -1182,6 +1187,12 @@ by_view = true
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_hooks::base::BaseGameExt1<'_>"
 
+[host.client."ModStateHost::attachments_read"]
+borrow = "shared"
+by_view = true
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_hooks::base::BaseGameExt1<'_>"
+
 [host.client."PayloadDropsHost::payload_drop_counts"]
 borrow = "shared"
 kind = "common"
@@ -1570,7 +1581,12 @@ borrow = "shared"
 kind = "common"
 owner = "::sunrise_gameplay_common::game::CommonGame"
 
-[host.server."ConfigServerHost::tick_rate_is_frozen"]
+[host.client."ConfigHost::tick_rate_is_frozen"]
+borrow = "shared"
+kind = "common"
+owner = "::sunrise_gameplay_common::game::CommonGame"
+
+[host.server."ConfigHost::tick_rate_is_frozen"]
 borrow = "shared"
 kind = "common"
 owner = "::sunrise_gameplay_common::game::CommonGame"
@@ -1958,6 +1974,11 @@ kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_components::NativeComponentsGameExt1<'_>"
 
 [host.server."ItemsHost::jukebox_song"]
+borrow = "shared"
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_components::NativeComponentsGameExt1<'_>"
+
+[host.server."ItemsHost::food_properties"]
 borrow = "shared"
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_components::NativeComponentsGameExt1<'_>"
@@ -2557,6 +2578,12 @@ owner = "::sunrise_gameplay_common::game::CommonGame"
 
 [host.server."ModStateHost::attachments"]
 borrow = "mutable"
+by_view = true
+kind = "shared_trait"
+owner = "::sunrise_gameplay_common::game::native_hooks::base::BaseGameExt1<'_>"
+
+[host.server."ModStateHost::attachments_read"]
+borrow = "shared"
 by_view = true
 kind = "shared_trait"
 owner = "::sunrise_gameplay_common::game::native_hooks::base::BaseGameExt1<'_>"
@@ -3578,6 +3605,8 @@ client = [
     "EntityDamageBackend::entity_damage_cooldown_time",
     "EntityDamageBackend::entity_invulnerable_time",
     "EntityDataClientBackend::entity_client_nbt",
+    "EntityDataClientBackend::entity_villager_level",
+    "EntityDataClientBackend::entity_villager_profession",
     "EntityFireFrostClientBackendMut::entity_set_client_fire_immunity",
     "EntityLifetimeBackend::entity_is_alive",
     "EntityPhysicsClientBackendMut::entity_push",
@@ -3600,6 +3629,7 @@ client = [
     "EntityStanceBackend::entity_is_sprinting",
     "EntityStanceBackend::entity_spectator",
     "ItemParticlesClientHost::item_particle_options",
+    "ItemsBackend::fluid_resource_tooltip",
     "ItemsBackend::item_resource_tooltip",
     "LevelChunksBackend::level_visit_surface_heights",
     "LevelCollisionBackend::level_visit_block_shape",
@@ -3620,6 +3650,7 @@ client = [
     "MenusClientBackendMut::menu_click_button",
     "MenusClientBackendMut::menu_close",
     "MenusClientBackendMut::menu_select_trade",
+    "ModStateClientBackendMut::level_attachments",
     "NetworkClientHost::chat_line",
     "NetworkClientHost::chat_line_tagged",
     "NetworkClientHost::open_chat",
@@ -3643,6 +3674,7 @@ client = [
     "RecipesHost::known_recipes",
     "RecipesHost::recipe_book_category",
     "ScreensClientHost::close_screen",
+    "ScreensClientHost::current_screen_instance",
     "ScreensClientHost::mod_screen_close",
     "ScreensClientHost::mod_screen_open",
     "ScreensClientHost::mod_screen_open_child",
@@ -3798,6 +3830,7 @@ server = [
     "EntityFlagsBackendMut::entity_set_silent",
     "EntityIdentityBackend::entity_classification",
     "EntityIdentityBackend::entity_custom_name_visible",
+    "EntityIdentityBackend::entity_known_uuid",
     "EntityIdentityBackend::entity_owner",
     "EntityIdentityBackend::entity_sound_source",
     "EntityIdentityBackend::entity_visit_trackers",
@@ -3930,7 +3963,9 @@ server = [
     "LevelBlockUpdatesBackendMut::level_set_break_progress",
     "LevelBlockUpdatesBackendMut::level_update_neighbors",
     "LevelBlocksBackend::level_block_transform",
+    "LevelBlocksBackend::level_block_transform_preview_with",
     "LevelBlocksBackendMut::level_block_drops",
+    "LevelBlocksBackendMut::level_block_transform_with",
     "LevelBlocksBackendMut::level_bone_meal",
     "LevelBlocksBackendMut::level_brush_block",
     "LevelBlocksBackendMut::level_destroy_block",
@@ -4096,16 +4131,19 @@ server = [
     "LivingBackend::living_last_hurt_mob",
     "LivingBackend::living_owner",
     "LivingBackend::living_player",
+    "LivingBackend::living_resolve_blocked_damage",
     "LivingBackend::living_weapon_item",
     "LivingBackendMut::living_add_attribute_modifier",
     "LivingBackendMut::living_add_effect",
     "LivingBackendMut::living_apply_consume_effect",
     "LivingBackendMut::living_arrow_count",
+    "LivingBackendMut::living_broadcast_item_break",
     "LivingBackendMut::living_clear_sleeping_pos",
     "LivingBackendMut::living_drop",
     "LivingBackendMut::living_heal",
     "LivingBackendMut::living_hurt_and_break",
     "LivingBackendMut::living_hurt_armor",
+    "LivingBackendMut::living_hurt_blocking_item",
     "LivingBackendMut::living_knockback",
     "LivingBackendMut::living_random_teleport",
     "LivingBackendMut::living_release_using_item",
@@ -4134,6 +4172,7 @@ server = [
     "LivingBackendMut::living_stinger_count",
     "LivingBackendMut::living_stop_gliding",
     "LivingBackendMut::living_stop_sleeping",
+    "LivingBackendMut::living_stop_using_item",
     "LivingBackendMut::living_swing",
     "MenusBackend::menu_container_id",
     "MenusBackend::menu_opening",
@@ -4194,6 +4233,7 @@ server = [
     "MobsBackend::mob_can_float",
     "MobsBackend::mob_can_open_doors",
     "MobsBackend::mob_can_pass_doors",
+    "MobsBackend::mob_can_path_to",
     "MobsBackend::mob_can_pick_up_loot",
     "MobsBackend::mob_goals",
     "MobsBackend::mob_has_restriction",
@@ -4250,6 +4290,7 @@ server = [
     "MobsBackendMut::mob_shoot_crossbow",
     "MobsBackendMut::mob_stop",
     "MobsServerHost::dragon",
+    "ModStateBackendMut::level_attachments",
     "PlayerCooldownsBackend::player_item_cooldown_percent",
     "PlayerCooldownsBackend::player_item_cooldowns",
     "PlayerCooldownsBackendMut::player_remove_item_cooldown",
@@ -4275,6 +4316,7 @@ server = [
     "PlayerInteractionBackend::player_attack_strength_ticker",
     "PlayerInteractionBackend::player_can_harm",
     "PlayerInteractionBackend::player_current_item_attack_strength_delay",
+    "PlayerInteractionBackend::player_may_interact",
     "PlayerInteractionBackendMut::player_ack_block_changes",
     "PlayerInteractionBackendMut::player_attack",
     "PlayerInteractionBackendMut::player_break_canceled",
@@ -4286,6 +4328,7 @@ server = [
     "PlayerInventoryBackend::player_ender_chest",
     "PlayerInventoryBackendMut::player_drop_stack",
     "PlayerInventoryBackendMut::player_give_stack",
+    "PlayerInventoryBackendMut::player_place_item_back",
     "PlayerInventoryBackendMut::player_set_ender_chest_slot",
     "PlayerInventoryBackendMut::player_set_inventory_slot",
     "PlayerInventoryBackendMut::player_set_selected_slot",
@@ -4352,6 +4395,7 @@ server = [
     "PlayerSleepBackendMut::player_set_sleep_ignored",
     "PlayerSleepBackendMut::player_set_sleep_timer",
     "PlayerWorldBackend::player_respawn_config",
+    "PlayerWorldBackendMut::player_anger_nearby_piglins",
     "PlayerWorldBackendMut::player_respawn",
     "PlayerWorldBackendMut::player_respawn_target",
     "PlayerWorldBackendMut::player_set_chunk_areas",
@@ -4362,11 +4406,13 @@ server = [
     "ProjectilesBackend::fishing_hook_hooked_in",
     "ProjectilesBackend::fishing_hook_open_water",
     "ProjectilesBackend::fishing_hook_player_owner",
+    "ProjectilesBackend::player_fishing_hook",
     "ProjectilesBackend::projectile_base_damage",
     "ProjectilesBackend::projectile_critical",
     "ProjectilesBackend::projectile_owner",
     "ProjectilesBackend::projectile_pickup",
     "ProjectilesBackend::projectile_pierce_level",
+    "ProjectilesBackendMut::fishing_hook_retrieve",
     "ProjectilesBackendMut::projectile_deflect",
     "ProjectilesBackendMut::projectile_set_base_damage",
     "ProjectilesBackendMut::projectile_set_critical",
@@ -4375,6 +4421,7 @@ server = [
     "ProjectilesBackendMut::projectile_set_pierce_level",
     "ProjectilesServerHost::fishing_hook",
     "ProjectilesServerHost::projectile",
+    "ProjectilesServerHost::spawn_fishing_hook",
     "ProjectilesServerHost::spawn_projectile_from_rotation",
     "RaidsBackend::raid_bar_progress",
     "RaidsBackend::raid_center",

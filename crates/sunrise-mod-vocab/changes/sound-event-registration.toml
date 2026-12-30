@@ -1,0 +1,16 @@
+ids = [
+    "trait:SoundEventsRegistrar",
+    "method:SoundEventsRegistrar::declare_sound_event",
+    "type:SoundEventHandle",
+    "type:SoundEventRange",
+    "type:SoundEventRange.Variable",
+    "type:SoundEventRange.Fixed",
+    "handle:SoundEventHandle::key",
+    "handle:SoundEventHandle::id",
+    "handle:SoundEventHandle::category",
+    "handle:SoundEventHandle::range",
+    "handle:SoundEventRange::is_valid",
+    "handle:SoundEventRange::range",
+]
+why = "A content mod declares a sound event during Hooks::register and keeps a typed handle. The handle exposes the SoundEventKey existing consumers already accept, plus the declared SoundSource and variable or fixed range. Declaration appends the id to minecraft:sound_event after vanilla; a client needs the same mods. Fixed range is the hearing range of sounds the server plays through the event; /playsound uses the variable formula and the client attenuates by sounds.json, as vanilla does. Duplicate, vanilla, malformed, and invalid-range declarations refuse with DeclarationError."
+migrate = "New: call registrar.declare_sound_event(id, category, range) in Hooks::register and keep the returned SoundEventHandle. Pass handle.key() to BlockSoundType slots and other SoundEventKey consumers. Provide assets/<namespace>/sounds.json as before if the client should play the event. A joining client must load the same declaring mods."

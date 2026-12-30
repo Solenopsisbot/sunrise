@@ -8,7 +8,8 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = fs::File::create(&args[2])?;
     for line in input.lines() {
         let tag = sunrise_core::nbt::parse_snbt(line)?.0;
-        let (_, chest) = save::decode_block_entity(&tag).ok_or("not a chest")?;
+        let (_, chest) =
+            save::decode_block_entity(&tag, &Default::default()).ok_or("not a chest")?;
         let mut result = String::new();
         for (i, stack) in chest.slots().iter().enumerate() {
             if let Some(stack) = stack {

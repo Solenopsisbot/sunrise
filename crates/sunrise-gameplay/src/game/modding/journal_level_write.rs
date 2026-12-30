@@ -420,6 +420,27 @@ impl LevelRandomHost for JournalLevelWrite<'_, '_> {
 }
 
 impl LevelTicksHost for JournalLevelWrite<'_, '_> {
+    fn cancel_block_tick(&mut self, [x, y, z]: [i32; 3], block: BlockKey) -> bool {
+        let pos = BlockPos::new(x, y, z);
+        let Some(block) = sunrise_gameplay_common::game::api_values::behavior_block(
+            block,
+            self.at.g.res.behaviours(),
+        ) else {
+            return false;
+        };
+        let Some(level) = super::Dim::try_from_id(self.level.dimension_id()) else {
+            return false;
+        };
+        self.at
+            .lp
+            .common
+            .lv
+            .block_ticks
+            .blocks
+            .chunk(pos.chunk())
+            .is_some()
+            && self.queue(PendingWrite::CancelBlockTick(level, pos, block))
+    }
     #[inline]
     fn schedule_block_tick(&mut self, pos: [i32; 3], block: BlockKey, delay: i32) -> bool {
         self.schedule_block_tick_with_priority(pos, block, delay, mod_api::TickPriority::Normal)
@@ -633,6 +654,7 @@ impl LevelWriteHost for JournalLevelWrite<'_, '_> {
             &options,
             state,
             |id| registry.state(id).is_some(),
+            GameItems::items(&*self.at.g),
             std::slice::from_ref(&at),
             spread,
             speed,
@@ -807,6 +829,18 @@ impl ServerGame<'_> {
                         .common
                         .block_ticks
                         .schedule_block(game_time, pos, block, delay, priority);
+                }
+            }
+            PendingWrite::CancelBlockTick(level, pos, block) => {
+                if LevelId::loaded(lp, self, level).is_some()
+                    && let Some(parts) = self.server.levels.0.parts_mut(lp, level)
+                {
+                    sunrise_gameplay_common::game::api_values::cancel_block_tick_id(
+                        &mut parts.common.block_ticks,
+                        &mut parts.common.world.modified,
+                        pos,
+                        block,
+                    );
                 }
             }
             PendingWrite::FluidTick(level, pos, fluid, delay, priority) => {

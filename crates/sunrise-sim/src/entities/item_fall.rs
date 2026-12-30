@@ -23,6 +23,7 @@ impl ItemEntity {
             stack_revision: 0,
             lifespan: Self::LIFETIME,
             pickup_delay: 0,
+            last_move: None,
             bob_offset,
             sync_delta: SyncBits::EMPTY,
             stuck: Vec3::ZERO,

@@ -10,11 +10,15 @@ use crate::{
     worldgen::{
         anchor::WorldGenerationContext,
         biome::BiomeId,
+        biome_temperature::BiomeTemperature,
+        biome_weather::BiomeWeatherBindings,
         feature::FeatureWorld,
+        feature_sort::{FeatureIdentity, has_feature_bit},
         live::LiveFeatures,
         placement::{LayerBlock, PlacementContext, PlacementQueryError},
     },
 };
+use std::{collections::BTreeMap, sync::Arc};
 use sunrise_core::{geometry::Direction, position::BlockPos, random::RandomSource};
 
 pub(crate) struct LevelFeatureWorld<'s, 'a, L: LevelAccess + ?Sized> {
@@ -23,6 +27,26 @@ pub(crate) struct LevelFeatureWorld<'s, 'a, L: LevelAccess + ?Sized> {
     /// The entities a structure template placed (`add_entity`), for the caller
     /// to spawn.
     pub entities: Vec<sunrise_core::nbt::Compound>,
+    /// Placed feature checked by a biome filter (`PlacementContext::top_feature`).
+    pub top_feature: Option<FeatureIdentity>,
+    /// Temperature caches for biomes queried by snow and ice placement, allocated only on demand.
+    pub(super) temperatures: BTreeMap<BiomeId, BiomeTemperature>,
+    /// Adjusted feature bitset for a `FlatLevelSource` biome (`ChunkGenerator.getBiomeGenerationSettings`).
+    pub flat_biome_override: Option<(BiomeId, Arc<Vec<u64>>)>,
+}
+
+impl<'s, 'a, L: LevelAccess + ?Sized> LevelFeatureWorld<'s, 'a, L> {
+    /// The live level as a placement world, with no biome-filter top feature.
+    pub(crate) fn new(sim: &'s mut Sim<'a, L>, features: &'s LiveFeatures) -> Self {
+        Self {
+            sim,
+            features,
+            entities: Vec::new(),
+            top_feature: None,
+            temperatures: BTreeMap::new(),
+            flat_biome_override: None,
+        }
+    }
 }
 
 fn pos([x, y, z]: [i32; 3]) -> BlockPos {
@@ -46,6 +70,33 @@ fn set_container_loot_table<L: LevelAccess + ?Sized>(
 }
 
 impl<L: LevelAccess + ?Sized> LevelFeatureWorld<'_, '_, L> {
+    fn query_weather(
+        &mut self,
+        biome: BiomeId,
+        query: impl FnOnce(
+            &BiomeWeatherBindings,
+            &mut Self,
+            &mut BiomeTemperature,
+        ) -> Result<bool, PlacementQueryError>,
+    ) -> Result<bool, PlacementQueryError> {
+        let weather = self
+            .features
+            .weather
+            .as_ref()
+            .ok_or(PlacementQueryError::Unavailable)?;
+        let settings = self
+            .features
+            .biome_temperature(biome)
+            .ok_or(PlacementQueryError::Unavailable)?;
+        // Lend the cache separately so the weather predicate can also query live blocks, light and fluids.
+        let mut temperatures = std::mem::take(&mut self.temperatures);
+        let temperature = temperatures
+            .entry(biome)
+            .or_insert_with(|| BiomeTemperature::new(settings));
+        let result = query(weather, self, temperature);
+        self.temperatures = temperatures;
+        result
+    }
     fn sea(&self) -> i32 {
         self.sim.level.sea_level()
     }
@@ -351,12 +402,48 @@ impl<L: LevelAccess + ?Sized> PlacementContext for LevelFeatureWorld<'_, '_, L> 
         let stone = self.sim.b.default_of(self.sim.b.named.stone);
         Ok(self.sim.level.is_unobstructed(pos(position), stone))
     }
+    fn biome_should_freeze(
+        &mut self,
+        biome: BiomeId,
+        position: [i32; 3],
+        require_edge: bool,
+    ) -> Result<bool, PlacementQueryError> {
+        self.query_weather(biome, |weather, world, temperature| {
+            weather.should_freeze(world, temperature, position, require_edge)
+        })
+    }
+    fn biome_should_snow(
+        &mut self,
+        biome: BiomeId,
+        position: [i32; 3],
+    ) -> Result<bool, PlacementQueryError> {
+        self.query_weather(biome, |weather, world, temperature| {
+            weather.should_snow(world, temperature, position)
+        })
+    }
     fn biome_identity(&mut self, position: [i32; 3]) -> Result<BiomeId, PlacementQueryError> {
         self.sim
             .level
             .biome_name(pos(position))
             .and_then(|name| self.features.biome_id(name))
             .ok_or(PlacementQueryError::Unavailable)
+    }
+    /// `BiomeFilter`: checks the level's active generator-adjusted biome generation settings.
+    fn top_feature(&self) -> Option<FeatureIdentity> {
+        self.top_feature
+    }
+    fn biome_allows_feature(
+        &mut self,
+        position: [i32; 3],
+        feature: FeatureIdentity,
+    ) -> Result<bool, PlacementQueryError> {
+        let biome = self.biome_identity(position)?;
+        if let Some((flat_biome, bits)) = &self.flat_biome_override
+            && biome == *flat_biome
+        {
+            return Ok(feature != FeatureIdentity(u32::MAX) && has_feature_bit(bits, feature));
+        }
+        Ok(self.features.biome_allows_placed(biome, feature))
     }
     fn biome_key(&mut self, position: [i32; 3]) -> Result<mod_api::BiomeKey, PlacementQueryError> {
         self.sim

@@ -25,17 +25,16 @@ pub use settings::{RecipeBookIdentity, RecipeBookSettings};
 /// A mod's book category and displays for one custom recipe type. The local
 /// declarations can include placement predicates and are not a network payload.
 #[derive(Clone, Debug, PartialEq)]
-// exhaustive: the game builds it with a literal; mods only read it
+#[non_exhaustive]
 pub struct RecipeBookCategory {
     /// A namespaced category id outside `minecraft:`.
     pub id: String,
     /// A custom type present in the current recipe table.
     pub recipe_type: String,
-    /// A registered item id used as the category's icon.
-    pub icon: String,
-    /// A second registered item id drawn beside `icon` on the tab, as vanilla's
-    /// `RecipeBookComponent.TabInfo` takes one: two icons share the tab side by side.
-    pub secondary_icon: Option<String>,
+    /// The non-air registered item stack drawn on the category's tab, count and components included (`RecipeBookComponent.TabInfo`).
+    pub icon: ItemStack,
+    /// An optional second stack drawn beside `icon` on a two-icon tab.
+    pub secondary_icon: Option<ItemStack>,
     /// The menu whose screen owns this category.
     pub target_menu: String,
     /// Registered book identity, separate from category identity and settings.
@@ -45,6 +44,29 @@ pub struct RecipeBookCategory {
     pub search_group: String,
     /// Recipe-type supplied displays, rebuilt with this declaration on reload.
     pub displays: Vec<RecipeBookDisplayEntry>,
+}
+
+impl RecipeBookCategory {
+    /// A one-icon category without displays. Set `secondary_icon` and `displays` afterwards.
+    pub fn new(
+        id: impl Into<String>,
+        recipe_type: impl Into<String>,
+        icon: ItemStack,
+        target_menu: impl Into<String>,
+        book: RecipeBookTypeKey,
+        search_group: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            recipe_type: recipe_type.into(),
+            icon,
+            secondary_icon: None,
+            target_menu: target_menu.into(),
+            book,
+            search_group: search_group.into(),
+            displays: Vec::new(),
+        }
+    }
 }
 
 /// What a recipe viewer's transfer into the open crafting grid does or would

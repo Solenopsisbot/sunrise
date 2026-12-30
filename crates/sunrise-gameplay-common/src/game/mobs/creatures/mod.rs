@@ -510,9 +510,11 @@ impl MobHookMask {
         .into_iter()
         .any(mod_api::__private::listened)
             || [
+                mod_api::HookId::AddRunningEffects,
                 mod_api::HookId::CanEntityDestroy,
                 mod_api::HookId::BlockPathType,
                 mod_api::HookId::AdjacentBlockPathType,
+                mod_api::HookId::IsValidSpawn,
             ]
             .into_iter()
             .any(mod_api::__private::has_scoped_hook)
@@ -891,7 +893,7 @@ pub trait CreaturesControlGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 state["warden"] = serde_json::json!(sunrise_sim::mobs::warden::describe(m));
                 state["villager"] = serde_json::json!(sunrise_sim::mobs::villager::ext(m).map(|e| serde_json::json!({
                     "food_level": e.food_level,
-                    "inventory": e.inventory.iter().map(|s| format!("{}x{}", s.count, s.item)).collect::<Vec<_>>(),
+                    "inventory": e.inventory.stacks().map(|(_, s)| format!("{}x{}", s.count, s.item)).collect::<Vec<_>>(),
                     "gossips": e.gossips.len(),
                     "last_slept": e.last_slept,
                     "raid": e.raid,
@@ -1232,7 +1234,7 @@ pub mod general_creature_tests;
 /// mob, such as a tame wolf whose owner gets the kill credit.
 pub fn killed_by_mob(m: &Mob) -> bool {
     m.last_damage
-        .is_some_and(|(d, _)| matches!(d.attacker, Some(Who::Mob(_))))
+        .is_some_and(|hit| matches!(hit.damage.attacker, Some(Who::Mob(_))))
 }
 
 /// `Animal.finalizeSpawnChildFromBreeding`'s player: the one who fed the

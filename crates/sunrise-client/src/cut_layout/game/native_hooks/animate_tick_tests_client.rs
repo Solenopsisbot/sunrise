@@ -1,6 +1,8 @@
 use crate::game::native_hooks::animate_tick_tests::with_hearts;
 use mod_api::BlockPos;
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use sunrise_core::geometry::Vec3;
 use sunrise_core::random::{LegacyRandom, RandomSource as _};
 use sunrise_level::particle_options::ParticleType;
 use sunrise_world::registry::BlockStateId;
@@ -80,6 +82,47 @@ fn sampled_picks_reach_the_parts_of_their_block_only() {
                 assert_ne!(pos.x, 8, "the stone row has no part");
                 assert_eq!(*block, glass_id);
             }
+        })
+    });
+}
+
+/// Minecraft.tick passes LocalPlayer.getBlockX/Y/Z, the feet, to ClientLevel.animateTick. Its wide
+/// picks reach 31 blocks each way (`nextInt(32) - nextInt(32)`), so a player standing at y 64 with
+/// its eyes at 65.62 reaches 33 to 95; from the eyes it would be 34 to 96.
+#[test]
+#[ignore = "daily"]
+fn sampling_is_centred_on_the_players_feet() {
+    with_hearts(|game, calls| {
+        game.with_here(|game, lp| {
+            let glass = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:glass")
+                .unwrap();
+            for x in -32..48 {
+                for z in -32..48 {
+                    for y in [32, 33, 95, 96] {
+                        lp.common.lv.world.set(x, y, z, glass).unwrap();
+                    }
+                }
+            }
+            lp.common.pl.player.as_mut().unwrap().position = Vec3::new(8.5, 64.0, 8.5);
+            let eye = game.eye_position(&lp.common).unwrap();
+            assert_eq!(eye[1].floor(), 65.0, "the eyes are a block above the feet");
+            // Each outermost layer is hit about 0.65 times a tick.
+            for _ in 0..60 {
+                game.tick_particles(lp);
+            }
+            let picked: BTreeSet<i32> = calls.lock().unwrap().iter().map(|c| c.0.y).collect();
+            assert_eq!(picked, BTreeSet::from([33, 95]));
+            // Without a player there is nothing to centre on.
+            calls.lock().unwrap().clear();
+            lp.common.pl.player.clear();
+            for _ in 0..60 {
+                game.tick_particles(lp);
+            }
+            assert!(calls.lock().unwrap().is_empty());
         })
     });
 }
@@ -164,6 +207,8 @@ fn rain_precedes_animation_and_the_part_runs_before_its_fluid() {
             // which is still the origin until the camera has aligned with its entity.
             game.camera_view(lp, 1.0)
                 .expect("camera over the rod floor");
+            // One tick's picks can miss a one-in-ten bubble: fix them.
+            game.client.particles.0.seed_randoms(1, 2, 3);
             game.client.particles.0.requested = Some(Vec::new());
             game.tick_particles(lp);
             let log: Vec<(ParticleType, [i32; 3])> = game

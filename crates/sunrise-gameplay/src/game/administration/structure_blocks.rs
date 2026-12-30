@@ -120,17 +120,10 @@ impl ServerGame<'_> {
                     if Some(state) == void || Some(state) == air {
                         continue;
                     }
-                    let nbt = lp.common.lv.world.block_entities.get(&at).map(|entity| {
-                        let name = &*self.common.res.facts().get(state).name;
-                        let mut tag = self.encode_live_block_entity(
-                            lp,
-                            at,
-                            entity,
-                            name,
-                            self.common.res.items(),
-                        );
-                        Self::write_pending_loot(&lp.common.lv.world, at, name, &mut tag);
-                        let Tag::Compound(mut c) = tag else {
+                    let stored = lp.common.lv.world.block_entities.contains_key(&at);
+                    let nbt = stored.then(|| {
+                        let tag = self.full_block_entity_data(lp, [at.0, at.1, at.2]);
+                        let Some(Tag::Compound(mut c)) = tag else {
                             return Compound::new();
                         };
                         // `saveWithId`: the id, not the position.
@@ -640,8 +633,6 @@ impl ServerGame<'_> {
 use sunrise_gameplay_common::game::GameGameExt1 as _;
 use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
 
-use sunrise_gameplay_common::game::native_hooks::block_entity_save_additional::BlockEntitySaveAdditionalGameExt1 as _;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -747,6 +738,81 @@ mod tests {
                         "{label}"
                     );
                 }
+            });
+        });
+    }
+
+    /// A template takes the fields a container keeps beside its model, and gives them over others.
+    #[test]
+    #[ignore = "daily"]
+    fn a_template_keeps_a_containers_lock_and_name() {
+        let root = crate::prepared_test_root::prepared_root(&[SERVER_INPUTS, WORLDGEN_INPUTS]);
+        with_game_at(root, |game| {
+            game.with_turn(|game, lp| {
+                prepare_entity_ticking_neighborhood(game, lp, ChunkPos::new(0, 0));
+                game.install_live_features();
+                let chest = game.pack.assets.registry.default_state("minecraft:chest");
+                for x in [2, 5] {
+                    lp.common.lv.world.set(x, 2, 2, chest.unwrap()).unwrap();
+                    let entity = BlockEntity::for_block("minecraft:chest").unwrap();
+                    lp.common.lv.world.block_entities.insert((x, 2, 2), entity);
+                }
+                let data = |text: &str| sunrise_core::nbt::parse_snbt(text).unwrap().0;
+                let (from, to) = (
+                    data("{id:\"minecraft:chest\",x:2,y:2,z:2,lock:{items:\"minecraft:stick\"},CustomName:\"a\"}"),
+                    data("{id:\"minecraft:chest\",x:5,y:2,z:2,lock:{items:\"minecraft:dirt\"},CustomName:\"b\"}"),
+                );
+                assert!(game.load_block_entity_data(lp, (2, 2, 2), &from));
+                assert!(game.load_block_entity_data(lp, (5, 2, 2), &to));
+                let (origin, size) = ([2, 2, 2], [1, 1, 1]);
+                assert!(game.save_structure_area(lp, "test:kept", origin, size, true, "", false, false));
+                let entry = game.template_entry("test:kept").unwrap();
+                let (mirror, rotation) = (Mirror::None, Rotation::None);
+                let settings = load_settings(mirror, rotation, 1.0, 0, false);
+                let at = BlockPos::new(5, 2, 2);
+                assert!(game.place_template_entry(lp, &entry, at, settings, mirror, rotation));
+                let world = &lp.common.lv.world;
+                assert_eq!(world.block_lock((5, 2, 2)), from.get("lock"));
+                assert_eq!(world.block_names.get(&(5, 2, 2)), world.block_names.get(&(2, 2, 2)));
+            });
+        });
+    }
+
+    /// A template's hopper takes the cooldown it was saved with, over the one of the hopper before it.
+    #[test]
+    #[ignore = "daily"]
+    fn a_template_keeps_a_hoppers_cooldown() {
+        let root = crate::prepared_test_root::prepared_root(&[SERVER_INPUTS, WORLDGEN_INPUTS]);
+        with_game_at(root, |game| {
+            game.with_turn(|game, lp| {
+                prepare_entity_ticking_neighborhood(game, lp, ChunkPos::new(0, 0));
+                game.install_live_features();
+                let hopper = game.pack.assets.registry.default_state("minecraft:hopper");
+                for (x, cooldown) in [(2, 7), (5, 30)] {
+                    lp.common.lv.world.set(x, 2, 2, hopper.unwrap()).unwrap();
+                    let entity = BlockEntity::for_block("minecraft:hopper").unwrap();
+                    lp.common.lv.world.block_entities.insert((x, 2, 2), entity);
+                    let state =
+                        sunrise_gameplay_common::hoppers::HopperState::with_cooldown(cooldown);
+                    lp.lv.hoppers.insert((x, 2, 2), state);
+                }
+                let (origin, size) = ([2, 2, 2], [1, 1, 1]);
+                assert!(game.save_structure_area(
+                    lp,
+                    "test:kept",
+                    origin,
+                    size,
+                    true,
+                    "",
+                    false,
+                    false
+                ));
+                let entry = game.template_entry("test:kept").unwrap();
+                let (mirror, rotation) = (Mirror::None, Rotation::None);
+                let settings = load_settings(mirror, rotation, 1.0, 0, false);
+                let at = BlockPos::new(5, 2, 2);
+                assert!(game.place_template_entry(lp, &entry, at, settings, mirror, rotation));
+                assert_eq!(game.hopper_cooldown(lp, (5, 2, 2)), 7);
             });
         });
     }

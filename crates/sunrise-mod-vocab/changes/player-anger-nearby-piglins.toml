@@ -1,0 +1,3 @@
+ids = ["handle:PlayerRef::anger_nearby_piglins"]
+why = "A server mod's own guarded container or gold block can anger the piglins around a player as vanilla's do (`PiglinAi.angerNearbyPiglins`), for the piglins that see the player or for all nearby ones."
+migrate = "Nothing to change."

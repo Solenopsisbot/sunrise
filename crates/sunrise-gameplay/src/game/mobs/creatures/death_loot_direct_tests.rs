@@ -39,7 +39,7 @@ fn a_blast_records_the_entity_that_went_off() {
                 )
                 .unwrap();
                 let hit = lp.common.lv.bodies.mobs.get(key).unwrap();
-                let (damage, _) = hit.last_damage.expect("the blast hurt the pig");
+                let damage = hit.last_damage.expect("the blast hurt the pig").damage;
                 (damage.attacker.is_none(), damage.direct)
             };
             let tnt =

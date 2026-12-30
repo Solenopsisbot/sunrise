@@ -773,6 +773,24 @@ pub(in crate::game) fn decoration_type(sprite: &str) -> Option<&'static str> {
         .map(|(name, _)| *name)
         .or_else(|| sunrise_sim::map_decoration_types::registered().id_of(sprite))
 }
+/// The canonical namespaced decoration type ID (`minecraft:<name>` or `<ns>:<path>`) for `sprite`.
+pub fn canonical_decoration_type(sprite: &str) -> Option<std::borrow::Cow<'static, str>> {
+    if let Some((name, _)) = DECORATION_TYPES.iter().find(|(_, s)| *s == sprite) {
+        return Some(std::borrow::Cow::Owned(format!("minecraft:{name}")));
+    }
+    sunrise_sim::map_decoration_types::registered()
+        .id_of(sprite)
+        .map(std::borrow::Cow::Borrowed)
+}
+/// Whether `id` is a canonical known vanilla or mod-registered map decoration type.
+pub fn is_known_decoration_type(id: &str) -> bool {
+    if let Some(name) = id.strip_prefix("minecraft:") {
+        return DECORATION_TYPES.iter().any(|(n, _)| *n == name);
+    }
+    sunrise_sim::map_decoration_types::registered()
+        .sprite(id)
+        .is_some()
+}
 /// Whether `sprite` draws one of vanilla's decoration types: a mod's type may not take it.
 pub(in crate::game) fn is_vanilla_decoration_sprite(sprite: &str) -> bool {
     DECORATION_TYPES.iter().any(|(_, s)| *s == sprite)

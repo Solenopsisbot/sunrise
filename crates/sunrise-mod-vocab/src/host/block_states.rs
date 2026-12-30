@@ -212,6 +212,10 @@ pub trait BlockStatesBackend {
     /// None for an unknown state.
     fn block_state_is_solid_render(&self, state: BlockState) -> Option<bool>;
     /// Side: both.
+    /// Whether the state can occlude (`canOcclude()`), read by `BlockStates::can_occlude`.
+    /// None for an unknown state.
+    fn block_state_can_occlude(&self, state: BlockState) -> Option<bool>;
+    /// Side: both.
     /// `BlockState.isSolid()`, the cached `legacySolid`, read by `BlockStates::is_solid`.
     fn block_state_is_solid(&self, state: BlockState) -> Option<bool>;
     /// Side: both.

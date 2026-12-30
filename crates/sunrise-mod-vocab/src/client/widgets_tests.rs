@@ -185,6 +185,7 @@ fn screen_child_geometry_and_color_helpers() {
         Some(Text::literal("Play")),
     );
     assert!(child.is_active());
+    assert_eq!(child.kind, ScreenChildKind::Other);
     assert_eq!(child.right(), 110.0);
     assert_eq!(child.bottom(), 40.0);
     assert!(child.is_mouse_over([10.0, 20.0]));
@@ -235,6 +236,7 @@ fn screen_widget_defaults_and_registrar_ids_work() {
         next: u64,
         children: Vec<ScreenChild>,
         initial_focus: Option<ScreenWidgetId>,
+        text_values: Vec<(ScreenWidgetId, String)>,
     }
     impl ScreenWidgets for FakeRegistrar {
         fn children(&self) -> &[ScreenChild] {
@@ -244,19 +246,25 @@ fn screen_widget_defaults_and_registrar_ids_work() {
         fn add_button(&mut self, _button: Button) -> ScreenWidgetId {
             self.next += 1;
             let id = ScreenWidgetId::from_raw(self.next);
-            self.children.push(ScreenChild::new(id, [0.0; 4], None));
+            let mut child = ScreenChild::new(id, [0.0; 4], None);
+            child.kind = ScreenChildKind::Button;
+            self.children.push(child);
             id
         }
         fn add_text_field(&mut self, _field: TextField) -> ScreenWidgetId {
             self.next += 1;
             let id = ScreenWidgetId::from_raw(self.next);
-            self.children.push(ScreenChild::new(id, [0.0; 4], None));
+            let mut child = ScreenChild::new(id, [0.0; 4], None);
+            child.kind = ScreenChildKind::TextField;
+            self.children.push(child);
             id
         }
         fn add_widget(&mut self, _widget: Box<dyn ScreenWidget>) -> ScreenWidgetId {
             self.next += 1;
             let id = ScreenWidgetId::from_raw(self.next);
-            self.children.push(ScreenChild::new(id, [0.0; 4], None));
+            let mut child = ScreenChild::new(id, [0.0; 4], None);
+            child.kind = ScreenChildKind::Other;
+            self.children.push(child);
             id
         }
         fn set_initial_focus(&mut self, id: ScreenWidgetId) -> bool {
@@ -294,6 +302,21 @@ fn screen_widget_defaults_and_registrar_ids_work() {
             } else {
                 false
             }
+        }
+        fn set_text_value(&mut self, id: ScreenWidgetId, value: &str) -> bool {
+            let is_field = self
+                .children
+                .iter()
+                .any(|c| c.id == id && c.kind == ScreenChildKind::TextField);
+            if !is_field {
+                return false;
+            }
+            if let Some(existing) = self.text_values.iter_mut().find(|(v, _)| *v == id) {
+                existing.1 = value.to_owned();
+            } else {
+                self.text_values.push((id, value.to_owned()));
+            }
+            true
         }
         fn set_active(&mut self, id: ScreenWidgetId, active: bool) -> bool {
             if let Some(c) = self.children.iter_mut().find(|c| c.id == id) {
@@ -368,6 +391,15 @@ fn screen_widget_defaults_and_registrar_ids_work() {
     assert_eq!(b.raw(), 1);
     assert_eq!(f.raw(), 2);
     assert_eq!(w.raw(), 3);
+    assert_eq!(reg.child(b).unwrap().kind, ScreenChildKind::Button);
+    assert_eq!(reg.child(f).unwrap().kind, ScreenChildKind::TextField);
+    assert_eq!(reg.child(w).unwrap().kind, ScreenChildKind::Other);
+    assert!(reg.set_text_value(f, "secret"));
+    assert!(!reg.set_text_value(b, "x"));
+    assert!(!reg.set_text_value(ScreenWidgetId::from_raw(99), "x"));
+    assert_eq!(reg.text_values, vec![(f, String::from("secret"))]);
+    assert!(reg.set_text_value(f, ""));
+    assert_eq!(reg.text_values, vec![(f, String::new())]);
     assert!(reg.set_position(b, 5.0, 6.0));
     assert!(reg.set_size(b, 40.0, 20.0));
     assert_eq!(reg.child(b).unwrap().rect, [5.0, 6.0, 40.0, 20.0]);

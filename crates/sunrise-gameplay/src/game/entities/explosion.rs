@@ -88,6 +88,7 @@ pub struct ExplosionSource {
     damage_direct: Option<(u32, sunrise_sim::health::DirectEntity)>,
     /// The entity type of `damage_direct`, when known (`Damage.direct` on mob victims).
     damage_direct_kind: Option<&'static str>,
+    removed: Option<sunrise_sim::health::DamageEntity>,
 }
 
 /// An explicit blast `DamageSource` (`ServerLevel.explode(source, damageSource, ...)`): its own direct entity (id, type for its name, class) and causing entity, apart from the exploding one.
@@ -97,6 +98,13 @@ pub struct ExplicitBlastSource {
     pub cause: Option<ExplosionCause>,
 }
 impl ExplosionSource {
+    pub(in crate::game) fn with_removed(
+        mut self,
+        entity: Option<sunrise_sim::health::DamageEntity>,
+    ) -> Self {
+        self.removed = entity;
+        self
+    }
     pub fn with_silence(mut self, silent: bool) -> Self {
         self.silent = silent;
         self
@@ -1129,6 +1137,8 @@ impl crate::game::ServerGame<'_> {
         if radius < 1.0e-5 {
             return Vec::new();
         }
+        // `getEntities` is read once, before anyone is hurt: what a dying player drops is not in the walk.
+        let mut walk = blast_walk(lp).into_iter();
         // The calculator's answers, read before the guests' turns swap their own combat state in.
         let hurts = self.blast_damages_entities(lp);
         let (knockback, flying_knockback) = (
@@ -1208,6 +1218,16 @@ impl crate::game::ServerGame<'_> {
         );
         let mut blast_attack = lp.pl.combat.0.attack().clone();
         blast_attack.direct = Some(blast_direct_id);
+        blast_attack.removed_direct = blast_source_spec
+            .removed
+            .filter(|entity| entity.id == blast_direct_id);
+        blast_attack.explicit_causing = lp
+            .pl
+            .combat
+            .0
+            .explicit_explosion_cause
+            .as_ref()
+            .map(|cause| cause.as_ref().map_or(0, |cause| cause.entity.0 as i32));
         blast_attack.direct_kind = Some(blast_direct_kind);
         blast_attack.position = Some(center);
         if let Some(actor) = self.enchantment_actor(lp, blast_direct_id) {
@@ -1302,7 +1322,6 @@ impl crate::game::ServerGame<'_> {
             }};
         }
         // The walk visits the storages in storage order, unless a listening `explosion_detonate` left the list, and then it visits exactly what the list names, in its order (`explosion_detonate.rs`). The kinds outside the storages (players, frames, paintings, cushions, crystals, the dragon, hooks) answer no handle here: the player walk and their own passes read the list for them.
-        let mut walk = blast_walk(lp).into_iter();
         let mut listed_at = 0;
         loop {
             let next = if let Some(list) = lp.pl.combat.0.blast_hit_list.as_ref() {
@@ -1542,8 +1561,7 @@ impl crate::game::ServerGame<'_> {
                     }
                     // `VehicleEntity.hurtServer` (explosions ignite TNT carts); a destroyed one is gone before the push.
                     Family::Cart => {
-                        let Some(kind) = lp.common.lv.bodies.carts.get(key).map(|c| c.kind.id())
-                        else {
+                        let Some(kind) = lp.common.lv.bodies.carts.get(key).map(|c| c.id()) else {
                             continue;
                         };
                         if !blocked_damage!(entity as i32, kind) {

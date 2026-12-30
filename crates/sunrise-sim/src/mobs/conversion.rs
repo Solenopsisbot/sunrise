@@ -135,6 +135,7 @@ pub fn single(
     to_synced.set_fall_flying(from_synced.fall_flying());
     to.ai.last_hurt_by_player = from.ai.last_hurt_by_player;
     to.hurt_time = from.hurt_time;
+    to.hurt_animation_time = from.hurt_animation_time;
     to.body_yaw = from.body_yaw;
     to.previous_body_yaw = from.body_yaw;
     to_base.flags.set(

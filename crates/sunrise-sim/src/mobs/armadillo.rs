@@ -1121,7 +1121,8 @@ mod armadillo_scute_time_tests {
                 map.insert("scute_time".into(), Tag::Int(t));
             }
             let (_, mut loaded, _) =
-                mob_from_nbt_with_random(&tag, &types, 1, None, random()).unwrap();
+                mob_from_nbt_with_random(&tag, &types, 1, None, &Default::default(), random())
+                    .unwrap();
             assert_eq!(loaded.extra.egg_time, expected, "saved {saved:?}");
             // The random is where the constructor left it: the load drew nothing more.
             let mut after = built.random.clone();

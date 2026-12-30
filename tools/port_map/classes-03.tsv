@@ -291,7 +291,7 @@ PoweredRailBlock.mirror	port	crates/sunrise-world/src/worldgen/structure.rs::Sta
 PoweredRailBlock.rotate	port	crates/sunrise-world/src/worldgen/structure.rs::StateTransforms::rotate
 PoweredRailBlock.updateState	port	crates/sunrise-world/src/level/rails.rs::Sim::powered_rail_update
 PressurePlateBlock.getSignalStrength	port	crates/sunrise-world/src/level/redstone.rs::Sim::plate_signal_strength
-PressurePlateBlock.setSignalForState	port	crates/sunrise-world/src/level/redstone.rs::Sim::plate_signal_for_state
+PressurePlateBlock.setSignalForState	port	crates/sunrise-world/src/level/query.rs::Behaviours::plate_signal_for_state
 RedstoneLampBlock.getStateForPlacement	port	crates/sunrise-world/src/level/place.rs::Sim::placement_class
 RedstoneLampBlock.neighborChanged	port	crates/sunrise-world/src/level/hooks.rs::Sim::neighbor_changed
 RedstoneLampBlock.tick	port	crates/sunrise-world/src/level/tick.rs::Sim::tick_block

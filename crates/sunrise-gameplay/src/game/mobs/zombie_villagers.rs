@@ -375,6 +375,7 @@ fn carry_over(
     });
     to_base.fall_distance = from_base.fall_distance;
     to.hurt_time = from.hurt_time;
+    to.hurt_animation_time = from.hurt_animation_time;
     to_base.flags.set(
         BaseFlags::ON_GROUND,
         from_base.flags.contains(BaseFlags::ON_GROUND),
@@ -456,12 +457,7 @@ pub fn convert_to_villager(
         if stack.enchantment_level("minecraft:binding_curse") > 0 {
             // `getIndex() + 300`: hands 0..1, then feet, legs, chest, head 0..3.
             let index = if slot < 2 { slot } else { slot - 2 };
-            let inventory = &mut villager::ext_mut(to).inventory;
-            if index < inventory.len() {
-                inventory[index] = stack;
-            } else {
-                inventory.push(stack);
-            }
+            villager::ext_mut(to).inventory.set(index, Some(stack));
         } else if drops::drop_chance(from, name) > 1.0 {
             drops_out.push(stack);
         }
@@ -790,8 +786,8 @@ mod tests {
             assert!(item_stack(&bare, slot).is_none(), "slot {slot}");
         }
         let kept = &villager::ext(&bare).unwrap().inventory;
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].item.as_ref(), "minecraft:iron_boots");
+        assert_eq!(kept.slots().len(), 1);
+        assert_eq!(kept.get(0).unwrap().item.as_ref(), "minecraft:iron_boots");
     }
 
     /// `finishConversion`'s `ConversionType.SINGLE`: the cured villager takes the zombie villager's vehicle and its first passenger.

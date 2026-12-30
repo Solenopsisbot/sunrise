@@ -787,7 +787,10 @@ mod tests {
         low.overlays.push("extra".into());
         f.write(&format!("low/extra/{resource}"), br#"{"p":"overlay"}"#);
         f.rebuild_matches(std::slice::from_ref(&low));
-        low.filter = packs::filter_of(&serde_json::json!({"filter":{"block":[{"path":"lang"}]}}));
+        low.filter = packs::filter_of(
+            "low",
+            &serde_json::json!({"filter":{"block":[{"path":"lang"}]}}),
+        );
         f.rebuild_matches(std::slice::from_ref(&low));
         fs::write(out.join(resource), b"corrupt").unwrap();
         // Published output is trusted; clearing the marker explicitly repairs
@@ -809,7 +812,7 @@ mod tests {
         f.rebuild_matches(std::slice::from_ref(&low));
         #[cfg(unix)]
         {
-            low.filter.clear();
+            low.filter = None;
             f.rebuild_matches(std::slice::from_ref(&low));
             // Unrelated vanilla content remains live through the directory symlink.
             let before = fs::read(&marker).unwrap();

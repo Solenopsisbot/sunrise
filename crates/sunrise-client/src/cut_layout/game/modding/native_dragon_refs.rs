@@ -196,9 +196,13 @@ mod tests {
                         .to_nbt([0; 4], None, &Default::default());
                 assert_eq!(saved.get("PersistenceRequired"), Some(&Tag::Byte(1)));
                 assert!(
-                    Dragon::from_nbt(&saved, sunrise_level::random_source::fresh_entity_random())
-                        .unwrap()
-                        .persistent
+                    Dragon::from_nbt(
+                        &saved,
+                        sunrise_level::random_source::fresh_entity_random(),
+                        &Default::default()
+                    )
+                    .unwrap()
+                    .persistent
                 );
                 // `getBooleanOr` takes any nonzero number as true.
                 for (value, want) in [
@@ -211,9 +215,13 @@ mod tests {
                         map.insert("PersistenceRequired".into(), value);
                     }
                     assert_eq!(
-                        Dragon::from_nbt(&tag, sunrise_level::random_source::fresh_entity_random())
-                            .unwrap()
-                            .persistent,
+                        Dragon::from_nbt(
+                            &tag,
+                            sunrise_level::random_source::fresh_entity_random(),
+                            &Default::default()
+                        )
+                        .unwrap()
+                        .persistent,
                         want
                     );
                 }
@@ -404,6 +412,7 @@ mod tests {
                     let loaded = Dragon::from_nbt(
                         &saved,
                         sunrise_level::random_source::fresh_entity_random(),
+                        &Default::default(),
                     )
                     .unwrap();
                     assert_eq!(loaded.native_phase(), phase);

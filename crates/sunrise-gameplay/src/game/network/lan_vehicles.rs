@@ -13,9 +13,10 @@ use sunrise_protocol::{
 };
 use sunrise_sim::lan::hub::no_blocks_in;
 use sunrise_sim::lan::{PlayerBodies as _, PlayerKey};
+use sunrise_sim::minecart_types::behavior_spec;
 use sunrise_sim::store::{
     base::BaseFlags,
-    classes_generated::{ClassId, kind_spec},
+    classes_generated::ClassId,
     family::Family,
     key::EntityKey,
     occupant::ServerOccupant,
@@ -90,7 +91,7 @@ impl crate::game::ServerGame<'_> {
             .view()
             .base(key)
             .filter(|b| !b.is_removed())?;
-        let cart = kind_spec(base.kind).is_some_and(|s| s.has_class(ClassId::AbstractMinecart));
+        let cart = behavior_spec(base.kind).is_some_and(|s| s.has_class(ClassId::AbstractMinecart));
         if !is_boat_kind(base.kind) && !cart {
             return None;
         }
@@ -289,7 +290,7 @@ impl crate::game::ServerGame<'_> {
         let family = vehicle
             .entity_key()
             .and_then(|key| lp.common.lv.store.view().base(key))
-            .and_then(|base| kind_spec(base.kind))
+            .and_then(|base| behavior_spec(base.kind))
             .map(|spec| spec.family);
         // Getting out goes through the put-back at the end of `guest_turn`, which tells the client and teleports it (ServerPlayer.dismountTo).
         self.as_player(lp, conn, |game, lp| {
@@ -474,12 +475,7 @@ impl crate::game::ServerGame<'_> {
             return;
         };
         let [x, y, z] = p.position;
-        if !x.is_finite()
-            || !y.is_finite()
-            || !z.is_finite()
-            || !p.yaw.is_finite()
-            || !p.pitch.is_finite()
-        {
+        if x.is_nan() || y.is_nan() || z.is_nan() || !p.yaw.is_finite() || !p.pitch.is_finite() {
             host.hub.kick(
                 conn,
                 translatable("multiplayer.disconnect.invalid_vehicle_movement", &[]),
@@ -522,7 +518,7 @@ impl crate::game::ServerGame<'_> {
         let Some(bounds) = view.bounds(root_key) else {
             return;
         };
-        let Some(spec) = kind_spec(base.kind) else {
+        let Some(spec) = behavior_spec(base.kind) else {
             return;
         };
         let boat = is_boat_kind(base.kind);

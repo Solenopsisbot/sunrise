@@ -6,7 +6,7 @@ use crate::game::deflect::with_flag;
 use sunrise_core::{geometry::Vec3, position::BlockPos, random::RandomSource};
 use sunrise_game_data::{Result, text::Text};
 use sunrise_gameplay_common::game::{
-    collision_source::Mover, item_abilities::ItemAbilitiesGameExt1 as _, tnt_common::PrimedTnt,
+    item_abilities::ItemAbilitiesGameExt1 as _, tnt_common::PrimedTnt,
 };
 use sunrise_items::items::ItemStack;
 use sunrise_sim::lan::playerdata::uuid_ints;
@@ -306,6 +306,8 @@ impl ServerGame<'_> {
                 "minecraft:tnt",
                 Some("discarded")
             );
+            // Discard clears the scoreboard before the explosion rolls its victims' loot.
+            game.score_destroyed_vehicle_once(lp, id);
             game.edit_server(lp).remove(key, RemovalReason::Discarded);
             let tnt = lp.common.lv.bodies.tnts.remove(key)?;
             game.native_entity_left(lp, id);
@@ -334,8 +336,11 @@ impl ServerGame<'_> {
         tnt.fall_distance = fall;
         let area = tnt.bounds_at(position).expand_towards(velocity);
         let mut entities = Vec::new();
-        sunrise_sim::entities::ObstacleGrid::new(self.entity_collisions(lp, Mover::Passive))
-            .near(area.inflate(Vec3::new(1.0, 1.0, 1.0)), &mut entities);
+        self.passive_entity_collisions_in(
+            lp,
+            area.inflate(Vec3::new(1.0, 1.0, 1.0)),
+            &mut entities,
+        );
         let motion = sunrise_sim::motion::BodyMotion {
             world: &lp.common.lv.world,
             collision: self.common.collision,
@@ -440,6 +445,12 @@ impl ServerGame<'_> {
             let silent = self.entity_silent(lp, id);
             let (owner, guest) = self.tnt_owner(lp, id, owner, guest);
             let in_water = self.bounds_in_water(lp, bounds);
+            let removed = lp
+                .common
+                .lv
+                .store
+                .base(key)
+                .map(sunrise_sim::health::DamageEntity::from);
             if self.take_removed_tnt(lp, id).is_none() {
                 return Ok(());
             }
@@ -466,6 +477,7 @@ impl ServerGame<'_> {
                     interaction,
                     false,
                     super::explosion::ExplosionSource::default()
+                        .with_removed(removed)
                         .with_silence(silent)
                         .with_portal_proof(used_portal)
                         .with_entity(
@@ -946,8 +958,6 @@ use sunrise_gameplay_common::game::side_ops::presentation::PresentationSideGameE
 use sunrise_gameplay_common::game::GameGameExt1 as _;
 
 use sunrise_gameplay_common::game::entity_common::EntityCommonGameExt1 as _;
-
-use sunrise_gameplay_common::game::collision_source::CollisionSourceGameExt1 as _;
 
 use sunrise_gameplay_common::game::game_mode_common::GameModeCommonGameExt1 as _;
 

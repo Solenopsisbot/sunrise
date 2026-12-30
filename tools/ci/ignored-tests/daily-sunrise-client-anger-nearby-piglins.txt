@@ -1,0 +1,7 @@
+sunrise-client cut_layout::game::native_anger_piglins_tests::a_creative_or_spectator_player_angers_no_piglin lib daily resources
+sunrise-client cut_layout::game::native_anger_piglins_tests::a_piglin_on_a_joined_players_team_stays_calm lib daily resources
+sunrise-client cut_layout::game::native_anger_piglins_tests::a_piglin_sees_the_player_only_after_its_sensors_scanned lib daily resources
+sunrise-client cut_layout::game::native_anger_piglins_tests::a_wall_calms_a_piglin_only_when_sight_is_asked lib daily resources
+sunrise-client cut_layout::game::native_anger_piglins_tests::an_idle_piglin_that_could_attack_is_angered_and_a_baby_only_remembers lib daily resources
+sunrise-client cut_layout::game::native_anger_piglins_tests::only_piglins_in_the_players_own_level_are_angered lib daily resources
+sunrise-client cut_layout::game::native_anger_piglins_tests::universal_anger_names_the_nearest_player_a_piglin_can_attack lib daily resources

@@ -11,7 +11,7 @@ fn animate_tick_ambient_particles_keep_the_collision_gate_and_java_draw_order() 
     let assets = crate::assets::Assets::load(&root).unwrap();
     let facts = BlockFacts::load(&root, assets.registry).unwrap();
     let collision = crate::collisions::load(&root, assets.registry).unwrap();
-    let tables = AnimateTables::load(&root, assets.registry).unwrap();
+    let tables = AnimateTables::load(&root, assets.registry, &assets.block_tags).unwrap();
     let biomes = Biomes::load(&ResourceRoot::directory(root.clone())).unwrap();
     let enchant_power = EnchantPower::default();
     let mut world = World::new(facts.air, 0);

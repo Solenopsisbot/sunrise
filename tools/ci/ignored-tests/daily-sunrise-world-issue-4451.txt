@@ -4,6 +4,7 @@ sunrise-world datafix::tests::a_riding_chain_the_fix_makes_too_deep_is_refused_a
 sunrise-world level::infiniburn_tests::custom_and_missing_dimension_infiniburn lib daily resources
 sunrise-world level::infiniburn_tests::refreshed_and_builtin_dimension_infiniburn lib daily resources
 sunrise-world level::state_change_tests::a_nested_write_is_heard_after_the_updates_it_queued lib daily resources
+sunrise-world level::state_change_tests::first_multi_step_nested_writes_and_live_rewrite_keep_order lib daily resources
 sunrise-world level::state_change_tests::nested_writes_are_heard_in_the_order_they_were_made lib daily resources
 sunrise-world level::tests::removal::removal_writes_chosen_state_or_vanilla_and_reports_original_arguments lib daily resources
 sunrise-world level::tests::sticky::failed_part_retraction_corrects_successful_vanilla_replay lib daily resources

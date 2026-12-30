@@ -278,6 +278,7 @@ impl Goal for DefendVillage {
         let bad = cx.w.others_near(near).any(|s| {
             s.species == Species::Villager
                 && s.alive
+                && s.seen_as_enemy()
                 && s.villager
                     .as_ref()
                     .is_some_and(|v| v.gossips.reputation(p.uuid) <= -100)
@@ -321,7 +322,7 @@ impl Goal for MoveTowardsTarget {
     }
     #[inline]
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        let Some(t) = m.ai.target.and_then(|t| cx.w.target_info(t)) else {
+        let Some(t) = m.target_info(cx.w) else {
             return false;
         };
         if m.distance_sqr(cx.base, t.position) > self.within * self.within {
@@ -350,12 +351,9 @@ impl Goal for MoveTowardsTarget {
     #[inline]
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         !m.ai.nav.is_done()
-            && m.ai
-                .target
-                .and_then(|t| cx.w.target_info(t))
-                .is_some_and(|t| {
-                    t.alive && m.distance_sqr(cx.base, t.position) < self.within * self.within
-                })
+            && m.target_info(cx.w).is_some_and(|t| {
+                t.alive && m.distance_sqr(cx.base, t.position) < self.within * self.within
+            })
     }
     #[inline]
     fn stop(&mut self, m: &mut Mob, _: &mut Cx) {

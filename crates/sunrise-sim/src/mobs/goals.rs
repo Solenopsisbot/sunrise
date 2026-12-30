@@ -474,26 +474,41 @@ impl Mob {
             m.land_up_out_of_solid(w, p)
         })
     }
+    /// The target as goals and anger read it: none while it is a mob that cannot be hunted. The stored one stays.
+    pub fn hunted(&self, w: &MobWorld) -> Option<Who> {
+        self.ai.target.filter(|who| match who {
+            Who::Mob(id) => w.seen(*id).is_none_or(|s| s.seen_as_enemy()),
+            Who::Player => true,
+        })
+    }
+    /// The target's facts, or none for one that no longer counts as an enemy (`asValidTarget`).
     pub fn target_info(&self, w: &MobWorld) -> Option<TargetInfo> {
-        self.ai.target.and_then(|t| w.target_info(t))
+        let target = w.target_info(self.ai.target?)?;
+        target.can_be_seen_as_enemy.then_some(target)
     }
     /// Sensing.hasLineOfSight (cached per tick in vanilla).
     pub fn sees(&mut self, base: &EntityBase, w: &MobWorld, who: Who) -> bool {
         if let Some(v) = self.ai.seen_cache.iter().find(|(k, _)| *k == who) {
             return v.1;
         }
-        let Some(t) = w.target_info(who).filter(|_| !super::ravager::blind(self)) else {
+        let Some(v) = self.sight_line(base, w, who) else {
             return false;
         };
-        let at = base.position();
-        let eye = Vec3::new(at.x, self.eye_y(base), at.z);
-        let v = w.line_of_sight_for(
-            Some(at.y),
-            eye,
-            Vec3::new(t.position.x, t.eye_y, t.position.z),
-        );
         self.ai.seen_cache.push((who, v));
         v
+    }
+    /// `LivingEntity.hasLineOfSight` as the blocks are now, past `sees`' memory of this tick.
+    /// None for a target that is gone and for a blind mob.
+    pub(crate) fn sight_line(&self, base: &EntityBase, w: &MobWorld, who: Who) -> Option<bool> {
+        let t = w
+            .target_info(who)
+            .filter(|_| !super::ravager::blind(self))?;
+        let at = base.position();
+        Some(w.line_of_sight_for(
+            Some(at.y),
+            Vec3::new(at.x, self.eye_y(base), at.z),
+            Vec3::new(t.position.x, t.eye_y, t.position.z),
+        ))
     }
     /// Mob.isWithinMeleeAttackRange: the box inflated by sqrt(2.04) - 0.6, or
     /// for an active item with `attack_range` (the spears) by its
@@ -654,7 +669,8 @@ impl Mob {
     pub fn refuses_set_target(&self, base: &EntityBase) -> bool {
         super::ai::brain_target(self, base).is_some()
     }
-    /// Apply an AI target change after listeners have had a chance to alter it.
+    /// Apply an AI target change after listeners have had a chance to alter it. A mob this one may not
+    /// attack leaves it with no target (`asValidTarget`), whoever asked.
     pub fn set_ai_target(
         &mut self,
         base: &mut EntityBase,
@@ -663,7 +679,21 @@ impl Mob {
         target: Option<Who>,
     ) -> super::TargetChange {
         let is_brain = super::ai::brain_target(self, base).is_some();
-        let change = w.change_target(self, base, synced, is_brain, target);
+        let mut change = w.change_target(self, base, synced, is_brain, target);
+        if let super::TargetChange::Set(Some(Who::Mob(id))) = change
+            && let Some(seen) = w.seen(id)
+        {
+            let facts = TargetFacts::Mob {
+                id,
+                species: seen.species,
+                alive: seen.alive,
+                invulnerable: !seen.seen_as_enemy(),
+                baby: seen.baby,
+            };
+            if !self.valid_target(synced, w, &facts) {
+                change = super::TargetChange::Set(None);
+            }
+        }
         if let super::TargetChange::Set(target) = change {
             self.set_target(base, synced, target);
         }
@@ -746,20 +776,26 @@ impl Mob {
         range: f64,
         check_sight: bool,
     ) -> bool {
-        let Some(p) = w.selected_player() else {
-            return false;
-        };
-        if self.spares_players(synced, w) {
-            return false;
-        }
-        // TargetingConditions.isCombat: never an ally.
-        if p.creative
-            || w.selected_player_identity()
+        self.may_target_player(base, synced, w)
+            && self.player_in_range(base, w, range, check_sight, true)
+    }
+    /// `Sensor.isEntityAttackableIgnoringLineOfSight` for the player.
+    pub fn can_target_player_through_walls(
+        &self,
+        base: &EntityBase,
+        synced: MobSyncedRef<'_>,
+        w: &MobWorld,
+        range: f64,
+    ) -> bool {
+        self.may_target_player(base, synced, w) && self.player_in_reach(base, w, range, true)
+    }
+    /// `TargetingConditions.isCombat`: `canAttack` of the player, who is never an ally.
+    fn may_target_player(&self, base: &EntityBase, synced: MobSyncedRef<'_>, w: &MobWorld) -> bool {
+        w.selected_player().is_some_and(|p| !p.creative)
+            && !self.spares_players(synced, w)
+            && !w
+                .selected_player_identity()
                 .is_some_and(|(_, pid)| w.teams.player_allied(base.id.get(), pid))
-        {
-            return false;
-        }
-        self.player_in_range(base, w, range, check_sight, true)
     }
     /// forCombat().ignoreInvisibilityTesting() for the player: the check for
     /// a target the mob already has, which ignores the visibility scaling.
@@ -770,19 +806,7 @@ impl Mob {
         w: &MobWorld,
         range: f64,
     ) -> bool {
-        let Some(p) = w.selected_player() else {
-            return false;
-        };
-        if self.spares_players(synced, w) {
-            return false;
-        }
-        if p.creative
-            || w.selected_player_identity()
-                .is_some_and(|(_, pid)| w.teams.player_allied(base.id.get(), pid))
-        {
-            return false;
-        }
-        self.player_in_range(base, w, range, true, false)
+        self.may_target_player(base, synced, w) && self.player_in_range(base, w, range, true, false)
     }
     /// TargetingConditions.forNonCombat().range(range).test for the player
     /// (seen by anyone, within range scaled by visibility, in sight).
@@ -809,6 +833,17 @@ impl Mob {
         check_sight: bool,
         scale: bool,
     ) -> bool {
+        self.player_in_reach(base, w, range, scale)
+            && (!check_sight || self.sees(base, w, Who::Player))
+    }
+    /// `player_in_range` without the line of sight.
+    pub(super) fn player_in_reach(
+        &self,
+        base: &EntityBase,
+        w: &MobWorld,
+        range: f64,
+        scale: bool,
+    ) -> bool {
         let Some(p) = w.selected_player() else {
             return false;
         };
@@ -829,7 +864,7 @@ impl Mob {
                 return false;
             }
         }
-        !check_sight || self.sees(base, w, Who::Player)
+        true
     }
 }
 

@@ -1,3 +1,4 @@
+sunrise-client cut_layout::game::slot_pickup_tests::a_click_keeps_an_over_stacked_slot_it_does_not_write lib daily resources
 sunrise-client cut_layout::game::slot_pickup_tests::a_drag_and_a_creative_clone_never_ask_the_pickup_rule lib daily resources
 sunrise-client cut_layout::game::slot_pickup_tests::a_drag_that_ends_on_one_slot_is_a_pickup_click_and_asks lib daily resources
 sunrise-client cut_layout::game::slot_pickup_tests::a_quick_move_without_menu_quick_move_asks_once lib daily resources

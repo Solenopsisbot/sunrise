@@ -571,9 +571,7 @@ impl Goal for OwnerHurtBy {
     }
     #[inline]
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        m.ai.target
-            .and_then(|t| cx.w.target_info(t))
-            .is_some_and(|t| t.alive)
+        m.target_info(cx.w).is_some_and(|t| t.alive)
     }
     #[inline]
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
@@ -633,9 +631,7 @@ impl Goal for OwnerHurt {
     }
     #[inline]
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        m.ai.target
-            .and_then(|t| cx.w.target_info(t))
-            .is_some_and(|t| t.alive)
+        m.target_info(cx.w).is_some_and(|t| t.alive)
     }
     #[inline]
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
@@ -674,7 +670,7 @@ fn wants_to_attack(m: &Mob, base: &EntityBase, w: &MobWorld, who: Who) -> bool {
         return false;
     };
     // `TargetingConditions.test` starts with `canBeSeenByAnyone`.
-    if !s.alive {
+    if !s.alive || !s.seen_as_enemy() {
         return false;
     }
     match s.species {
@@ -850,8 +846,7 @@ pub fn forgive_dead_player(m: &mut Mob, base: &EntityBase) {
         stop_being_angry(m, base);
     }
 }
-/// `NeutralMob.updatePersistentAnger(level, true)` from `Wolf.aiStep` and
-/// `IronGolem.aiStep`: any target (the attacker, a pack-mate's attacker the
+/// `NeutralMob.updatePersistentAnger(level, true)`, which every neutral mob but the bee runs: any target (the attacker, a pack-mate's attacker the
 /// `HurtByTargetGoal` alert gave it, prey, the owner's enemy, a golem's
 /// monster) is the anger's target, and the 20 to 39 seconds of
 /// `PERSISTENT_ANGER_TIME` (the same for both) start over every tick it is held.
@@ -872,7 +867,7 @@ pub(super) fn update_persistent_anger(
         return;
     }
     // Mob.getTarget: a player in creative or spectator mode is no target.
-    let target = m.ai.target.filter(|t| {
+    let target = m.hunted(w).filter(|t| {
         *t != Who::Player
             || w.selected_player()
                 .is_some_and(|p| !p.creative && !p.spectator)
@@ -1825,7 +1820,7 @@ impl Goal for OcelotAttack {
     }
     #[inline]
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        let Some(t) = m.ai.target.and_then(|t| cx.w.target_info(t)) else {
+        let Some(t) = m.target_info(cx.w) else {
             return false;
         };
         t.alive
@@ -3247,7 +3242,10 @@ mod tamable_panic_tests {
                 setup(m);
                 m.random.set_seed(99);
                 base.flags.insert(BaseFlags::ON_GROUND);
-                m.last_damage = Some((Damage::of(damage), i64::from(base.tick_count)));
+                m.last_damage = Some(crate::health::CommittedBlow::synthetic(
+                    Damage::of(damage),
+                    i64::from(base.tick_count),
+                ));
                 let mut events = Vec::new();
                 let mut test_level = crate::health::TestLevel::new(0);
                 let mut cx = Cx {

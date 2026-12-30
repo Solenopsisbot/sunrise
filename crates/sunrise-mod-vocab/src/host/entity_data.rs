@@ -27,6 +27,12 @@ pub trait EntityDataClientBackend {
     /// Returns `None` for a stale or unmaterialised entity, a player, a dragon part,
     /// or a fishing hook. Does not assign a UUID or send a packet.
     fn entity_client_nbt(&self, entity: EntityRef) -> Option<Compound>;
+    /// Side: client. The synced VillagerData profession as a registry id (minecraft:librarian); None for a non-villager, wandering trader, minecraft:none, stale ref, or unavailable.
+    #[decline_unavailable]
+    fn entity_villager_profession(&self, entity: EntityRef) -> Option<String>;
+    /// Side: client. The synced VillagerData trade level, at least 1; Some for a professionless villager, None for a non-villager, stale ref, or unavailable.
+    #[decline_unavailable]
+    fn entity_villager_level(&self, entity: EntityRef) -> Option<i32>;
 }
 /// The handles' writes of the `entity_data` area, implemented by the game and reached through [`BackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait

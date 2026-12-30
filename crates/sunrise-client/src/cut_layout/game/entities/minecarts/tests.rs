@@ -375,7 +375,8 @@ fn custom_display_state_and_offset_roundtrip() {
             ("DisplayOffset", Tag::Int(10)),
         ],
     );
-    let (cart, at, velocity) = Minecart::from_nbt(&saved, CartKind::Rideable).unwrap();
+    let (cart, at, velocity) =
+        Minecart::from_nbt(&saved, CartKind::Rideable, &Default::default()).unwrap();
     assert_eq!(cart.custom_display, Some(state.clone()));
     assert_eq!(display_offset(&cart), 10.0);
     let out = cart.to_nbt((at, velocity), [0; 4], None, &Default::default());
@@ -397,7 +398,7 @@ fn data_merge_loads_into_a_live_cart() {
         )
         .unwrap();
     let merged = sunrise_sim::data_cmd::merged(&old, &patch);
-    let (position, velocity) = cart.load(&merged).unwrap();
+    let (position, velocity) = cart.load(&merged, &Default::default()).unwrap();
     assert_eq!((cart.kind, cart.hurt_time), (CartKind::Chest, 5));
     assert_eq!(position, Vec3::new(1.5, 70.0, 2.5));
     assert_eq!(display_offset(&cart), 3.0);
@@ -416,7 +417,7 @@ fn data_merge_loads_into_a_live_cart() {
         map.remove(&"Pos".into());
         map.insert("DisplayOffset".into(), Tag::Int(9));
     }
-    assert!(cart.load(&no_pos).is_none());
+    assert!(cart.load(&no_pos, &Default::default()).is_none());
     assert_eq!(display_offset(&cart), 3.0);
 }
 
@@ -438,7 +439,7 @@ fn data_merge_of_a_name_keeps_the_carts_state() {
             &cart.to_nbt((Vec3::ZERO, Vec3::ZERO), [0; 4], None, &Default::default()),
             &patch,
         );
-        merged_cart.load(&merged).unwrap();
+        merged_cart.load(&merged, &Default::default()).unwrap();
         assert_eq!(
             (
                 merged_cart.fuel,
@@ -465,7 +466,8 @@ fn air_display_state_shows_nothing() {
 fn an_unreadable_display_state_is_dropped_and_not_saved() {
     let bad = Tag::String("mod:gone".into());
     let saved = saved_cart(CartKind::Rideable, &[("DisplayState", bad)]);
-    let (mut cart, at, velocity) = Minecart::from_nbt(&saved, CartKind::Rideable).unwrap();
+    let (mut cart, at, velocity) =
+        Minecart::from_nbt(&saved, CartKind::Rideable, &Default::default()).unwrap();
     forget_unreadable_display(&mut cart, |_| false);
     assert!(cart.custom_display.is_none());
     assert!(
@@ -474,7 +476,9 @@ fn an_unreadable_display_state_is_dropped_and_not_saved() {
             .is_none()
     );
     // A readable one is kept.
-    let mut cart = Minecart::from_nbt(&saved, CartKind::Rideable).unwrap().0;
+    let mut cart = Minecart::from_nbt(&saved, CartKind::Rideable, &Default::default())
+        .unwrap()
+        .0;
     forget_unreadable_display(&mut cart, |_| true);
     assert!(cart.custom_display.is_some());
 }
@@ -488,7 +492,7 @@ fn display_offset_is_not_saved_at_its_default() {
         (CartKind::Rideable, 6),
     ] {
         let saved = saved_cart(kind, &[("DisplayOffset", Tag::Int(default))]);
-        let (cart, at, velocity) = Minecart::from_nbt(&saved, kind).unwrap();
+        let (cart, at, velocity) = Minecart::from_nbt(&saved, kind, &Default::default()).unwrap();
         assert_eq!(display_offset(&cart), f64::from(default));
         let out = cart.to_nbt((at, velocity), [0; 4], Some(&saved), &Default::default());
         assert!(out.get("DisplayOffset").is_none(), "{kind:?}");
@@ -496,7 +500,8 @@ fn display_offset_is_not_saved_at_its_default() {
     }
     // A hopper cart saved with 6 keeps it: that is not its default.
     let saved = saved_cart(CartKind::Hopper, &[("DisplayOffset", Tag::Int(6))]);
-    let (cart, at, velocity) = Minecart::from_nbt(&saved, CartKind::Hopper).unwrap();
+    let (cart, at, velocity) =
+        Minecart::from_nbt(&saved, CartKind::Hopper, &Default::default()).unwrap();
     assert_eq!(
         cart.to_nbt((at, velocity), [0; 4], None, &Default::default())
             .get("DisplayOffset"),
@@ -504,7 +509,8 @@ fn display_offset_is_not_saved_at_its_default() {
     );
     // And a chest cart saved with 6, the base default, keeps it too.
     let saved = saved_cart(CartKind::Chest, &[("DisplayOffset", Tag::Int(6))]);
-    let (cart, at, velocity) = Minecart::from_nbt(&saved, CartKind::Chest).unwrap();
+    let (cart, at, velocity) =
+        Minecart::from_nbt(&saved, CartKind::Chest, &Default::default()).unwrap();
     assert_eq!(display_offset(&cart), 6.0);
     assert_eq!(
         cart.to_nbt((at, velocity), [0; 4], None, &Default::default())
@@ -556,7 +562,8 @@ fn a_spawner_cart_keeps_its_spawner_and_drops_a_minecart() {
             )]),
         ),
     ]);
-    let (mut cart, at, velocity) = Minecart::from_nbt(&saved, CartKind::Spawner).unwrap();
+    let (mut cart, at, velocity) =
+        Minecart::from_nbt(&saved, CartKind::Spawner, &Default::default()).unwrap();
     let spawner = cart.spawner.as_mut().expect("a spawner cart has a spawner");
     assert_eq!(
         (
@@ -633,7 +640,8 @@ fn a_cart_saves_as_never_ticked_until_it_ticks() {
         ("HasTicked", Tag::Byte(1)),
         ("Fire", Tag::Short(0)),
     ]);
-    let (mut cart, at, velocity) = Minecart::from_nbt(&generated, CartKind::Chest).unwrap();
+    let (mut cart, at, velocity) =
+        Minecart::from_nbt(&generated, CartKind::Chest, &Default::default()).unwrap();
     let saved = cart.to_nbt(
         (at, velocity),
         [0; 4],
@@ -671,7 +679,8 @@ fn a_command_cart_saves_its_base_command_block() {
         ("LastOutput", Tag::String("[12:00:00] hi".into())),
         ("LastExecution", Tag::Long(42)),
     ]);
-    let (cart, at, velocity) = Minecart::from_nbt(&saved, CartKind::CommandBlock).unwrap();
+    let (cart, at, velocity) =
+        Minecart::from_nbt(&saved, CartKind::CommandBlock, &Default::default()).unwrap();
     assert_eq!(cart.command.command, "say hi");
     // The synched command's reset of the successes (`onSyncedDataUpdated`) runs at admission, not here.
     assert_eq!(cart.command.success_count, 3);
@@ -724,7 +733,8 @@ fn a_furnace_saves_its_push_without_y() {
             ),
         ),
     ]);
-    let (mut cart, at, velocity) = Minecart::from_nbt(&generated, CartKind::Furnace).unwrap();
+    let (mut cart, at, velocity) =
+        Minecart::from_nbt(&generated, CartKind::Furnace, &Default::default()).unwrap();
     cart.push = Vec3::new(0.5, 0.7, 0.25);
     let saved = cart.to_nbt(
         (at, velocity),
@@ -734,7 +744,7 @@ fn a_furnace_saves_its_push_without_y() {
     );
     assert_eq!(saved.get("PushX"), Some(&Tag::Double(0.5f64.to_bits())));
     assert_eq!(saved.get("PushZ"), Some(&Tag::Double(0.25f64.to_bits())));
-    let (loaded, ..) = Minecart::from_nbt(&saved, CartKind::Furnace).unwrap();
+    let (loaded, ..) = Minecart::from_nbt(&saved, CartKind::Furnace, &Default::default()).unwrap();
     assert_eq!(loaded.push, Vec3::new(0.5, 0.0, 0.25));
 }
 
@@ -799,6 +809,76 @@ fn an_old_behaviour_cart_writes_is_on_rails_each_tick() {
             game.tick_cart(lp, off_key, &mut off, [0.0; 2], &mut CartIndex::default());
             assert!(on.on_rails);
             assert!(!off.on_rails);
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn minecart_tiny_steps_on_stone_follow_entity_move() {
+    sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
+        game.with_turn(|game, lp| {
+            lp.common.lv.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)),
+            );
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
+            for z in 0..=1 {
+                lp.common.lv.world.set(0, 199, z, stone).unwrap();
+            }
+            let at = Vec3::new(0.5, 200.0, 0.5);
+            let kind = CartKind::Rideable;
+            let key = game.admit_new_cart(
+                lp,
+                base_at(1, cart_key(kind), at, Vec3::new(0.0, 0.0, 0.2)),
+                ColdBase::new(),
+                Minecart::new(kind, at),
+            );
+            let mut cart = lp.common.lv.bodies.carts.get(key).unwrap().clone();
+            let mut index = CartIndex::default();
+            // The first step lands. Each grounded tick halves the speed, even after
+            // the floor clips enough of the wanted move to suppress tick 11 onward.
+            let mut expected = at;
+            let mut speed = 0.2;
+            for tick in 1..=40 {
+                game.tick_cart(lp, key, &mut cart, [0.0; 2], &mut index);
+                if tick <= 10 {
+                    expected.z += speed;
+                }
+                let base = lp.common.lv.store.base(key).unwrap();
+                assert_eq!(base.position(), expected, "tick {tick}");
+                assert!(cart.ground.on_ground, "tick {tick}");
+                if tick == 11 {
+                    assert_eq!(base.velocity.z, speed);
+                }
+                speed *= 0.5;
+            }
+            assert_eq!(expected.z, 0.8996093749999999);
+
+            // Both comparisons are strict. Choose components whose squared
+            // lengths hit the boundary exactly in binary64.
+            let edge = Vec3::new(0.000104, -0.02, 0.00029863690327888145);
+            assert_eq!(edge.x * edge.x + edge.z * edge.z, 1.0e-7);
+            let loss = Vec3::new(0.000087, -1.0e-7_f64.sqrt(), 0.0);
+            assert_eq!(loss.length_squared() - loss.x * loss.x, 1.0e-7);
+            for (delta, applies) in [
+                (edge, false),
+                (loss, false),
+                (Vec3::new(0.0001, 0.0, 0.0), true),
+                (Vec3::new(0.0001, -0.0003, 0.0), true),
+                (Vec3::new(0.0001, -0.0004, 0.0), false),
+            ] {
+                assert!(game.move_cart(lp, key, &mut cart, delta, true));
+                if applies {
+                    expected.x += delta.x;
+                }
+                assert_eq!(lp.common.lv.store.base(key).unwrap().position(), expected);
+            }
         });
     });
 }

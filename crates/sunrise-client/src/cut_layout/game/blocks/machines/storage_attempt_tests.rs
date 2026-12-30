@@ -29,6 +29,7 @@ type Trace = Arc<Mutex<Vec<String>>>;
 struct Rules {
     slots: Option<usize>,
     zero_capacity_slot: Option<usize>,
+    negative_stock_slot: Option<usize>,
     accept: Option<&'static str>,
     notify: bool,
     release_first: bool,
@@ -40,7 +41,7 @@ struct Rules {
     replace_source_on_notice: bool,
     forward_to_vanilla: bool,
     external: Vec<Option<mod_api::ItemStack>>,
-    source_seen: Vec<(u32, u32)>,
+    source_seen: Vec<(i64, i64)>,
 }
 
 #[derive(Clone)]
@@ -75,10 +76,13 @@ impl ResourceHandler<ItemResource> for Storage {
     fn resource(&self, host: &mut dyn ServerHost, slot: usize) -> Option<ItemResource> {
         self.stack(host, slot).as_ref().map(ItemResource::of)
     }
-    fn amount(&self, host: &mut dyn ServerHost, slot: usize) -> u32 {
-        self.stack(host, slot).map_or(0, |stack| stack.count())
+    fn amount(&self, host: &mut dyn ServerHost, slot: usize) -> i64 {
+        if self.probe.rules.lock().unwrap().negative_stock_slot == Some(slot) {
+            return i64::MIN;
+        }
+        i64::from(self.stack(host, slot).map_or(0, |stack| stack.count()))
     }
-    fn capacity(&self, _: &mut dyn ServerHost, slot: usize, _: Option<&ItemResource>) -> u32 {
+    fn capacity(&self, _: &mut dyn ServerHost, slot: usize, _: Option<&ItemResource>) -> i64 {
         if self.probe.rules.lock().unwrap().zero_capacity_slot == Some(slot) {
             0
         } else {
@@ -392,7 +396,7 @@ fn fixture(
                             faces: std::array::from_fn(|_| vec![0, 1]),
                             insert_rules: Vec::new(),
                             menu: None,
-                            items_path: Vec::new(),
+                            ..Default::default()
                         }),
                     )]
                     .into_iter()
@@ -761,7 +765,7 @@ fn a_committed_pot_write_in_another_level_survives_the_parent_abort() {
             game.set_root_dim(lp, Dim::Nether).unwrap();
             let tag = spill::saved_entity(&lp.common.lv.world, pos).unwrap();
             assert_eq!(
-                sunrise_sim::save::item_from_nbt(tag.get("item").unwrap()),
+                sunrise_sim::save::item_from_nbt_as_written(tag.get("item").unwrap()),
                 Some(ItemStack::new("minecraft:stone", 2))
             );
         });
@@ -1657,6 +1661,83 @@ fn pull_chooses_the_first_slot_after_extract_and_not_an_existing_stack() {
     );
 }
 
+/// `HopperBlockEntity.tryTakeInItemFromSlot` takes `removeItem(slot, 1)` whatever the slot holds.
+fn pull_six_cakes(
+    game: &mut sunrise_gameplay::game::ServerGame<'_>,
+    lp: &mut sunrise_gameplay::game::server_side::ServerTurn,
+) {
+    hopper(game, lp, vec![None; 5]);
+    place(game, lp, BELOW, "minecraft:bedrock");
+    storage(
+        game,
+        lp,
+        ABOVE,
+        vec![Some(ItemStack::new("minecraft:cake", 6)), None],
+    );
+    let held = |game: &sunrise_gameplay::game::ServerGame<'_>,
+                lp: &sunrise_gameplay::game::server_side::ServerTurn| {
+        (0..5)
+            .map(|slot| count(game, lp, HOPPER, slot))
+            .collect::<Vec<_>>()
+    };
+    for moved in 1..=5 {
+        lp.lv.hoppers.entry(HOPPER).or_default().cooldown = 0;
+        game.level_data.game_time += 1;
+        game.tick_hopper(lp, HOPPER);
+        assert_eq!(count(game, lp, ABOVE, 0), 6 - moved);
+        let filled: Vec<u32> = (0..5).map(|slot| u32::from(slot < moved)).collect();
+        assert_eq!(held(game, lp), filled);
+        assert_eq!(game.hopper_cooldown(lp, HOPPER), 8);
+    }
+    hopper(game, lp, vec![None; 5]);
+    lp.lv.hoppers.get_mut(&HOPPER).unwrap().cooldown = 0;
+    game.level_data.game_time += 1;
+    game.tick_hopper(lp, HOPPER);
+    assert_eq!(count(game, lp, ABOVE, 0), 0);
+    assert_eq!(held(game, lp), [1, 0, 0, 0, 0]);
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_hopper_pulls_an_over_limit_stack_from_mod_storage_one_by_one() {
+    fixture(
+        "cut_layout::game::server_side::machines::native_items::storage_attempt_tests::a_hopper_pulls_an_over_limit_stack_from_mod_storage_one_by_one",
+        |game, _, _| game.with_turn(pull_six_cakes),
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_hopper_pulls_an_over_limit_stack_from_a_mod_container_one_by_one() {
+    default_fixture(
+        "cut_layout::game::server_side::machines::native_items::storage_attempt_tests::a_hopper_pulls_an_over_limit_stack_from_a_mod_container_one_by_one",
+        |game| {
+            game.with_turn(|game, lp| {
+                place(game, lp, HOPPER, "minecraft:hopper");
+                let barrel = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:barrel")
+                    .unwrap();
+                let container = ModContainer {
+                    slots: 2,
+                    faces: std::array::from_fn(|_| vec![0, 1]),
+                    inputs: vec![0, 1],
+                    outputs: vec![0, 1],
+                    ..Default::default()
+                };
+                lp.common
+                    .lv
+                    .world
+                    .block_entities
+                    .set_mod_containers([(barrel.0, Arc::new(container))].into_iter().collect());
+                pull_six_cakes(game, lp);
+            })
+        },
+    );
+}
+
 #[test]
 #[ignore = "daily"]
 fn full_storage_and_fully_stacked_hopper_are_the_only_capacity_shortcuts() {
@@ -2005,7 +2086,7 @@ fn extract_notifications_cross_signal_each_tick_and_comparator_ticks_every_secon
                             faces: std::array::from_fn(|_| vec![0]),
                             insert_rules: Vec::new(),
                             menu: None,
-                            items_path: Vec::new(),
+                            ..Default::default()
                         }),
                     )]
                     .into_iter()
@@ -2066,6 +2147,34 @@ fn extract_notifications_cross_signal_each_tick_and_comparator_ticks_every_secon
                     );
                 }
                 assert_eq!(comparator_ticks, [3, 5]);
+            });
+        },
+    );
+}
+
+#[test]
+#[ignore = "daily"]
+fn hopper_skips_negative_stock_and_pulls_from_the_next_slot() {
+    fixture(
+        "cut_layout::game::server_side::machines::native_items::storage_attempt_tests::hopper_skips_negative_stock_and_pulls_from_the_next_slot",
+        |game, _, probe| {
+            game.with_turn(|game, lp| {
+                storage(
+                    game,
+                    lp,
+                    ABOVE,
+                    vec![
+                        Some(ItemStack::new("minecraft:diamond", 1)),
+                        Some(ItemStack::new("minecraft:stone", 1)),
+                    ],
+                );
+                probe.rules.lock().unwrap().negative_stock_slot = Some(0);
+                game.tick_hopper(lp, HOPPER);
+                assert_eq!(
+                    (count(game, lp, ABOVE, 0), count(game, lp, ABOVE, 1)),
+                    (1, 0)
+                );
+                assert_eq!(count(game, lp, HOPPER, 0), 1);
             });
         },
     );
@@ -2452,7 +2561,7 @@ fn dropper_routes_saved_pot_directly_even_with_a_storage_provider() {
                     .unwrap();
                 let saved = spill::saved_entity(&lp.common.lv.world, pot).unwrap();
                 assert_eq!(
-                    sunrise_sim::save::item_from_nbt(saved.get("item").unwrap())
+                    sunrise_sim::save::item_from_nbt_as_written(saved.get("item").unwrap())
                         .unwrap()
                         .count,
                     64

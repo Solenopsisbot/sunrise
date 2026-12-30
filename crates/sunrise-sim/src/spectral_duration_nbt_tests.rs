@@ -40,7 +40,7 @@ fn spectral_duration_uses_live_identity_and_preserves_saved_values() {
         if let Some(value) = supplied {
             put(&mut source, "Duration", Tag::Int(value));
         }
-        let (loaded, _) = arrow_from_nbt(&source, None, |_| None).unwrap();
+        let (loaded, _) = arrow_from_nbt(&source, None, |_| None, &Default::default()).unwrap();
         assert!(matches!(loaded.kind, ProjectileKind::SpectralArrow { .. }));
         let saved = arrow_to_nbt(
             &loaded,

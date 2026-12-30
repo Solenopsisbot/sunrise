@@ -19,5 +19,6 @@ pub use sunrise_mod_runtime::attachments::{AttachmentError, AttachmentPolicy, Ho
 #[doc(hidden)]
 pub use sunrise_mod_runtime::attachments::{
     AttachmentAccess, AttachmentBinding, AttachmentEncodeError, AttachmentHost, AttachmentLoan,
-    AttachmentStore, AttachmentStoreKey, AttachmentStoreWrite, Attachments, SharedCodecContext,
+    AttachmentStore, AttachmentStoreKey, AttachmentStoreRead, AttachmentStoreWrite, Attachments,
+    SharedCodecContext,
 };

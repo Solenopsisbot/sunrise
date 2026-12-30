@@ -143,7 +143,7 @@ fn a_dragon_fireball_saves_and_loads_as_itself_without_raw_data() {
         "{:?}",
         tag.get("Fire")
     );
-    let back = fireball_from_nbt(&tag, None).unwrap();
+    let back = fireball_from_nbt(&tag, None, &Default::default()).unwrap();
     assert_eq!(back.kind, ProjectileKind::DragonFireball);
     assert_eq!(loaded_motion(&tag), base.velocity);
     assert_eq!(

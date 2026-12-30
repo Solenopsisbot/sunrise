@@ -1,16 +1,13 @@
 """Census of the mod API's public structs by construction kind (#2862).
 
-Every mod-facing public struct in `sunrise-mod-api` and `sunrise-mod-vocab` is
-one of two kinds:
-
-1. built by mods: public fields and `Default`, or a constructor taking the
-   required fields;
-2. only received by mods: `#[non_exhaustive]`.
-
-A struct that a mod can build with a brace literal (named fields, all `pub`,
-not `#[non_exhaustive]`) but that has neither `Default` nor a constructor is
-"neither": adding a field to it breaks every mod that builds it. This script
-lists those from source, with no hand-kept list. `NEITHER_LIMIT` in
+Mods can construct a public struct through a named-field literal, a public
+tuple/unit constructor, `Default`, or a public associated constructor. A
+`#[non_exhaustive]` struct cannot be built with a literal outside its crate,
+but can still expose `Default` or an associated constructor; if it exposes no
+such path, mods can only receive it. Literal-eligible structs with public named
+fields and no other construction path are "neither": adding a field to one
+breaks every mod that builds it. This script lists those from source, with no
+hand-kept list. `NEITHER_LIMIT` in
 `tests/test_mod_api_struct_kinds.py` is how many may remain; it only goes down.
 Engine socket records are excluded only with both `#[doc(hidden)]` and the
 explicit platform-owned-plumbing marker, inside the closed engine socket file
@@ -138,6 +135,37 @@ def _fields_public(body):
     return public
 
 
+def _tuple_fields_public(body):
+    """True when every positional field exposes a public tuple constructor."""
+    depth, start, i = 0, 0, 0
+    while i <= len(body):
+        if i == len(body) or (body[i] == ',' and depth == 0):
+            field = body[start:i]
+            if not field:
+                start = i + 1
+                i += 1
+                continue
+            j = 0
+            while j + 1 < len(field) and field[j:j + 2] == ['#', '[']:
+                j = _skip_group(field, j + 1, '[', ']')
+            if j == len(field):
+                return False
+            restricted = False
+            if field[j:j + 2] == ['pub', '(']:
+                end = _skip_group(field, j + 1, '(', ')')
+                visibility = field[j + 2:end - 1]
+                restricted = visibility in (['crate'], ['self'], ['super']) or visibility[:1] == ['in']
+            if field[j] != 'pub' or restricted:
+                return False
+            start = i + 1
+        elif body[i] in ('(', '[', '{', '<'):
+            depth += 1
+        elif body[i] in (')', ']', '}', '>'):
+            depth -= 1
+        i += 1
+    return True
+
+
 def _platform_plumbing(source, offset, attrs, file):
     """Exclude an explicitly hidden record only inside an engine socket file."""
     if file not in PLATFORM_SOCKET_FILES:
@@ -158,7 +186,7 @@ def _platform_plumbing(source, offset, attrs, file):
 
 
 def structs(source, file=""):
-    """(name, token offset, non_exhaustive, derives_default, literal) per struct."""
+    """(name, offset, non_exhaustive, derives_default, named_literal, positional) per struct."""
     pairs = _tokens(source)
     ts = [v for v, _ in pairs]
     modules = _modules(ts, file)
@@ -187,11 +215,16 @@ def structs(source, file=""):
                     j = _skip_group(ts, j, '(', ')')
                 else:
                     j += 1
-        literal = False
+        literal, positional = False, False
         if j < len(ts) and ts[j] == '{':
             end = _skip_group(ts, j, '{', '}')
             literal = _fields_public(ts[j + 1:end - 1])
-        out.append((name, pairs[i][1], non_exhaustive, derives_default, literal))
+        elif j < len(ts) and ts[j] == '(':
+            end = _skip_group(ts, j, '(', ')')
+            positional = _tuple_fields_public(ts[j + 1:end - 1])
+        elif j < len(ts) and ts[j] == ';':
+            positional = True  # a public unit struct has a public unit constructor
+        out.append((name, pairs[i][1], non_exhaustive, derives_default, literal, positional))
     return out
 
 
@@ -305,20 +338,22 @@ def census(root=ROOT):
         pairs = _tokens(source)
         modules = _modules([v for v, _ in pairs], path)
         module_by_offset = {offset: modules[i] for i, (_, offset) in enumerate(pairs)}
-        for name, offset, non_exhaustive, derives_default, literal in structs(source, path):
+        for name, offset, non_exhaustive, derives_default, literal, positional in structs(source, path):
             counts['public'] += 1
             if non_exhaustive:
                 counts['non_exhaustive'] += 1
-                continue
-            if not literal:
-                continue
-            counts['literal'] += 1
+            literal = literal and not non_exhaustive
+            positional = positional and not non_exhaustive
+            if literal:
+                counts['literal'] += 1
             key = (path, module_by_offset[offset] + (name,))
             if derives_default or key in defaults:
                 counts['default'] += 1
             elif key in constructors:
                 counts['constructor'] += 1
-            else:
+            elif positional:
+                counts['constructor'] += 1
+            elif literal:
                 counts['neither'] += 1
                 line = source.count('\n', 0, offset) + 1
                 neither.append(f'{path}:{line}: {name}')

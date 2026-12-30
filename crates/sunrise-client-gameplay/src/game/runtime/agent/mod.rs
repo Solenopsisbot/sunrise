@@ -791,6 +791,9 @@ impl crate::game::ClientGame<'_> {
             Mode::Optimize { world } => {
                 json!({ "mode": "optimize-world", "folder": world.folder, "name": world.name })
             }
+            Mode::PacksRefused { world } => {
+                json!({ "mode": "packs-refused", "folder": world.folder, "name": world.name })
+            }
             Mode::PackValidationFailed { .. } => json!({ "mode": "pack-validation-failed" }),
             Mode::LowDiskSpace { world } => {
                 json!({ "mode": "low-disk-space", "folder": world.folder, "name": world.name })
@@ -867,7 +870,7 @@ impl crate::game::ClientGame<'_> {
             else {
                 continue;
             };
-            let mut v = json!({ "id": base.id.get(), "kind": "mob", "health": synced.health(), "baby": m.is_baby(), "hurt_time": m.hurt_time });
+            let mut v = json!({ "id": base.id.get(), "kind": "mob", "health": synced.health(), "baby": m.is_baby(), "hurt_time": m.hurt_animation_time });
             // VillagerData as this game knows it: on a client, what the
             // server's synched data says.
             if matches!(m.species(), Species::Villager | Species::ZombieVillager) {

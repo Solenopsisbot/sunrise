@@ -112,7 +112,10 @@ fn death_weapon_e_fall_has_no_weapon() {
                     .unwrap()
                     .clone();
                 let mut victim = Mob::new(ty, 0.0);
-                victim.last_damage = Some((Damage::fall(), 0));
+                victim.last_damage = Some(sunrise_sim::health::CommittedBlow::synthetic(
+                    Damage::fall(),
+                    0,
+                ));
                 let mut victim_synced = MobSyncedWork::for_mob(&victim, None);
                 victim_synced.set_health(0.0);
                 let base = EntityBase::new(
@@ -232,7 +235,7 @@ pub(crate) fn weapon_case(item: &str, enchantment: &str, level: u32, projectile:
                     DamageKind::MobAttack
                 });
                 damage.attacker = Some(Who::Mob(41));
-                victim.last_damage = Some((damage, 0));
+                victim.last_damage = Some(sunrise_sim::health::CommittedBlow::synthetic(damage, 0));
                 let mut victim_synced = MobSyncedWork::for_mob(&victim, None);
                 victim_synced.set_health(0.0);
                 if projectile {

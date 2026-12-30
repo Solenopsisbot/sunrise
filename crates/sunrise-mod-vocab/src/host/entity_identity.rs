@@ -102,6 +102,14 @@ pub trait EntityIdentityBackend {
     /// phantoms, shulkers, slimes and a killer bunny are `Hostile`; dropped
     /// items and experience orbs `Ambient`; every other entity `Neutral`.
     fn entity_sound_source(&self, entity: EntityRef) -> Option<SoundSource>;
+    /// Side: server.
+    /// The entity's UUID if it already has one, without minting one: a goal
+    /// reads its mob's known UUID through this, since the goal host is a read
+    /// view and `entity_uuid` on the mutable backend is out of reach there.
+    /// None for a stale handle or an entity with no UUID known yet. Inside a goal, of the
+    /// players only the one the mob's tick sees resolves; any other player answers None.
+    #[goal_view]
+    fn entity_known_uuid(&self, entity: EntityRef) -> Option<u128>;
 }
 /// The handles' writes of the `entity_identity` area, implemented by the game and reached through [`BackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait

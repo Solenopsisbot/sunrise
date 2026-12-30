@@ -72,26 +72,17 @@ impl ClientGame<'_> {
                     .filter(|s| s.vanilla == vanilla)
                     .and_then(|s| s.size)
                     .unwrap_or(vanilla);
-                let mut entity: mod_api::EntityRenderState =
-                    mod_api::__private::built::EntityRenderState {
-                        id,
-                        partial,
-                        age: t.ticks as f32 + partial,
-                        yaw: t.rotation[0],
-                        pitch: t.rotation[1],
-                        position: at.to_array(),
-                        size: [width, height],
-                        eye_height,
-                        distance_to_camera_sq: (at - camera).length_squared(),
-                        living: None,
-                        tnt_fuse: Some(fuse),
-                        orb_value: None,
-                        painting: None,
-                        item_frame: None,
-                        attachments: None,
-                        equipment: None,
-                    }
-                    .into();
+                let mut entity = mod_api::EntityRenderStateBuilder::new(
+                    id,
+                    partial,
+                    at.to_array(),
+                    camera.to_array(),
+                )
+                .age(t.ticks as f32 + partial)
+                .rotation(t.rotation[0], t.rotation[1])
+                .size([width, height], eye_height)
+                .payload(mod_api::EntityRenderPayload::primed_tnt(fuse))
+                .build();
                 self.apply_render_state_modifiers(
                     lp,
                     "minecraft:tnt",

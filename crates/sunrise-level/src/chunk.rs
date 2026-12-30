@@ -612,6 +612,78 @@ impl Clone for Heights {
         copy
     }
 }
+const SOLID_BUILT: u64 = 1 << 63;
+
+/// Per-section 4x4x4 cell summaries for [`Chunk::solid`], lazily allocated on first read.
+/// Bit `cy<<4 | cz<<2 | cx` marks a cell where every block satisfies the predicate;
+/// bit 63 marks the word built, so cell (3, 3, 3) is never claimed solid.
+#[derive(Default)]
+struct SolidCells {
+    words: OnceLock<Box<[AtomicU64]>>,
+}
+impl SolidCells {
+    fn clear_cell(&mut self, s: usize, x: i32, y: i32, z: i32) {
+        let Some(words) = self.words.get_mut() else {
+            return;
+        };
+        let bit = cell_bit(x, y, z);
+        if bit != SOLID_BUILT {
+            *words[s].get_mut() &= !bit;
+        }
+    }
+    fn clear_section(&mut self, s: usize) {
+        if let Some(words) = self.words.get_mut() {
+            *words[s].get_mut() = 0;
+        }
+    }
+}
+impl Clone for SolidCells {
+    fn clone(&self) -> Self {
+        let copy = Self::default();
+        if let Some(words) = self.words.get() {
+            // Sections are immutable while `&self` is borrowed, so each word is
+            // either 0 (unbuilt) or the exact summary for its section.
+            let _ = copy.words.set(
+                words
+                    .iter()
+                    .map(|w| AtomicU64::new(w.load(Ordering::Relaxed)))
+                    .collect(),
+            );
+        }
+        copy
+    }
+}
+#[inline]
+fn cell_bit(x: i32, y: i32, z: i32) -> u64 {
+    let cell = ((y & 15) >> 2) << 4 | ((z & 15) >> 2) << 2 | ((x & 15) >> 2);
+    1u64 << cell
+}
+fn section_solid_word(section: &Section, counts: &impl Fn(u32) -> bool) -> u64 {
+    let blocks = &section.blocks;
+    if blocks.palette_len() == 1 {
+        return if counts(blocks.get(0)) {
+            u64::MAX
+        } else {
+            SOLID_BUILT
+        };
+    }
+    let mut bits = [0u64; 64];
+    blocks.candidate_bits(&mut bits, counts);
+    let mut word = SOLID_BUILT;
+    for cy in 0..4 {
+        for cz in 0..4 {
+            let base = cy * 16 + cz;
+            let w = bits[base] & bits[base + 4] & bits[base + 8] & bits[base + 12];
+            let row = (w & (w >> 16) & (w >> 32) & (w >> 48)) as u16;
+            for cx in 0..4 {
+                if (row >> (cx * 4)) & 0xF == 0xF {
+                    word |= 1u64 << (cy << 4 | cz << 2 | cx);
+                }
+            }
+        }
+    }
+    word
+}
 #[inline]
 fn column(x: i32, z: i32) -> usize {
     ((z & 15) << 4 | (x & 15)) as usize
@@ -814,6 +886,8 @@ pub struct Chunk {
     surface: Heights,
     /// Block-derived MOTION_BLOCKING for locally built columns, kept like `surface`.
     motion_blocking: Heights,
+    /// Lazily built 4x4x4 all-matching cell summaries for [`Self::solid`].
+    solid_cells: SolidCells,
     /// A remote column's authoritative MOTION_BLOCKING data. Packet adoption and client
     /// block writes maintain this map instead of re-deriving it from the whole column.
     packet_motion_blocking: Option<Arc<Heightmap>>,
@@ -892,6 +966,7 @@ impl Chunk {
             light_support: crate::section_mask::SectionMask::EMPTY,
             surface: Heights::default(),
             motion_blocking: Heights::default(),
+            solid_cells: SolidCells::default(),
             packet_motion_blocking: None,
             lit: false,
             light_loaded: false,
@@ -1093,6 +1168,7 @@ impl Chunk {
             for map in [&mut self.surface, &mut self.motion_blocking] {
                 map.write(column(x, z), y);
             }
+            self.solid_cells.clear_cell(s, x, y, z);
         }
         previous
     }
@@ -1113,6 +1189,48 @@ impl Chunk {
         section.compact();
         self.surface = Heights::default();
         self.motion_blocking = Heights::default();
+        self.solid_cells.clear_section(s);
+    }
+    /// Whether the block at `(x, y, z)` satisfies `counts`, skipping the section read when its
+    /// 4x4x4 cell is known solid. Sections must change only through `set` or `replace_blocks`
+    /// once read, and callers must pass the same predicate for a chunk.
+    #[inline]
+    pub fn solid(&self, x: i32, y: i32, z: i32, counts: impl Fn(u32) -> bool) -> bool {
+        let Some(s) = self.section_index(y) else {
+            return counts(0);
+        };
+        let word = self
+            .solid_cells
+            .words
+            .get()
+            .map_or(0, |words| words[s].load(Ordering::Relaxed));
+        let bit = cell_bit(x, y, z);
+        if word & (bit & !SOLID_BUILT) != 0 {
+            return true;
+        }
+        if word == 0 {
+            return self.build_solid_and_get(s, x, y, z, &counts);
+        }
+        counts(self.sections[s].get(index(x, y, z)))
+    }
+    #[cold]
+    #[inline(never)]
+    fn build_solid_and_get(
+        &self,
+        s: usize,
+        x: i32,
+        y: i32,
+        z: i32,
+        counts: &impl Fn(u32) -> bool,
+    ) -> bool {
+        let words = self.solid_cells.words.get_or_init(|| {
+            (0..self.sections.len())
+                .map(|_| AtomicU64::new(0))
+                .collect()
+        });
+        let section = &self.sections[s];
+        words[s].store(section_solid_word(section, counts), Ordering::Relaxed);
+        counts(section.get(index(x, y, z)))
     }
     /// `getHeight(Heightmap.Types.WORLD_SURFACE, x, z)` (`x`, `z` within the
     /// chunk): one above the highest block that isn't `air`, or the column's
@@ -1304,6 +1422,9 @@ impl Chunk {
             .filter(|map| map.heights.get().is_some())
             .count()
             * std::mem::size_of::<[i16; 256]>();
+        if let Some(words) = self.solid_cells.words.get() {
+            census.heightmap_bytes += std::mem::size_of_val(words.as_ref());
+        }
         if let Some(map) = &self.packet_motion_blocking {
             census.heightmap_bytes += std::mem::size_of::<Heightmap>()
                 + 2 * std::mem::size_of::<usize>()
@@ -1862,5 +1983,87 @@ mod tests {
         assert_eq!(chunk.world_surface(3, 4, is_air), 121);
         chunk.set(3, 120, 4, 2);
         assert_eq!(chunk.world_surface(3, 4, is_air), expected(&chunk, 3, 4));
+    }
+
+    #[test]
+    fn solid_matches_block_reads_across_layouts_edits_replace_and_clone() {
+        let is_solid = |v: u32| v == 1 || v == 3 || v == 5;
+        let check_sections = |c: &Chunk, sections: &[usize]| {
+            for &s in sections {
+                let base = c.min_y() + s as i32 * 16;
+                for dy in 0..16 {
+                    let y = base + dy;
+                    for z in 0..16 {
+                        for x in 0..16 {
+                            assert_eq!(
+                                c.solid(x, y, z, is_solid),
+                                is_solid(c.get(x, y, z)),
+                                "mismatch at section {s} ({x}, {y}, {z})"
+                            );
+                        }
+                    }
+                }
+            }
+        };
+        let mut chunk = Chunk::empty(0, 0);
+        // Section 0: uniform conductor; section 1 stays uniform air.
+        Arc::make_mut(&mut chunk.sections[0]).blocks = Section::from_blocks(&[1; 4096]);
+        // Section 2: mostly solid with holes, including one in the top corner cell (3, 3, 3).
+        let mut holed = [1u32; 4096];
+        for (x, y, z) in [(0, 0, 0), (5, 7, 9), (14, 15, 13), (3, 12, 1)] {
+            holed[index(x, y, z)] = 0;
+        }
+        Arc::make_mut(&mut chunk.sections[2]).blocks = Section::from_blocks(&holed);
+        // Section 3: >16 states (5-bit list palette) with both solid and mixed cells.
+        let mut wide = [1u32; 4096];
+        for i in 0..20 {
+            wide[i] = i as u32;
+        }
+        for z in 0..16 {
+            for x in 0..16 {
+                wide[index(x, 8, z)] = ((x + z) % 20) as u32;
+            }
+        }
+        Arc::make_mut(&mut chunk.sections[3]).blocks = Section::from_blocks(&wide);
+
+        let tested = [0, 1, 2, 3];
+        check_sections(&chunk, &tested);
+        assert_eq!(chunk.solid(0, MIN_Y - 1, 0, is_solid), is_solid(0));
+        assert_eq!(chunk.solid(0, chunk.max_y(), 0, is_solid), is_solid(0));
+        // Negative world coordinates wrap into the same chunk-local cells.
+        assert!(chunk.solid(-1, MIN_Y + 63, -1, is_solid));
+        assert!(!chunk.solid(-2, MIN_Y + 47, -3, is_solid));
+
+        // Interleave pseudo-random writes in both directions with reads.
+        let mut random = sunrise_core::random::LegacyRandom::new(17);
+        use sunrise_core::random::RandomSource;
+        let states = [0u32, 1, 2, 3, 4, 5];
+        for step in 0..2000 {
+            let x = random.next_int_bound(16).unwrap();
+            let z = random.next_int_bound(16).unwrap();
+            let y = MIN_Y + random.next_int_bound(64).unwrap();
+            let v = states[random.next_int_bound(states.len() as i32).unwrap() as usize];
+            chunk.set(x, y, z, v);
+            assert_eq!(chunk.solid(x, y, z, is_solid), is_solid(chunk.get(x, y, z)));
+            if step % 100 == 0 {
+                let nx = (x + 1) & 15;
+                let nz = (z + 1) & 15;
+                assert_eq!(
+                    chunk.solid(nx, y, nz, is_solid),
+                    is_solid(chunk.get(nx, y, nz))
+                );
+            }
+        }
+        check_sections(&chunk, &tested);
+
+        // Clone before mutating further; each copy must stay consistent with its own blocks.
+        let snapshot = chunk.clone();
+        let mut replacement = [3u32; 4096];
+        replacement[index(15, 15, 15)] = 0;
+        replacement[index(2, 6, 10)] = 2;
+        chunk.replace_blocks(2, &replacement);
+        chunk.replace_blocks(0, &[0; 4096]);
+        check_sections(&chunk, &tested);
+        check_sections(&snapshot, &tested);
     }
 }

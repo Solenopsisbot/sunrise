@@ -710,6 +710,8 @@ pub struct OwnershipLog {
     // The length the last successful fsync covered; `index` names exactly the entries before it.
     len: u64,
     index: LogIndex,
+    // The length past which `compact_grown` next reads the log.
+    compact_at: u64,
     #[cfg(test)]
     gate: Option<Arc<IoGate>>,
 }
@@ -731,6 +733,7 @@ impl OwnershipLog {
             file: None,
             len: 0,
             index: LogIndex::of(&entries),
+            compact_at: COMPACT_AT,
             #[cfg(test)]
             gate: None,
         };
@@ -936,6 +939,16 @@ impl OwnershipLog {
         self.index = index;
         self.reopen_at(self.len)?;
         Ok(true)
+    }
+
+    /// Compacts a large log, then not again before it doubles: a compaction reads the whole log, and durable commits stay in it.
+    pub fn compact_grown(&mut self) -> io::Result<()> {
+        if self.len > self.compact_at {
+            self.ensure_open()?;
+            self.compact()?;
+            self.compact_at = COMPACT_AT.max(self.len * 2);
+        }
+        Ok(())
     }
 }
 
@@ -3787,13 +3800,7 @@ impl<'a> Publisher<'a> {
         if let Err(e) = self.retire_all(cleaned) {
             log::warn!("Sunrise: retiring {count} ownership commits is retried: {e}");
         }
-        if self.log.log.len() > COMPACT_AT
-            && let Err(e) = self
-                .log
-                .log
-                .ensure_open()
-                .and_then(|()| self.log.log.compact())
-        {
+        if let Err(e) = self.log.log.compact_grown() {
             log::warn!("Sunrise: the ownership log is not compacted: {e}");
         }
         self.state().unretired.iter().copied().collect() // ORDER-FREE: sorted keys
@@ -4002,6 +4009,26 @@ mod tests {
         log.ensure_open().unwrap();
         assert!(!log.needs_repair());
         assert!(!log.compact().unwrap());
+    }
+
+    #[test]
+    fn a_large_log_is_compacted_again_only_once_it_doubled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ownership.log");
+        let (mut log, _) = OwnershipLog::open(&path).unwrap();
+        let retire = |ids: std::ops::Range<u64>| -> Vec<LogEntry> {
+            ids.map(|id| LogEntry::Retired { id: CommitId(id) })
+                .collect()
+        };
+        log.append(&retire(0..100_000)).unwrap();
+        assert!(log.len() > COMPACT_AT);
+        log.compact_grown().unwrap();
+        // Any compaction from here on fails: the file it reads is gone.
+        fs::rename(&path, dir.path().join("moved.log")).unwrap();
+        log.append(&retire(100_000..199_000)).unwrap();
+        log.compact_grown().unwrap();
+        log.append(&retire(199_000..201_000)).unwrap();
+        assert!(log.compact_grown().is_err());
     }
 
     #[test]

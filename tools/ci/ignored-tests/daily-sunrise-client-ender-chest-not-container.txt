@@ -1,0 +1,8 @@
+# An ender chest is no `Container` to hoppers, droppers, hopper carts, commands or
+# comparators. PACKAGE TEST TARGET daily REASON; exact logical libtest identities, sorted.
+sunrise-client cut_layout::game::server_side::machines::ender_chest_tests::a_dropper_throws_its_item_in_front_of_an_ender_chest lib daily resources
+sunrise-client cut_layout::game::server_side::machines::ender_chest_tests::a_hopper_keeps_its_items_above_an_ender_chest lib daily resources
+sunrise-client cut_layout::game::server_side::machines::ender_chest_tests::a_hopper_pulls_nothing_from_an_ender_chest lib daily resources
+sunrise-client cut_layout::game::server_side::machines::ender_chest_tests::an_ender_chest_placed_with_items_or_loot_holds_nothing lib daily resources
+sunrise-client cut_layout::game::server_side::machines::ender_chest_tests::commands_and_comparators_find_no_container_in_an_ender_chest lib daily resources
+sunrise-client cut_layout::game::server_side::machines::hopper_cart_transfer_tests::hopper_cart_takes_nothing_from_an_ender_chest lib daily resources

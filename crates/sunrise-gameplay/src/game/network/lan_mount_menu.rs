@@ -395,12 +395,12 @@ impl crate::game::ServerGame<'_> {
         let Some(host) = self.server.lan.as_ref() else {
             return;
         };
-        let Some((mob, window)) = self
+        let Some((mob, columns, window)) = self
             .server
             .players
             .by_conn(host, conn)
             .and_then(|p| p.server.mount_window.as_ref())
-            .map(|m| (m.mob, m.window))
+            .map(|m| (m.mob, m.columns, m.window))
         else {
             return;
         };
@@ -411,7 +411,7 @@ impl crate::game::ServerGame<'_> {
         else {
             return;
         };
-        if self.lan_mount_valid(lp, g, mob) {
+        if self.lan_mount_valid(lp, g, mob, columns) {
             self.lan_send_mount(lp, conn, false);
         } else {
             self.reply_menu_click(

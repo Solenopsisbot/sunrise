@@ -3,8 +3,8 @@
 //! These use the mob in hand or the disjoint live loan; a snapshot does not
 //! carry these fields and must not be mistaken for a live entity.
 use super::super::{
-    native_entity_moves::facing, native_entity_sounds::hostile_species, native_entity_state::POSES,
-    native_entity_state_common::max_air,
+    native_entity_moves::facing, native_entity_sounds::mob_sound_source,
+    native_entity_state::POSES, native_entity_state_common::max_air,
 };
 use super::{GoalCx, Resolved};
 use mod_api::{EntityReadError, EntityRef, EntityTags, MobCategory};
@@ -18,6 +18,20 @@ impl GoalCx<'_, '_> {
     pub(super) fn r_entity_tags(&self, entity: EntityRef) -> Option<EntityTags<'_>> {
         let read = self.entity_row(entity)?;
         self.w.goal_host?.mob_tags(read.mob, read.base)
+    }
+
+    pub(super) fn r_entity_known_uuid(&self, entity: EntityRef) -> Option<u128> {
+        let words = match self.resolve(entity)? {
+            Resolved::Own => self.base.uuid,
+            Resolved::Live(read) => read.base.uuid,
+            Resolved::Player => self.w.selected_player_identity()?.0,
+            Resolved::Seen(seen) => return self.w.goal_host?.mob_known_uuid(seen.id),
+            Resolved::Dragon(_) => {
+                return self.w.goal_host?.mob_known_uuid(entity.id().get());
+            }
+            Resolved::Unavailable => return None,
+        };
+        (words != [0; 4]).then(|| super::super::native_entity_refs::uuid_from_words(words))
     }
 
     pub(super) fn r_entity_name(&self, entity: EntityRef) -> Option<String> {
@@ -269,14 +283,7 @@ impl GoalCx<'_, '_> {
         Some(self.r_entity_vehicle(entity).is_some())
     }
     pub(super) fn r_entity_sound_source(&self, entity: EntityRef) -> Option<mod_api::SoundSource> {
-        let mob = self.entity_mob(entity)?.mob;
-        let evil = mob.species() == sunrise_sim::mobs::Species::Rabbit
-            && mob.extra.variant == sunrise_sim::mobs::rabbit::EVIL;
-        Some(if evil || hostile_species(mob.species()) {
-            mod_api::SoundSource::Hostile
-        } else {
-            mod_api::SoundSource::Neutral
-        })
+        Some(mob_sound_source(self.entity_mob(entity)?.mob))
     }
 
     pub(super) fn r_entity_leash_holder(&self, entity: EntityRef) -> Option<mod_api::LeashHolder> {
@@ -358,6 +365,7 @@ pub(in crate::game) fn test_goal_pick(
         m: mob,
         base,
         synced,
+        sync: sunrise_sim::store::entity_store::SyncBits::EMPTY,
         w: &world,
         host: &at,
     };

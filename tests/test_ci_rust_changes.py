@@ -60,6 +60,8 @@ class RustChangesTests(unittest.TestCase):
         for path in [
             # Generated references that Rust tests compare with their generator's output.
             "docs/api/server-reference.md", "docs/sunrise-ctl-commands.md",
+            # A guide whose settings a Rust test compares with the defaults.
+            "docs/hosting.md",
             # Embedded with include_str!.
             "docs/modpacks/atm10-mods.csv",
             # A page a Rust test requires to be absent: adding it fails that test.
@@ -69,7 +71,7 @@ class RustChangesTests(unittest.TestCase):
         ]:
             with self.subTest(path=path):
                 self.assertTrue(needs_rust(["docs/setup.md", path]))
-        self.assertFalse(needs_rust(["docs/hosting.md", "docs/modding/src/introduction.md"]))
+        self.assertFalse(needs_rust(["docs/known-issues.md", "docs/modding/src/introduction.md"]))
 
     def test_the_server_build_clippy_follows_the_client_crates_and_manifests(self):
         for path in ["crates/sunrise-world/src/lib.rs", "crates/sunrise-perf/src/lib.rs", "tools/parity.py",

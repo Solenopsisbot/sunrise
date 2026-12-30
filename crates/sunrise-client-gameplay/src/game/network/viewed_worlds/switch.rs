@@ -48,7 +48,7 @@ impl ClientGame<'_> {
             self.enter_remote_dimension_with_roles(lp, &p.spawn, entry, reason, Some(None));
             return;
         };
-        self.keep_as_viewed(lp, travel.slot, travel.entered.columns, p.spawn.seed);
+        self.keep_as_viewed(lp, travel.slot, travel.entered.columns);
         self.enter_remote_dimension_with_roles(
             lp,
             &p.spawn,
@@ -157,7 +157,7 @@ impl ClientGame<'_> {
     /// for the server's `swap` to bind it to `slot`. Its columns leave the player's level for the
     /// mods, as when it goes (`forget_all_remote_columns`); a placeholder stands until
     /// `enter_remote_dimension` makes the new level's world.
-    fn keep_as_viewed(&mut self, lp: &mut crate::game::ClientTurn, slot: i32, cap: u32, seed: i64) {
+    fn keep_as_viewed(&mut self, lp: &mut crate::game::ClientTurn, slot: i32, cap: u32) {
         // Hidden ring slots are not part of the view the server is replacing this level with.
         let mut hidden = lp
             .common
@@ -179,7 +179,10 @@ impl ClientGame<'_> {
         let air = self.common.res.facts().air;
         let world = std::mem::replace(
             &mut lp.common.lv.world,
-            sunrise_gameplay_common::game::world_for_mods(air, seed),
+            sunrise_gameplay_common::game::world_for_mods(
+                air,
+                sunrise_level::random_source::unique_seed(),
+            ),
         );
         let Some(r) = self.client.remote.as_mut() else {
             return;
@@ -245,3 +248,7 @@ impl ClientGame<'_> {
 }
 
 use sunrise_gameplay_common::game::light_emission::LightEmissionGameExt1 as _;
+
+#[cfg(all(test, feature = "client"))]
+#[path = "level_random_tests.rs"]
+mod level_random_tests;

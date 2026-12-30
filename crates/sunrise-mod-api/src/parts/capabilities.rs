@@ -242,10 +242,10 @@ pub mod tests {
         fn resource(&self, host: &mut dyn ServerHost, _: usize) -> Option<Chemical> {
             self.held(host).map(|(chemical, _)| chemical)
         }
-        fn amount(&self, host: &mut dyn ServerHost, _: usize) -> u32 {
-            self.held(host).map_or(0, |(_, amount)| amount)
+        fn amount(&self, host: &mut dyn ServerHost, _: usize) -> i64 {
+            i64::from(self.held(host).map_or(0, |(_, amount)| amount))
         }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> u32 {
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&Chemical>) -> i64 {
             1000
         }
         fn insert_at(
@@ -993,10 +993,10 @@ pub mod tests {
         fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
             None
         }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
             0
         }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> i64 {
             0
         }
         fn insert_at(
@@ -1030,11 +1030,11 @@ pub mod tests {
         fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<ItemResource> {
             None
         }
-        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+        fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
             0
         }
-        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
-            u32::MAX
+        fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> i64 {
+            i64::MAX
         }
         fn insert_at(
             &self,
@@ -1634,6 +1634,111 @@ pub mod tests {
     }
 
     #[test]
+    fn default_storage_adapter_handles_combined_infinite_and_voiding_slots() {
+        use crate::prelude::ItemsHost;
+        use crate::resource_util::{
+            CombinedResourceHandler, InfiniteResourceHandler, VoidingResourceHandler,
+        };
+        use crate::transfer;
+
+        const SRC_POS: [i32; 3] = [2, 64, 0];
+        const DST_POS: [i32; 3] = [3, 64, 0];
+        const SRC_HOLDER: Holder = Holder::Chunk([1, 0]);
+        const DST_HOLDER: Holder = Holder::Chunk([2, 0]);
+
+        struct UnboundedMod {
+            stone: ItemResource,
+        }
+        #[mod_api::__subscriptions]
+        impl Hooks for UnboundedMod {
+            fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+                let src_key = r
+                    .register_attachment_type(AttachmentDescriptor::new(
+                        "test:unbounded_src_items",
+                        StackList::<ItemResource>::new,
+                    ))
+                    .unwrap();
+                let dst_key = r
+                    .register_attachment_type(AttachmentDescriptor::new(
+                        "test:unbounded_dst_items",
+                        StackList::<ItemResource>::new,
+                    ))
+                    .unwrap();
+                let src_type = r.block_entity_type_key("test:infinite_src");
+                let dst_type = r.block_entity_type_key("test:voiding_dst");
+                let stone = self.stone.clone();
+                r.block_entity_capability(&ITEMS, &src_type, move |_, _, _, _, offer| {
+                    let stone = stone.clone();
+                    let src_key = src_key.clone();
+                    offer.offer(move || {
+                        let mut probe = FakeHost::new();
+                        Box::new(CombinedResourceHandler::new(
+                            &mut probe,
+                            vec![
+                                Box::new(InfiniteResourceHandler::new(stone)),
+                                Box::new(AttachedItems::new(&src_key, SRC_HOLDER, 1, 64, |_| true)),
+                            ],
+                        ))
+                    });
+                });
+                r.block_entity_capability(&ITEMS, &dst_type, move |_, _, _, _, offer| {
+                    let dst_key = dst_key.clone();
+                    offer.offer(move || {
+                        let mut probe = FakeHost::new();
+                        Box::new(CombinedResourceHandler::new(
+                            &mut probe,
+                            vec![
+                                Box::new(VoidingResourceHandler::default()),
+                                Box::new(AttachedItems::new(&dst_key, DST_HOLDER, 1, 64, |_| true)),
+                            ],
+                        ))
+                    });
+                });
+            }
+        }
+
+        let mut setup = FakeHost::new();
+        let stone_id = Identifier::parse("minecraft:stone").unwrap();
+        setup.registries.resolve_items([stone_id.clone()]).unwrap();
+        let stone =
+            ItemResource::of(&ItemStack::new(setup.item_key(&stone_id).unwrap(), 1).unwrap());
+
+        let mods: Mods = vec![ModEntry::new(
+            "test",
+            Box::new(UnboundedMod {
+                stone: stone.clone(),
+            }),
+        )]
+        .into();
+        crate::testing::with_mods(mods.clone(), || {
+            install_parts_fixture(&mods).unwrap();
+            let mut host = FakeHost::new();
+            host.registries.resolve_items([stone_id.clone()]).unwrap();
+            let level = host.level.level();
+            host.level
+                .block_entity(SRC_POS)
+                .of_type("test:infinite_src");
+            host.level.block_entity(DST_POS).of_type("test:voiding_dst");
+            let src_items = level.capability(&mut host, &ITEMS, SRC_POS, None).unwrap();
+            host.transaction(|host, tx| src_items.insert_at(host, tx, 1, &stone, 1))
+                .unwrap();
+
+            let from = level
+                .capability(&mut host, &STORAGE, SRC_POS, None)
+                .unwrap();
+            let to = level
+                .capability(&mut host, &STORAGE, DST_POS, None)
+                .unwrap();
+            assert_eq!(from.amount(&mut host, &stone), Ok(u64::MAX));
+            assert_eq!(to.space_for(&mut host, &stone), Ok(u64::MAX));
+            assert_eq!(
+                host.transaction(|host, tx| transfer(host, &from, &to, &stone, 1, tx)),
+                Ok(1)
+            );
+        });
+    }
+
+    #[test]
     fn picking_up_sparse_fluids_moves_only_the_first_occupied_tank() {
         use crate::fluid_util::try_pickup_fluid;
         use crate::prelude::BlockStatesHost;
@@ -1782,11 +1887,11 @@ pub mod tests {
         /// An energy handler that only tells which provider made it, by its capacity.
         struct Gauge(u32);
         impl EnergyHandler for Gauge {
-            fn amount(&self, _: &mut dyn ServerHost) -> u32 {
+            fn amount(&self, _: &mut dyn ServerHost) -> i64 {
                 0
             }
-            fn capacity(&self, _: &mut dyn ServerHost) -> u32 {
-                self.0
+            fn capacity(&self, _: &mut dyn ServerHost) -> i64 {
+                i64::from(self.0)
             }
             fn insert(
                 &self,

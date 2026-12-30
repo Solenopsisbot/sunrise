@@ -26,7 +26,8 @@ impl PackFormats for Formats {
     }
 
     fn connected(&self, root: &ResourceSource) -> Vec<sunrise_connected::Rule> {
-        sunrise_optifine::ctm::load_engine(root)
+        // `resourceCondition` is a Continuity key vanilla-faithful builds leave alone.
+        sunrise_optifine::ctm::load_engine(root, crate::options_ui::sunrise_extras())
     }
 
     fn custom_sky(

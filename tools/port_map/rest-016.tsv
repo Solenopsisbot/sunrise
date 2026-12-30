@@ -117,7 +117,7 @@ ItemCommands.wrapSetItems	port	crates/sunrise-command/src/tree_misc.rs::item	/it
 ItemCommands.setItems	port	crates/sunrise-gameplay/src/game/administration/commands/items_server.rs::Game::cmd_item	item replace
 ItemCommands.modifyItems	port	crates/sunrise-gameplay/src/game/administration/commands/items_server.rs::Game::cmd_item_modify	item modify
 ItemCommands.getItems	inline	crates/sunrise-gameplay/src/game/administration/commands/items_server.rs::Game::cmd_item	from-source branch
-ItemCommands.getSlotsFromProvider	port	crates/sunrise-gameplay/src/game/administration/commands/items.rs::Game::command_slots	inline groups/ranges/filters/limits and named ranges; gap: minor: registered holder/tag sources and contents component adapters remain unsupported
+ItemCommands.getSlotsFromProvider	port	crates/sunrise-gameplay/src/game/administration/commands/items.rs::Game::command_slot_stacks	inline groups/ranges/filters/limits and named ranges; gap: minor: registered holder/tag sources and contents component adapters remain unsupported
 DedicatedPlayerList.saveIpBanList	port	crates/sunrise-server-files/src/user_lists.rs::UserList::save	ban and list saves go through UserList::save
 DedicatedPlayerList.saveUserBanList	port	crates/sunrise-server-files/src/user_lists.rs::UserList::save
 DedicatedPlayerList.loadIpBanList	port	crates/sunrise-server-files/src/user_lists.rs::UserList::load

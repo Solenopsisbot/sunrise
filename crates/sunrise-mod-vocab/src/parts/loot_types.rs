@@ -1,7 +1,7 @@
 // exports: none (the registrar is generated; declarations are engine-only).
 use super::*;
 
-/// Registration operations for the two unsynced loot map-codec registries.
+/// Registration operations for the unsynced loot and slot-source map-codec registries.
 pub trait LootTypesRegistrar {
     /// Register one function codec by its validated identifier.
     /// Built-in loot function types and duplicate ids refuse mod loading by name.
@@ -16,6 +16,13 @@ pub trait LootTypesRegistrar {
         &mut self,
         id: &crate::Identifier,
         codec: Arc<dyn crate::ModLootConditionCodec>,
+    );
+    /// Register one slot source codec by its validated identifier.
+    /// Built-in slot source types and duplicate ids refuse mod loading by name.
+    fn add_slot_source_type(
+        &mut self,
+        id: &crate::Identifier,
+        codec: Arc<dyn crate::ModSlotSourceCodec>,
     );
 }
 impl dyn Registrar + '_ {
@@ -37,6 +44,16 @@ impl dyn Registrar + '_ {
     ) {
         self.add_loot_condition_type(id, Arc::new(codec));
     }
+    /// Register a map codec in `Registries.SLOT_SOURCE_TYPE` before data loads.
+    /// The same registration serves loot tables, item modifiers, and execute.
+    /// Decode errors refuse the candidate reload; previous loot data stays active.
+    pub fn register_slot_source_type(
+        &mut self,
+        id: &crate::Identifier,
+        codec: impl crate::ModSlotSourceCodec,
+    ) {
+        self.add_slot_source_type(id, Arc::new(codec));
+    }
 }
 
 #[derive(Clone)]
@@ -52,6 +69,13 @@ pub(crate) struct LootConditionTypeInfo {
     pub(crate) owner: &'static str,
     pub(crate) callback_owner: crate::__private::game::CallbackOwner,
     pub(crate) codec: Arc<dyn crate::ModLootConditionCodec>,
+}
+#[derive(Clone)]
+pub(crate) struct SlotSourceTypeInfo {
+    pub(crate) id: String,
+    pub(crate) owner: &'static str,
+    pub(crate) callback_owner: crate::__private::game::CallbackOwner,
+    pub(crate) codec: Arc<dyn crate::ModSlotSourceCodec>,
 }
 
 /// Frozen declarations, with callbacks executed in each registration's shared `CallbackOwner`.
@@ -90,5 +114,26 @@ pub fn loot_type_declarations() -> (
                 })
                 .collect(),
         )
+    })
+}
+
+/// Frozen slot source declarations, with callbacks executed in each registration's shared `CallbackOwner`.
+// hidden: game integration captures these once, never scans mods while rolling.
+#[doc(hidden)]
+pub fn slot_source_type_declarations() -> Vec<(String, Arc<dyn crate::ModSlotSourceCodec>)> {
+    installed().map_or_else(Default::default, |installed| {
+        installed
+            .slot_source_types
+            .iter()
+            .map(|info| {
+                (
+                    info.id.clone(),
+                    crate::loot_types::owned::slot_source_codec(
+                        info.callback_owner.clone(),
+                        info.codec.clone(),
+                    ),
+                )
+            })
+            .collect()
     })
 }

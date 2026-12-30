@@ -363,7 +363,8 @@ impl crate::game::ServerGame<'_> {
         let spread = if spread < 0.0 { 0.0 } else { spread };
         let view = glam::DVec3::from_array(view_vector(lp.common.pl.yaw, lp.common.pl.pitch));
         let up = glam::DVec3::from_array(view_vector(lp.common.pl.yaw, lp.common.pl.pitch - 90.0));
-        for (index, ammo) in charged.iter().enumerate() {
+        for (index, ammo) in charged.into_iter().enumerate() {
+            let ammo = &ammo.created(world_items!(self));
             let angle = fan_angle(count, spread, index);
             // `angle * (float) (Math.PI / 180.0)` in floats.
             let radians = angle * sunrise_core::jmath::to_radians(1.0) as f32;

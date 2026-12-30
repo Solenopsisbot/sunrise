@@ -3428,8 +3428,12 @@ impl crate::game::ClientGame<'_> {
             fields.insert(key.into(), sunrise_core::nbt::Tag::Int(0));
         }
         let saved = sunrise_core::nbt::Tag::Compound(fields);
-        let decoded = sunrise_sim::save::decode_block_entity_for_block(&saved, block)
-            .map(|(_, entity)| entity);
+        let decoded = sunrise_sim::save::decode_block_entity_for_block(
+            &saved,
+            block,
+            self.common.res.items(),
+        )
+        .map(|(_, entity)| entity);
         let anim = sunrise_client::block_entity_render::BlockAnim {
             sherds: if block == "minecraft:decorated_pot" {
                 sunrise_gameplay_common::game::block_entity_anims_common::pot_sherds(Some(&saved))
@@ -3729,7 +3733,7 @@ impl crate::game::ClientGame<'_> {
     /// a campfire does. False for an empty stack or one with no model. The
     /// client's copy of a block entity has no item slots (`entity.items` is
     /// empty there): send the stacks you draw in
-    /// `native_block_entity_update_tag` and read them from `entity.nbt`.
+    /// `block_entity_update_tag` and read them from `entity.nbt`.
     pub(in crate::game) fn native_draw_item(
         &self,
         lp: &crate::game::ClientTurn,
@@ -3860,7 +3864,12 @@ fn tint_item_quad(quad: &mut [Vertex; 4], argb: u32) -> Option<[Vertex; 4]> {
 
 /// `ModelPart.render`: `part`'s faces under its own pose
 /// (`translateAndRotate`), then its children under theirs.
-fn draw_model_part(draw: &mut BlockEntityDraw, part: &ModelPart, sprite: Rect, tint: u32) {
+pub(super) fn draw_model_part(
+    draw: &mut BlockEntityDraw,
+    part: &ModelPart,
+    sprite: Rect,
+    tint: u32,
+) {
     if !part.visible || (part.is_empty() && part.children().next().is_none()) {
         return;
     }
@@ -3988,7 +3997,7 @@ pub mod tests {
 
     /// A quad of `layer` at height `y`, one block wide.
     #[cfg(test)]
-    fn tagged_quad(layer: u32, y: f32) -> [Vertex; 4] {
+    pub(in crate::game) fn tagged_quad(layer: u32, y: f32) -> [Vertex; 4] {
         std::array::from_fn(|i| Vertex {
             pos: [i as f32 % 2.0, y + (i / 2) as f32, 0.0],
             uv: [0.0; 2],

@@ -288,12 +288,9 @@ impl ServerGame<'_> {
         pos: [i32; 3],
         name: &str,
     ) -> bool {
-        let Some(kind) = Kind::from_block(name) else {
+        if !self.show_station(lp, pos, name) {
             return false;
-        };
-        lp.common.pl.station = Some(Station::new(kind, pos));
-        self.station_changed(lp);
-        self.common.beacon_opened(&mut lp.common);
+        }
         // The block's interaction statistic.
         let stat = match name {
             "minecraft:crafting_table" => "interact_with_crafting_table",
@@ -313,6 +310,22 @@ impl ServerGame<'_> {
         if !stat.is_empty() {
             self.award_custom_stat(lp, stat, 1);
         }
+        true
+    }
+
+    /// The block's workstation menu alone, without the block's use; false when it has none.
+    pub(in crate::game) fn show_station(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        pos: [i32; 3],
+        name: &str,
+    ) -> bool {
+        let Some(kind) = Kind::from_block(name) else {
+            return false;
+        };
+        lp.common.pl.station = Some(Station::new(kind, pos));
+        self.station_changed(lp);
+        self.common.beacon_opened(&mut lp.common);
         true
     }
 

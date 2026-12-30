@@ -51,6 +51,9 @@ pub(super) fn load_files(
             }
         }
     }
+    for id in overlay.hidden(kind) {
+        files.remove(id);
+    }
     for (id, layers) in overlay.kind(kind) {
         files.insert(id.to_owned(), Ok(super::PackOverlay::top(layers).to_vec()));
     }

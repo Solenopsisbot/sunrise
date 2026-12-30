@@ -4,8 +4,8 @@ pub trait Hooks {
     /// A player right clicks a block (NeoForge's
     /// `PlayerInteractEvent.RightClickBlock`): once per hand, where
     /// `useItemOn` starts, on the clicking client and on the server (`click`
-    /// says which, with the block, the hit, the hand and its stack, and the
-    /// player), for a spectator too (the server then only lets one open a
+    /// says which, with the block, the hit, the hand and its stack, the
+    /// player, and whether they sneak), for a spectator too (the server then only lets one open a
     /// menu). Before the block's own use (a chest, a door, a lever) and the
     /// item's (`Item.useOn`, `native_use_on`).
     ///

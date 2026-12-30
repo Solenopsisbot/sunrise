@@ -7,13 +7,15 @@ use std::{
     marker::PhantomData,
     num::{NonZeroU32, NonZeroU64},
 };
+use sunrise_gameplay_common::game::commands_common::Target;
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 use sunrise_gameplay_common::game::player_equip::PlayerEquipGameExt2 as _;
-use sunrise_gameplay_common::game::resident_state::ResidentStateGameExt1 as _;
+use sunrise_gameplay_common::game::side_ops::presentation::PresentationSideGameExt as _;
 use sunrise_gameplay_common::game::transactions::{After, BodyGuard, DeferredEffect, LevelKey};
 use sunrise_gameplay_common::game::{CommonPlayer, Dim};
 use sunrise_items::{equipment::Equipment, items::ItemStack};
 use sunrise_mod_runtime::attachments::ResidentAttachments;
+use sunrise_sim::first_person_sim::{Hand, SwingAnimation};
 pub use sunrise_sim::lan::PlayerKey;
 use sunrise_sim::lan::player_record::{PlayerBody, PlayerRecordMint};
 use sunrise_sim::lan::track::ConnIncarnation;
@@ -1748,13 +1750,6 @@ impl Players {
     }
 }
 
-/// What a thrown stack is: a player's drop, or what did not fit of a `/give`.
-#[derive(Clone, Copy)]
-enum Throw {
-    Drop,
-    Rest(Option<[i32; 4]>),
-}
-
 /// Why a player body could not be homed: no home was published and the previous directory row stays bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::game) enum HomeRefusal {
@@ -1837,7 +1832,7 @@ impl crate::game::ServerGame<'_> {
             .then_some(HomeRefusal::DirectoryClash)
     }
 
-    /// Homes a settled `body` in `level` over `conn`: its directory row moves there, the body leaves the store of a previous home in another level, then its record home settles; a refused bind publishes nothing.
+    /// Homes a settled `body` in `level` over `conn`: its directory row moves there, a previous body, or this one in another level, leaves its store, then its record home settles; a refused bind publishes nothing.
     pub(in crate::game) fn register_player_home(
         &mut self,
         lp: &mut ServerTurn,
@@ -1880,7 +1875,7 @@ impl crate::game::ServerGame<'_> {
             }
         }
         if let Some(prev) = prev
-            && prev.level != level
+            && (prev.level != level || prev.body != body)
         {
             let installed = lp.common.lv.store.instance();
             if prev.level == installed {
@@ -2068,16 +2063,20 @@ impl crate::game::ServerGame<'_> {
     ) {
         let home = self.server.players.home(key);
         match after {
+            after @ After::PlayerDrop { .. } if self.server.players.is_suspended(key) => {
+                self.run_parked(lp, key, after);
+            }
             After::PlayerDrop {
                 level, eye, stack, ..
-            } => self.throw_for(lp, key, Throw::Drop, stack, level, eye),
+            } => self.drop_for(lp, key, stack, level, eye),
             After::GiveRest {
                 rest,
                 owner,
                 level,
                 eye,
                 ..
-            } => self.throw_for(lp, key, Throw::Rest(owner), rest, level, eye),
+            } => self.throw_rest_for(lp, key, owner, rest, level, eye),
+            After::InventorySlots { slots, .. } => self.send_inventory_slots(lp, key, &slots),
             _ if home == Home::Gone => {}
             after if home == Home::Turn => self.run_in_turn(lp, after),
             after => self.run_parked(lp, key, after),
@@ -2162,6 +2161,13 @@ impl crate::game::ServerGame<'_> {
                     }
                 }
             }
+            After::PlayerDrop {
+                player,
+                level,
+                eye,
+                stack,
+                ..
+            } => self.drop_for(lp, player, stack, level, eye),
             After::PlayerRespawn { player, body } => {
                 if self.record_body(player) == Some(body)
                     && let Some(conn) = self.server.players.identity(player).map(|id| id.conn)
@@ -2222,12 +2228,97 @@ impl crate::game::ServerGame<'_> {
         self.native_acting_player(lp)
     }
 
-    /// A drop or `/give` remainder: thrown by the player where it can be, else lying at `eye`.
-    fn throw_for(
+    /// `Player.drop(stack, false)` accepted at `eye` in `level`; the player may have died since.
+    fn drop_for(
         &mut self,
         lp: &mut ServerTurn,
         key: PlayerKey,
-        throw: Throw,
+        stack: ItemStack,
+        level: LevelKey,
+        eye: [f64; 3],
+    ) {
+        if stack.count == 0 {
+            return;
+        }
+        let mut stack = Some(stack);
+        let conn = self.server.players.identity(key).map(|id| id.conn);
+        match (self.server.players.home(key), conn) {
+            (Home::Turn, _) => self.drop_in_turn(lp, &mut stack, level, eye),
+            (Home::Slot, Some(conn)) => {
+                let _ = self.as_player(lp, conn, |game, lp| {
+                    game.drop_in_turn(lp, &mut stack, level, eye);
+                });
+            }
+            _ => {}
+        }
+        let Some(stack) = stack else {
+            return;
+        };
+        let (count, item) = (stack.count, stack.item.clone());
+        let at = [eye[0], eye[1] - f64::from(0.3f32), eye[2]];
+        let ran = self.in_level_key(lp, level, |game, lp| {
+            game.spawn_item(lp, stack, at, [0.0; 3], 40);
+        });
+        match ran {
+            Ok(()) => log::warn!(
+                "Sunrise: {count} x {item} dropped at {at:?} in {} without a throw: player {key:?} has no body",
+                level.dim.id()
+            ),
+            Err(refused) => log::error!(
+                "Sunrise: {count} x {item} lost: player {key:?} has no body and {} cannot be entered: {refused}",
+                level.dim.id()
+            ),
+        }
+    }
+
+    /// Tosses `stack` for the acting body, dead or alive, taking it once thrown; from where the player is now if `level` is gone.
+    fn drop_in_turn(
+        &mut self,
+        lp: &mut ServerTurn,
+        stack: &mut Option<ItemStack>,
+        level: LevelKey,
+        eye: [f64; 3],
+    ) {
+        let Some(eye_now) = self.common.eye_position(&lp.common) else {
+            return;
+        };
+        let Err(refused) = self.in_level_key(lp, level, |game, lp| game.toss_taken(lp, stack, eye))
+        else {
+            return;
+        };
+        let dim = self.target_level(lp, Target::Player);
+        let Some(instance) = self.server.levels.0.level_instance(&lp.common.lv, dim) else {
+            return;
+        };
+        log::warn!(
+            "Sunrise: a drop's level {} cannot be entered: {refused}; dropped at its player in {}",
+            level.dim.id(),
+            dim.id()
+        );
+        let now = LevelKey { dim, instance };
+        if let Err(refused) =
+            self.in_level_key(lp, now, |game, lp| game.toss_taken(lp, stack, eye_now))
+        {
+            log::warn!(
+                "Sunrise: a drop's player is in {}, which cannot be entered: {refused}",
+                dim.id()
+            );
+        }
+    }
+
+    fn toss_taken(&mut self, lp: &mut ServerTurn, stack: &mut Option<ItemStack>, eye: [f64; 3]) {
+        if let Some(stack) = stack.take() {
+            self.swing_hand(lp, Hand::Main, SwingAnimation::DEFAULT);
+            self.throw_from_eyes(lp, stack, eye, false, false);
+        }
+    }
+
+    /// A `/give` remainder: thrown by the player where it can be, else lying at `eye`.
+    fn throw_rest_for(
+        &mut self,
+        lp: &mut ServerTurn,
+        key: PlayerKey,
+        owner: Option<[i32; 4]>,
         stack: ItemStack,
         level: LevelKey,
         eye: [f64; 3],
@@ -2238,40 +2329,39 @@ impl crate::game::ServerGame<'_> {
             (Home::Turn, _) => {
                 let held = self.native_live_acting_body(lp).is_some();
                 let stack = stack.take().expect("not yet thrown");
-                self.throw_in_level(lp, held, throw, stack, level, eye);
+                self.throw_rest_in_level(lp, held, owner, stack, level, eye);
             }
             (Home::Slot, Some(conn))
                 if !self.server.players.is_suspended(key) && !self.parked_body_dead(conn) =>
             {
                 let _ = self.as_player(lp, conn, |game, lp| {
                     let stack = stack.take().expect("not yet thrown");
-                    game.throw_in_level(lp, true, throw, stack, level, eye);
+                    game.throw_rest_in_level(lp, true, owner, stack, level, eye);
                 });
             }
             _ => {}
         }
         if let Some(stack) = stack {
-            self.throw_in_level(lp, false, throw, stack, level, eye);
+            self.throw_rest_in_level(lp, false, owner, stack, level, eye);
         }
     }
 
-    fn throw_in_level(
+    fn throw_rest_in_level(
         &mut self,
         lp: &mut ServerTurn,
         held: bool,
-        throw: Throw,
+        owner: Option<[i32; 4]>,
         stack: ItemStack,
         level: LevelKey,
         eye: [f64; 3],
     ) {
         let (count, item) = (stack.count, stack.item.clone());
-        let ran = self.in_level_key(lp, level, move |game, lp| match (held, throw) {
-            (true, Throw::Drop) => {
-                game.drop_plain(lp, stack);
+        let ran = self.in_level_key(lp, level, move |game, lp| {
+            if held {
+                game.give_remainder(lp, stack, owner);
+            } else {
+                game.give_remainder_unheld(lp, stack, owner, eye);
             }
-            (true, Throw::Rest(owner)) => game.give_remainder(lp, stack, owner),
-            (false, Throw::Drop) => game.give_remainder_unheld(lp, stack, None, eye),
-            (false, Throw::Rest(owner)) => game.give_remainder_unheld(lp, stack, owner, eye),
         });
         if ran.is_err() {
             log::warn!(

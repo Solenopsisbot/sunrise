@@ -53,6 +53,36 @@ pub struct RegisteredBlockEntityTransform {
     pub step: Arc<dyn crate::BlockEntityTransform>,
 }
 
+/// One retained menu title callback, with its owner and session-wide panic state.
+// no wire: native callback and process-local enablement.
+// hidden: the engine reads the installed callback, while mods declare it on the type builder.
+#[doc(hidden)]
+#[non_exhaustive]
+pub struct RegisteredBlockEntityMenuTitle {
+    /// The mod that registered this callback and its quarantine state.
+    pub owner: crate::callback_owner::CallbackOwner,
+    /// The callback that names the menu.
+    pub title: Arc<dyn crate::BlockEntityMenuTitle>,
+}
+
+impl RegisteredBlockEntityMenuTitle {
+    // hidden: constructed by sunrise-mod-api during mod registration.
+    #[doc(hidden)]
+    pub fn new(
+        owner: crate::callback_owner::CallbackOwner,
+        title: Arc<dyn crate::BlockEntityMenuTitle>,
+    ) -> Self {
+        Self { owner, title }
+    }
+}
+
+// hidden: the engine reads the installed callback, while mods declare it on the type builder.
+/// Return the menu title callback registered for a block entity type ID.
+#[doc(hidden)]
+pub fn block_entity_menu_title(id: &str) -> Option<&'static RegisteredBlockEntityMenuTitle> {
+    installed()?.block_entity_menu_titles.get(id)
+}
+
 /// The state-only selection supplied by the owning type builder.
 // no wire: native registration callback.
 // hidden: mods give the selector through the type builder; the engine stores this form.
@@ -162,6 +192,14 @@ pub fn block_entity_type_listens(hook: HookId, id: &str) -> bool {
         let key = names.slots.get(id).copied().map(crate::BlockEntityTypeKey);
         !table.block_entity_kind_key(key).is_empty()
     })
+}
+
+/// Whether this block entity type key has a Part subscribing to `hook`.
+pub fn block_entity_key_listens(hook: HookId, key: crate::BlockEntityTypeKey) -> bool {
+    has_part_hook(hook)
+        && parts(hook, "block entity routing")
+            .for_hook(hook)
+            .is_some_and(|table| !table.block_entity_kind_key(Some(key)).is_empty())
 }
 
 /// Whether this block has a block entity Part subscribing to `hook`.
@@ -342,6 +380,8 @@ impl dyn Registrar + '_ {
             blocks: Vec::new(),
             implicit_components: Vec::new(),
             implicit_hooks: Default::default(),
+            menu_title: None,
+            lockable: true,
         }
     }
     /// Attach a Part to a registered native type, including one another mod declares later.
@@ -465,6 +505,12 @@ pub trait BlockEntitiesRegistrar {
         key: crate::BlockEntityTypeKey,
         hooks: BlockEntityImplicitHooks,
     );
+    /// Set the menu title callback of a type declared by this mod.
+    fn set_block_entity_menu_title(
+        &mut self,
+        key: crate::BlockEntityTypeKey,
+        title: Arc<dyn crate::BlockEntityMenuTitle>,
+    );
     // hidden: the type builder calls it; mods select tickers on the builder.
     #[doc(hidden)]
     fn set_block_entity_ticker_selector(
@@ -472,6 +518,9 @@ pub trait BlockEntitiesRegistrar {
         kind: crate::BlockEntityTypeKey,
         select: Arc<BlockEntityTickerSelector>,
     );
+    // hidden: the type builder calls it; mods choose this on the builder.
+    #[doc(hidden)]
+    fn set_block_entity_lockable(&mut self, key: crate::BlockEntityTypeKey, lockable: bool);
 
     /// Request a type by registry ID. A missing type in the complete registry refuses load.
     fn block_entity_type_key(&mut self, id: &str) -> crate::BlockEntityTypeKey;

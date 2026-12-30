@@ -22,6 +22,8 @@ ORIGINAL_JDK_TOOLS = {
     # Original differential-fuzz driver for vanilla's math helpers: no game source; it calls the 26.3 jar's methods at
     # run time (public ones, and Entity's private getInputVector by reflection) from the player's own prepared jars.
     "tools/jmath_fuzz/VanillaMathFuzz.java",
+    # Original differential-fuzz driver for java.util.regex: calls only the public API on generated patterns.
+    "tools/pattern_fuzz/PatternFuzz.java",
     # HISTORY-ONLY: the modified UTF-8 speed driver moved to mods/sunrise/src/test/java/dev/sunriselab/parity/.
     # Keep its old path allowed so --history/--pre-push accept its legitimate historical addition.
     "tools/modified_utf8_kit/java/Mutf8Bench.java",

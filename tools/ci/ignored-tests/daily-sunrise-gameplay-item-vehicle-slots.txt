@@ -1,0 +1,6 @@
+# Item and loot commands on container minecarts, chest boats and chest rafts: each boots a game from prepared resources.
+sunrise-gameplay game::server_side::commands::items::vehicle_slot_tests::a_chest_boat_and_a_chest_raft_answer_container_slots lib daily resources
+sunrise-gameplay game::server_side::commands::items::vehicle_slot_tests::a_command_unpacks_a_chest_boats_loot_table_before_writing lib daily resources
+sunrise-gameplay game::server_side::commands::items::vehicle_slot_tests::a_container_minecart_answers_every_slot_name_below_its_size lib daily resources
+sunrise-gameplay game::server_side::commands::items::vehicle_slot_tests::loot_replace_counts_up_a_vehicles_slot_ids lib daily resources
+sunrise-gameplay game::server_side::commands::items::vehicle_slot_tests::loot_replace_passes_over_a_boat_without_a_chest lib daily resources

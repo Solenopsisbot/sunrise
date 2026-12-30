@@ -1,9 +1,16 @@
 """Tokens from non-test Rust source for lightweight source analysis tools."""
 import re
 
-# Strings/comments are tokens so doc examples and quoted test programs never
-# become declarations. Raw Rust strings and nested block comments are supported.
-TOKEN = re.compile(r'r(?P<hashes>\#*)".*?"(?P=hashes)|"(?:\\.|[^"\\])*"|//[^\n]*|/\*|\*/|\b\w+\b|[^\s]', re.S)
+# Strings, character literals and comments are tokens so their contents never
+# become declarations or change group nesting. Raw strings and nested comments
+# are supported.
+TOKEN = re.compile(
+    r"r(?P<hashes>\#*)\".*?\"(?P=hashes)|"
+    r"\"(?:\\.|[^\"\\])*\"|"
+    r"'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'|"
+    r"//[^\n]*|/\*|\*/|\b\w+\b|[^\s]",
+    re.S,
+)
 
 
 def tokens(source):

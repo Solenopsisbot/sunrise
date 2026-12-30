@@ -56,6 +56,8 @@ impl ServerGame<'_> {
             level_data.sculk_watches(s)
                 || f.block_entity
                 || stateful.get(s as usize).copied().unwrap_or(false)
+                // A declared native factory can own a plain template with no stock entity.
+                || sunrise_game_data::block_entity_types::type_for(&f.name).is_some()
                 || BlockEntity::for_block(&f.name).is_some()
         };
         let mut steps = StrictBlockSteps::new();
@@ -150,6 +152,7 @@ impl ServerGame<'_> {
                 ),
             );
         } else {
+            self.flush_retired_block_entities(lp);
             for pos in removed {
                 self.jukebox_removed(lp, pos);
             }
@@ -273,6 +276,7 @@ fn make_block_entities<S: Eq + std::hash::Hash>(
         .collect()
 }
 
+/// Returns the jukeboxes that went and the watched writes a staged edit holds back.
 fn replace_block_entities(
     world: &mut World,
     level_data: &LevelData,
@@ -281,7 +285,7 @@ fn replace_block_entities(
     mut new_entity: impl FnMut(&str) -> Option<BlockEntity>,
     mut staged: Option<&mut StrictBlockSteps>,
 ) -> (Vec<[i32; 3]>, Vec<WatchedWrite>) {
-    let mut replaced = Vec::new();
+    let mut jukeboxes = Vec::new();
     let mut watched = Vec::new();
     for &((x, y, z), old, new) in tracked {
         let pos = (x, y, z);
@@ -298,9 +302,6 @@ fn replace_block_entities(
             world.block_entities.state_changed(pos, old, new);
         }
         let (was, now) = (name(old), name(new));
-        if was != now {
-            replaced.push([x, y, z]);
-        }
         // LevelChunk.setBlockState: the entity at the position keeps its
         // place only while it is valid for the block now there
         // (`BlockEntity.isValidBlockState`); a mismatched or missing one
@@ -310,7 +311,10 @@ fn replace_block_entities(
                 && !world.block_entities.get(&pos).is_some_and(|e| e.fits(&now)))
         {
             let step = staged.as_deref_mut().and_then(|steps| steps.get_mut(&pos));
-            world.block_entities.remove(&pos);
+            let removed = world.block_entities.remove(&pos);
+            if was != now && matches!(removed, Some(BlockEntity::Jukebox(_))) {
+                jukeboxes.push([x, y, z]);
+            }
             if step.is_some() {
                 world.block_names.remove(&pos);
                 world.forget_block_entity_source_unmodified(pos);
@@ -324,7 +328,7 @@ fn replace_block_entities(
             }
         }
     }
-    (replaced, watched)
+    (jukeboxes, watched)
 }
 
 use sunrise_gameplay_common::game::transactions::TransactionsGameExt as _;
@@ -806,10 +810,29 @@ mod tests {
             BlockEntity::for_block,
             None,
         );
-        assert_eq!(replaced, [[1, 5, 1]]);
+        assert!(replaced.is_empty(), "only a jukebox ends a song");
         assert!(watched.is_empty());
         assert!(w.block_entities.get(&(1, 5, 1)).is_none());
         assert_eq!(w.block(1, 5, 1).0, 1);
+    }
+
+    /// `JukeboxBlockEntity.setRemoved` alone ends a song (level event 1011).
+    #[test]
+    fn only_a_replaced_jukebox_ends_its_song() {
+        let mut w = world();
+        w.set(1, 5, 1, BlockStateId(2)).unwrap();
+        w.set(1, 6, 1, BlockStateId(3)).unwrap();
+        let jukebox = BlockEntity::for_block("minecraft:jukebox").expect("a jukebox's");
+        w.block_entities.insert((1, 5, 1), jukebox);
+        let (songs, _) = replace_block_entities(
+            &mut w,
+            &LevelData::default(),
+            &[((1, 5, 1), 2, 1), ((1, 6, 1), 3, 1)],
+            names,
+            BlockEntity::for_block,
+            None,
+        );
+        assert_eq!(songs, [[1, 5, 1]]);
     }
 
     #[test]

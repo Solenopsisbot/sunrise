@@ -9,8 +9,8 @@ use super::access::{
 use super::bind::LootGeneration;
 use super::eval::registered_failure;
 use super::functions::count::tool_level;
-use super::functions::{contains_tag, stored_components};
-use super::item_predicates::{self, ComponentStack};
+use super::functions::{ItemsWorld, stack_holds};
+use super::item_predicates::{DamageSourcePredicate, EntityItems};
 use super::kinds::EntityTarget;
 use super::pool::{empty_stack, slot_range_ids, slot_span};
 use super::providers::{eval_float_in, eval_int_in, level_calc};
@@ -20,7 +20,6 @@ use super::tree::{
     StateValueMatcher,
 };
 use super::visit::VisitStack;
-use super::{LootStackAccess, components_match};
 use crate::environment_attributes::{self, Entry as EnvEntry, Value as EnvSetting};
 use crate::rows::RowRegistry;
 use serde_json::Value;
@@ -142,7 +141,11 @@ fn evaluate<'i, I: LootItems + 'i, S: LootSession<'i, I>>(
         ConditionBody::EntityProperties { predicate, entity } => match predicate {
             None => Ok(true),
             Some(predicate) => session.with(|cx| {
-                EntityMatch::of(cx).matches(predicate, target_facts(cx.ops.facts, *entity))
+                EntityMatch::of(cx).matches(
+                    &predicate.json,
+                    &predicate.items,
+                    target_facts(cx.ops.facts, *entity),
+                )
             }),
         },
         ConditionBody::KilledByPlayer => {
@@ -183,13 +186,7 @@ fn evaluate<'i, I: LootItems + 'i, S: LootSession<'i, I>>(
                         .map_or(1, |(count, _)| {
                             i32::try_from(count.get()).unwrap_or(i32::MAX)
                         });
-                    let stack = ComponentStack::new(tool.item_id(), count, &components);
-                    Ok(item_predicates::matches_effective(
-                        predicate,
-                        &stack,
-                        &|id, patch| stored_components(items, id, patch),
-                        |r, t, i| contains_tag(items, r, t, i),
-                    ))
+                    Ok(predicate.holds(tool.item_id(), count, &ItemsWorld(items), || components))
                 }
             })
         }
@@ -335,12 +332,7 @@ fn block_predicate_holds<I: LootItems>(
         (Some(matchers), Some(entity)) => {
             let empty = Compound::new();
             let components = entity.components().unwrap_or(&empty);
-            Ok(components_match(
-                matchers,
-                components,
-                &|id, patch| stored_components(items, id, patch),
-                &|r, t, i| contains_tag(items, r, t, i),
-            ))
+            Ok(matchers.holds(components, &ItemsWorld(items)))
         }
     }
 }
@@ -446,6 +438,7 @@ impl<'c, I: LootItems> EntityMatch<'c, I> {
     fn matches(
         &self,
         predicate: &Value,
+        items: &EntityItems,
         entity: Option<LootEntityFacts<'_>>,
     ) -> Result<bool, LootError> {
         let Some(entity) = entity else {
@@ -463,7 +456,7 @@ impl<'c, I: LootItems> EntityMatch<'c, I> {
             .collect();
         ordered.sort_by_key(|&(order, ..)| order);
         for (_, key, part) in ordered {
-            if !self.part(key, part, entity)? {
+            if !self.part(key, part, items, entity)? {
                 return Ok(false);
             }
         }
@@ -474,6 +467,7 @@ impl<'c, I: LootItems> EntityMatch<'c, I> {
         &self,
         key: &str,
         part: &Value,
+        items: &EntityItems,
         entity: LootEntityFacts<'_>,
     ) -> Result<bool, LootError> {
         let rows = self.items.registries();
@@ -488,15 +482,15 @@ impl<'c, I: LootItems> EntityMatch<'c, I> {
             "effects" => self.effects_hold(part, entity),
             "nbt" => nbt_holds(part, entity),
             "flags" => flags_hold(part, entity),
-            "equipment" => self.equipment_holds(part, entity),
-            "vehicle" => self.matches(part, entity.lazy.vehicle()),
-            "passenger" => self.matches(part, entity.lazy.passenger()),
-            "targeted_entity" => self.matches(part, entity.lazy.targeted()),
+            "equipment" => self.equipment_holds(items, entity),
+            "vehicle" => self.matches(part, items.nested(key), entity.lazy.vehicle()),
+            "passenger" => self.matches(part, items.nested(key), entity.lazy.passenger()),
+            "targeted_entity" => self.matches(part, items.nested(key), entity.lazy.targeted()),
             "team" => {
                 let team = part.as_str().ok_or_else(|| malformed("team", part))?;
                 Ok(entity.lazy.team() == Some(team))
             }
-            "slots" => self.slots_hold(part, entity),
+            "slots" => self.slots_hold(items, entity),
             "components" => components_hold(part, entity),
             "type_specific/fishing_hook" => match bool_field(part, "in_open_water")? {
                 None => Ok(true),
@@ -585,12 +579,9 @@ impl<'c, I: LootItems> EntityMatch<'c, I> {
     /// `EntityEquipmentPredicate.matches`: a living entity whose listed slots pass, an empty slot as `ItemStack.EMPTY`.
     fn equipment_holds(
         &self,
-        part: &Value,
+        wanted: &EntityItems,
         entity: LootEntityFacts<'_>,
     ) -> Result<bool, LootError> {
-        if !part.is_object() {
-            return Err(malformed("equipment", part));
-        }
         if !entity.lazy.kind_facts().living {
             return Ok(false);
         }
@@ -604,12 +595,12 @@ impl<'c, I: LootItems> EntityMatch<'c, I> {
             ("offhand", EquipmentSlot::OffHand),
         ];
         for (name, slot) in slots {
-            let Some(want) = part.get(name) else {
+            let Some(want) = wanted.equipment(name) else {
                 continue;
             };
             let held = match entity.lazy.equipment(slot) {
-                Some(stack) => self.item_holds(want, stack)?,
-                None => self.item_holds(want, &empty_stack())?,
+                Some(stack) => stack_holds(want, stack, self.items)?,
+                None => stack_holds(want, &empty_stack(), self.items)?,
             };
             if !held {
                 return Ok(false);
@@ -619,9 +610,12 @@ impl<'c, I: LootItems> EntityMatch<'c, I> {
     }
 
     /// `SlotsPredicate.matches`: each range has a slot whose stack passes its item predicate.
-    fn slots_hold(&self, part: &Value, entity: LootEntityFacts<'_>) -> Result<bool, LootError> {
-        let ranges = part.as_object().ok_or_else(|| malformed("slots", part))?;
-        for (name, want) in ranges {
+    fn slots_hold(
+        &self,
+        wanted: &EntityItems,
+        entity: LootEntityFacts<'_>,
+    ) -> Result<bool, LootError> {
+        for (name, want) in wanted.slots() {
             let ids = slot_range_ids(name).ok_or_else(|| {
                 LootError::Effect(format!(
                     "slots predicate names an unknown slot range {name}"
@@ -634,7 +628,7 @@ impl<'c, I: LootItems> EntityMatch<'c, I> {
             let mut held = false;
             for &slot in &ids {
                 if let Some(stack) = source.stack(slot)
-                    && self.item_holds(want, stack)?
+                    && stack_holds(want, stack, self.items)?
                 {
                     held = true;
                     break;
@@ -647,23 +641,13 @@ impl<'c, I: LootItems> EntityMatch<'c, I> {
         Ok(true)
     }
 
-    fn item_holds(
-        &self,
-        predicate: &Value,
-        stack: &dyn LootStackAccess,
-    ) -> Result<bool, LootError> {
-        let items = self.items;
-        item_predicates::matches(
-            predicate,
-            stack,
-            &|s| items.stack_components(s),
-            &|id, patch| stored_components(items, id, patch),
-            |r, t, i| contains_tag(items, r, t, i),
-        )
-    }
-
     /// `DamageSourcePredicate.matches`: its type tags, then the direct and causing entities, then `isDirect`.
-    fn damage(&self, predicate: &Value, damage: DamageFacts<'_>) -> Result<bool, LootError> {
+    fn damage(
+        &self,
+        wanted: &DamageSourcePredicate,
+        damage: DamageFacts<'_>,
+    ) -> Result<bool, LootError> {
+        let predicate = &wanted.json;
         let rows = self.items.registries();
         if let Some(tags) = predicate.get("tags") {
             for tag in tags.as_array().ok_or_else(|| malformed("tags", tags))? {
@@ -679,12 +663,12 @@ impl<'c, I: LootItems> EntityMatch<'c, I> {
             }
         }
         if let Some(direct) = predicate.get("direct_entity")
-            && !self.matches(direct, damage.direct)?
+            && !self.matches(direct, &wanted.direct, damage.direct)?
         {
             return Ok(false);
         }
         if let Some(source) = predicate.get("source_entity")
-            && !self.matches(source, damage.causing)?
+            && !self.matches(source, &wanted.causing, damage.causing)?
         {
             return Ok(false);
         }

@@ -28,9 +28,9 @@ impl crate::game::CommonGame<'_> {
                 author,
                 generation: 0,
                 pages,
-                page_tags: Vec::new(),
                 // Literal pages from `signBook` (`new WrittenBookContent(..., true)`) are resolved.
                 resolved: true,
+                ..Default::default()
             });
             *stack = written;
         } else {

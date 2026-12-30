@@ -215,7 +215,7 @@ impl Goal for CopyOwnerTarget {
 fn copyable(w: &crate::mobs::MobWorld, t: Who) -> bool {
     match t {
         Who::Player => w.player.as_ref().is_some_and(|p| p.alive && !p.spectator),
-        Who::Mob(id) => w.seen(id).is_some_and(|s| s.alive),
+        Who::Mob(id) => w.seen(id).is_some_and(|s| s.alive && s.seen_as_enemy()),
     }
 }
 /// `VexMoveControl`: accelerate straight at the wanted point.

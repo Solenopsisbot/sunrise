@@ -12,6 +12,14 @@ pub enum SystemToastId {
     Title,
 }
 
+/// `Minecraft.addResourcePackLoadFailToast`: the load-failure toast, added or updated under `PACK_LOAD_FAILURE`.
+pub(in crate::game) fn pack_load_failure(
+    message: Option<sunrise_client::text::Text>,
+) -> SystemToast {
+    let title = sunrise_game_data::text::Text::translate("resourcePack.load_fail", &[]);
+    SystemToast::new(title, message)
+}
+
 pub enum Toast {
     Advancement(advancement_toast::Toast),
     Tutorial(tutorial::HintToast),

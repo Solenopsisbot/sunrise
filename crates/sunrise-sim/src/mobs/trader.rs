@@ -116,10 +116,10 @@ impl Goal for DrinkItem {
     }
     #[inline]
     fn can_continue(&mut self, m: &mut Mob, _: &mut Cx) -> bool {
-        m.extra.using_item > 0
+        super::spear_use::is_using_item(m)
     }
     #[inline]
-    fn start(&mut self, m: &mut Mob, _: &mut Cx) {
+    fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
         // The potion of invisibility keeps its contents (the item model tints by them).
         if self.item == "minecraft:potion" {
             m.extra.set_main_hand_stack(Some(
@@ -129,13 +129,12 @@ impl Goal for DrinkItem {
             m.extra.set_main_hand(Some(self.item.into()));
         }
         m.extra.using_item = 1;
+        cx.synced.set_using_off_hand(false);
     }
     #[inline]
     fn stop(&mut self, m: &mut Mob, cx: &mut Cx) {
-        if m.extra.using_item != 0 {
-            m.extra.set_main_hand(None);
-            m.extra.using_item = 0;
-        }
+        m.extra.set_main_hand(None);
+        super::spear_use::stop_using_item(m);
         let pitch = m.random.next_float() * 0.2 + 0.9;
         let at = m.center(cx.base);
         cx.events.push(MobEvent::Sound(
@@ -454,6 +453,105 @@ mod tests {
                     (false, false)
                 );
             }),
+            "vanilla data is missing"
+        );
+    }
+
+    /// Stopping a wandering trader's drink clears its temporary potion or milk main-hand item on goal stop.
+    #[test]
+    #[ignore = "daily"]
+    fn a_stopped_trader_clears_its_temporary_drink_item_on_goal_stop() {
+        use crate::mobs::{spear_use, world::with_resource_test_world};
+        use std::sync::Arc;
+        use sunrise_core::geometry::Vec3;
+        let root = crate::prepared_test_root::prepared_root(&[&[
+            "entity-types.json",
+            "movement-properties.nbt",
+            "sunrise-resources.json",
+            "facts.json",
+            "block-tags.json",
+        ]]);
+        assert!(
+            with_resource_test_world(
+                &root,
+                &[],
+                true,
+                true,
+                |_, _| {},
+                |w, types| {
+                    let kind = Arc::new(types.types["minecraft:wandering_trader"].clone());
+                    for (item, finish_sound, dark) in [
+                        (
+                            "minecraft:potion",
+                            "entity.wandering_trader.disappeared",
+                            true,
+                        ),
+                        (
+                            "minecraft:milk_bucket",
+                            "entity.wandering_trader.reappeared",
+                            false,
+                        ),
+                    ] {
+                        let mut m = Mob::new(kind.clone(), 0.0);
+                        let mut base = test_base(Vec3::new(0.5, 80.0, 0.5));
+                        let mut synced = crate::mobs::MobSyncedWork::for_mob(&m, None);
+                        if !dark {
+                            m.extra.effects.push(crate::mobs::StoredEffect::new(
+                                INVISIBILITY,
+                                3600,
+                                0,
+                            ));
+                        }
+                        m.ai.goals.add(
+                            0,
+                            DrinkItem {
+                                item,
+                                finish_sound,
+                                dark,
+                            },
+                        );
+                        let mut start_world = w.clone();
+                        start_world.daylight = !dark;
+                        start_world.env.sky_darken = if dark { 11 } else { 0 };
+                        start_world.dimension_type = DimensionFacts::overworld();
+                        let mut fixture = crate::health::TestLevel::new(0);
+                        let mut events = Vec::new();
+                        let mut goals = std::mem::take(&mut m.ai.goals);
+                        goals.tick(
+                            &mut m,
+                            &mut Cx {
+                                base: &mut base,
+                                synced: &mut synced,
+                                w: &start_world,
+                                level: &mut fixture.level(),
+                                events: &mut events,
+                            },
+                        );
+                        assert!(spear_use::is_using_item(&m));
+                        assert_eq!(m.extra.main_hand_id(), Some(item));
+                        // External stop clears use counter before the goal stops.
+                        spear_use::stop_using_item(&mut m);
+                        assert!(!spear_use::is_using_item(&m));
+                        // Flip daylight so DrinkItem stops without restarting; main hand must clear.
+                        let mut stop_world = start_world.clone();
+                        stop_world.daylight = dark;
+                        stop_world.env.sky_darken = if dark { 0 } else { 11 };
+                        goals.tick(
+                            &mut m,
+                            &mut Cx {
+                                base: &mut base,
+                                synced: &mut synced,
+                                w: &stop_world,
+                                level: &mut fixture.level(),
+                                events: &mut events,
+                            },
+                        );
+                        m.ai.goals = goals;
+                        assert_eq!(m.extra.main_hand_id(), None);
+                        assert_eq!(m.extra.using_item, 0);
+                    }
+                }
+            ),
             "vanilla data is missing"
         );
     }

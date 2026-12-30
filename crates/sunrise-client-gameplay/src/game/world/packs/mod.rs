@@ -367,12 +367,10 @@ impl crate::game::ClientGame<'_> {
         if packs::has_optional_pack(&packs::enabled(&all, &self.client.settings.resource_packs)) {
             clear_selection(&mut self.client.settings);
             if self.spawn_pack_reload(lp, ReloadKind::Selection).is_ok() {
-                // addResourcePackLoadFailToast(null), SystemToast.addOrUpdate.
-                let title = sunrise_game_data::text::Text::translate("resourcePack.load_fail", &[]);
                 self.add_or_update_system_toast(
                     lp,
                     super::toast_manager::SystemToastId::PackLoadFailure,
-                    sunrise_client::toasts::SystemToast::new(title, None),
+                    super::toast_manager::pack_load_failure(None),
                 );
                 return;
             }

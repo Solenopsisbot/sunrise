@@ -3,7 +3,7 @@
 //! (cramming) and the water's hurt; with AI and without.
 use super::hurt_teleport_contact_tests::{build, enderman, steps};
 use super::*;
-use crate::mobs::world::with_built_test_world;
+use crate::mobs::world::{with_built_test_world, with_prepared_built_test_world};
 use crate::mobs::{Seen, TestMob};
 use crate::store::base::BaseFlags;
 use std::sync::Arc;
@@ -38,6 +38,41 @@ fn frozen_enderman(types: &crate::mobs::MobTypes, seed: i64, no_ai: bool) -> Tes
     m.synced.set_ticks_frozen(140);
     m.base.tick_count = 40;
     m
+}
+
+/// `Enderman.aiStep` starts the anger over before the goals draw, so with AI and without the
+/// first tick draws the same end.
+#[test]
+#[ignore = "daily"]
+fn an_enderman_draws_its_anger_before_its_goals() {
+    with_prepared_built_test_world(
+        &[],
+        build("minecraft:stone", "minecraft:air"),
+        |w, types| {
+            let mut world = w.clone();
+            let player = Vec3::new(6.5, 64.0, 0.5);
+            world.player = Some(crate::mobs::world::test_player(player));
+            for seed in 0..10 {
+                let anger = [true, false].map(|no_ai| {
+                    let mut m = enderman(types, seed);
+                    m.synced.set_no_ai(no_ai);
+                    m.ai.target = Some(Who::Player);
+                    ai_and_finish_tick(
+                        &mut m.mob,
+                        &mut m.base,
+                        &mut m.synced,
+                        &world,
+                        &mut crate::health::TestLevel::new(0).level(),
+                        &mut Vec::new(),
+                        None,
+                    );
+                    m.extra.anger
+                });
+                assert!(anger[0] > 0, "seed {seed}");
+                assert_eq!(anger[0], anger[1], "seed {seed}");
+            }
+        },
+    );
 }
 
 /// A crammed, frozen enderman: the freeze hurt draws and teleports first, inside
@@ -110,8 +145,8 @@ fn a_crammed_frozen_enderman_is_hurt_by_the_freeze_first() {
                             "{at}: the hurts' draws"
                         );
                         assert_eq!(
-                            m.last_damage.map(|(d, _)| d.kind),
-                            expected.last_damage.map(|(d, _)| d.kind),
+                            m.last_damage.map(|hit| hit.damage.kind),
+                            expected.last_damage.map(|hit| hit.damage.kind),
                             "{at}"
                         );
                     }
@@ -153,7 +188,7 @@ fn a_wet_frozen_enderman_is_hurt_by_the_freeze_first() {
                         );
                         let at = format!("no_ai {no_ai}, seed {seed}");
                         assert_eq!(
-                            m.last_damage.map(|(d, _)| d.kind),
+                            m.last_damage.map(|hit| hit.damage.kind),
                             Some(DamageKind::Freeze),
                             "{at}"
                         );

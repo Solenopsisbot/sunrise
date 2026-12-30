@@ -1,7 +1,7 @@
 //! Display loot functions: `set_name`, `copy_name`, `set_lore`, `fill_player_head`, `exploration_map`, `set_random_dyes`, `toggle_tooltips`.
 #![deny(clippy::wildcard_enum_match_arm)]
 use super::super::access::{LootCx, LootError, LootFacts, LootItems, MapSpec};
-use super::super::bind::LootGeneration;
+use super::super::bind::{LootGeneration, needs_resolution};
 use super::super::kinds::{ContextArg, EntityTarget};
 use super::super::pool::stack_is_empty;
 use super::super::providers::eval_int;
@@ -30,29 +30,16 @@ const DYE_COLORS: [i32; 16] = [
     10_329_495, 1_481_884, 8_991_416, 3_949_738, 8_606_770, 6_192_150, 11_546_150, 1_908_001,
 ];
 
-/// Whether `ComponentUtils.resolve` would rewrite this text: it only touches selector, score and nbt contents.
-fn needs_resolution(value: &Value) -> bool {
-    match value {
-        Value::Object(map) => {
-            ["selector", "score", "nbt"]
-                .iter()
-                .any(|key| map.contains_key(*key))
-                || map.values().any(needs_resolution)
-        }
-        Value::Array(list) => list.iter().any(needs_resolution),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
-    }
-}
-
-/// `SetNameFunction.createResolver` is the identity without an entity in context; with one it resolves selector, score and nbt text.
-fn resolve_line(
-    facts: &LootFacts<'_>,
-    entity: Option<EntityTarget>,
-    line: &Value,
-) -> Result<Value, LootError> {
+/// `SetNameFunction.createResolver` is the identity without an entity in context; with one it resolves selector, score and nbt text, and a line that fails to stays as it is.
+fn resolve_line(facts: &LootFacts<'_>, entity: Option<EntityTarget>, line: &Value) -> Value {
     match entity.and_then(|target| target_entity(facts, target)) {
-        Some(resolver) if needs_resolution(line) => resolver.lazy.resolve_text(line),
-        Some(_) | None => Ok(line.clone()),
+        Some(resolver) if needs_resolution(line) => {
+            resolver.lazy.resolve_text(line).unwrap_or_else(|error| {
+                log::warn!("failed to resolve the text {line}: {error}");
+                line.clone()
+            })
+        }
+        Some(_) | None => line.clone(),
     }
 }
 
@@ -74,7 +61,7 @@ pub(super) fn apply<I: LootItems>(
             let Some(name) = name else {
                 return Ok(stack);
             };
-            let resolved = resolve_line(facts, *entity, name)?;
+            let resolved = resolve_line(facts, *entity, name);
             let id = format!("minecraft:{}", target.id());
             let edit = items.edit(&mut stack);
             clear_patch(edit, &id);
@@ -112,7 +99,7 @@ pub(super) fn apply<I: LootItems>(
         } => {
             let lines = lore
                 .iter()
-                .map(|line| json_tag("set_lore", &resolve_line(facts, *entity, line)?))
+                .map(|line| json_tag("set_lore", &resolve_line(facts, *entity, line)))
                 .collect::<Result<Vec<_>, _>>()?;
             let edit = items.edit(&mut stack);
             let old = existing_list(edit.as_view(), LORE);

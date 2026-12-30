@@ -443,7 +443,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         if alternate > input {
             0
         } else if self.b.table.text(state, self.b.props.mode) == "subtract" {
-            input - alternate
+            input.wrapping_sub(alternate)
         } else {
             input
         }
@@ -751,16 +751,6 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     pub(crate) fn plate_update_neighbours(&mut self, pos: BlockPos, block: BlockId) {
         self.update_neighbors_at(pos, block);
         self.update_neighbors_at(below(pos), block);
-    }
-    pub(crate) fn plate_signal_for_state(&self, state: BlockStateId) -> i32 {
-        let b = self.b;
-        if b.instance_of(state, Class::WeightedPressurePlate) {
-            b.table.int(state, b.props.power)
-        } else if b.table.bool(state, b.props.powered) {
-            15
-        } else {
-            0
-        }
     }
     fn plate_signal_strength(&self, pos: BlockPos, state: BlockStateId) -> i32 {
         use sunrise_core::geometry::{Aabb, Vec3};
@@ -1344,6 +1334,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         });
         self.game_event(pos, "minecraft:block_change");
     }
+    /// `CrafterBlock.neighborChanged`: the block state and the block entity's
+    /// flag change in the same step.
     pub(crate) fn crafter_neighbor_changed(&mut self, pos: BlockPos, state: BlockStateId) {
         let b = self.b;
         let trigger = self.has_neighbor_signal(pos);
@@ -1351,6 +1343,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         if trigger && !triggered {
             self.schedule_tick(pos, b.block(state), 4);
             self.set_block(pos, b.table.set_bool(state, b.props.triggered, true), 2);
+            self.level.set_crafter_triggered(pos, true);
         } else if !trigger && triggered {
             let next = b.table.set_bool(
                 b.table.set_bool(state, b.props.triggered, false),
@@ -1358,6 +1351,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 false,
             );
             self.set_block(pos, next, 2);
+            self.level.set_crafter_triggered(pos, false);
         }
     }
     /// `TargetBlock.onProjectileHit` for a projectile that hit `face` of the

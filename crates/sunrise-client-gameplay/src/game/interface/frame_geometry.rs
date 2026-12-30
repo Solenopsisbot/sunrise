@@ -1,9 +1,57 @@
 //! Per-frame CPU geometry: breaking cracks, celestial bodies, first-person hand/arm, and weather.
 use super::{weather::precipitation_at, *};
 use crate::game::client_side::item_use_client::use_pose;
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex};
 use sunrise_client::{gfx::CelestialBody, mobs::ModelNormals};
 use sunrise_gameplay_common::game::maps::map_id;
 use sunrise_gameplay_common::game::native_hooks::camera_math::hand_pose_matrix;
+
+fn visible_main_hand_source_slot(
+    visible_slot: usize,
+    selected_slot: usize,
+    hand_replaced: bool,
+    visible_generation: u64,
+    current_generation: Option<u64>,
+) -> Option<usize> {
+    (!hand_replaced
+        && visible_slot == selected_slot
+        && current_generation == Some(visible_generation))
+    .then_some(visible_slot)
+}
+
+#[cfg(test)]
+mod visible_main_hand_source_tests {
+    use super::*;
+
+    #[test]
+    fn unselected_slot_update_invalidates_provenance_before_reselection() {
+        let visible = sunrise_items::items::ItemStack::new("minecraft:stick", 1);
+        let replacement = sunrise_items::items::ItemStack::new("minecraft:stick", 1);
+        assert_eq!(visible, replacement);
+        assert!(!std::ptr::eq(&visible, &replacement));
+
+        let mut generations = [0; 9];
+        let visible_generation = generations[4];
+        assert_eq!(
+            visible_main_hand_source_slot(4, 5, false, visible_generation, Some(generations[4])),
+            None,
+        );
+
+        crate::game::client_side::advance_hotbar_slot_generation(&mut generations, 4);
+        // The old slot is selected again before the visible-hand clone is refreshed.
+        assert_eq!(
+            visible_main_hand_source_slot(4, 4, false, visible_generation, Some(generations[4])),
+            None,
+        );
+        assert_eq!(
+            visible_main_hand_source_slot(4, 4, false, generations[4], Some(generations[4])),
+            Some(4),
+        );
+        assert_eq!(visible_main_hand_source_slot(4, 4, true, 1, Some(1)), None);
+        assert_eq!(visible_main_hand_source_slot(3, 4, false, 1, Some(1)), None);
+    }
+}
 
 impl crate::game::ClientGame<'_> {
     /// Stored local and remote display positions, keeping the furthest stage on each cell.
@@ -95,6 +143,11 @@ impl crate::game::ClientGame<'_> {
         ];
         let phase = phases[(self.common.day_time(&lp.common.lv) / 24000).rem_euclid(8) as usize];
         let moon = format!("environment/celestial/moon/{phase}");
+        warn_missing_celestial_sprites(
+            &self.client.gui.atlas.sprites,
+            &moon,
+            self.client.client_pack.render.generation,
+        );
         let (out, bodies) =
             celestial_bodies(&self.client.gui.atlas.sprites, sky, &moon, body_color);
         // SkyRenderer.renderStars: the static star buffer on the same frame.
@@ -277,8 +330,8 @@ impl crate::game::ClientGame<'_> {
             .as_ref()
             .is_some_and(|p| p.auto_spin_attack_ticks > 0);
         let items = self.visible_hand_items();
-        let off_hand_empty = items[1].is_none();
-        for (i, (hand, item)) in Hand::BOTH.into_iter().zip(items).enumerate() {
+        let off_hand_empty = items[1].1.is_none();
+        for (i, (hand, (visible_slot, item))) in Hand::BOTH.into_iter().zip(items).enumerate() {
             if !shown[i] {
                 continue;
             }
@@ -381,7 +434,21 @@ impl crate::game::ClientGame<'_> {
                 }
                 continue;
             }
-            let mut owner = self.player_owner(lp, Some(&stack));
+            let source_slot = if hand == Hand::Main {
+                visible_main_hand_source_slot(
+                    visible_slot,
+                    lp.common.pl.selected,
+                    self.client.hands_replaced[0],
+                    self.client.visible_main_hand_slot_generation,
+                    self.client
+                        .hotbar_slot_generations
+                        .get(visible_slot)
+                        .copied(),
+                )
+            } else {
+                None
+            };
+            let mut owner = self.player_owner_with_source_slot(lp, Some(&stack), source_slot);
             owner.entity_id = u32::try_from(self.own_entity_id(lp)).ok();
             // The other hand may hold an equal stack: only the used
             // hand's item is in use, only the main hand's selected.
@@ -604,6 +671,55 @@ const DESTROY_STAGES_OIT: [&str; 10] = [
     "block/destroy_oit_stage_9",
 ];
 
+#[derive(Default)]
+struct MissingCelestialWarnings {
+    generation: Option<u64>,
+    reported: HashSet<String>,
+}
+
+fn missing_celestial_warning_messages(
+    sprites: &std::collections::HashMap<String, sunrise_client::hud::Rect>,
+    moon: &str,
+    generation: u64,
+    state: &mut MissingCelestialWarnings,
+) -> Vec<String> {
+    if state.generation != Some(generation) {
+        state.generation = Some(generation);
+        state.reported.clear();
+    }
+    ["environment/celestial/sun", moon]
+        .into_iter()
+        .filter_map(|name| {
+            if sprites.contains_key(name) || state.reported.contains(name) {
+                return None;
+            }
+            state.reported.insert(name.to_owned());
+            Some(format!(
+                "Sunrise: resource generation {generation} is missing sky sprite '{name}' from the GUI atlas"
+            ))
+        })
+        .collect()
+}
+
+fn warn_missing_celestial_sprites(
+    sprites: &std::collections::HashMap<String, sunrise_client::hud::Rect>,
+    moon: &str,
+    generation: u64,
+) {
+    if sprites.contains_key("environment/celestial/sun") && sprites.contains_key(moon) {
+        return;
+    }
+    static WARNED: LazyLock<Mutex<MissingCelestialWarnings>> =
+        LazyLock::new(|| Mutex::new(MissingCelestialWarnings::default()));
+    let warnings = {
+        let mut state = WARNED.lock().unwrap_or_else(|error| error.into_inner());
+        missing_celestial_warning_messages(sprites, moon, generation, &mut state)
+    };
+    for warning in warnings {
+        log::warn!("{warning}");
+    }
+}
+
 /// The sky's frame for a body at `angle`: rotated Y -90, then X by the angle.
 fn celestial_frame(angle: f32) -> glam::Mat4 {
     glam::Mat4::from_rotation_y(-90.0f32 * sunrise_core::geometry::trig::DEG_TO_RAD)
@@ -774,6 +890,46 @@ mod celestial_body_tests {
     #[test]
     fn no_sprite_no_body() {
         assert_eq!(bodies(&[]), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_missing_sky_sprite_warns_once_per_resource_generation() {
+        let atlas = sunrise_client::hud::HudAtlas::build(
+            &sunrise_assets::resource_source::ResourceSource::directory(
+                std::path::Path::new("/nonexistent/sunrise-test-assets").to_owned(),
+            ),
+        )
+        .unwrap();
+        assert!(!atlas.sprites.contains_key(SUN));
+        assert!(!atlas.sprites.contains_key(MOON));
+
+        let mut state = MissingCelestialWarnings::default();
+        let first = missing_celestial_warning_messages(&atlas.sprites, MOON, 17, &mut state);
+        assert_eq!(
+            first,
+            vec![
+                format!(
+                    "Sunrise: resource generation 17 is missing sky sprite '{SUN}' from the GUI atlas"
+                ),
+                format!(
+                    "Sunrise: resource generation 17 is missing sky sprite '{MOON}' from the GUI atlas"
+                ),
+            ]
+        );
+        assert!(
+            missing_celestial_warning_messages(&atlas.sprites, MOON, 17, &mut state).is_empty()
+        );
+        assert_eq!(
+            missing_celestial_warning_messages(&atlas.sprites, MOON, 18, &mut state),
+            vec![
+                format!(
+                    "Sunrise: resource generation 18 is missing sky sprite '{SUN}' from the GUI atlas"
+                ),
+                format!(
+                    "Sunrise: resource generation 18 is missing sky sprite '{MOON}' from the GUI atlas"
+                ),
+            ]
+        );
     }
 }
 

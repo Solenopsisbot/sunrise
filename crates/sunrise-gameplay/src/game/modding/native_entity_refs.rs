@@ -946,6 +946,34 @@ impl crate::game::ServerGame<'_> {
         };
         Some(uuid_from_words(words))
     }
+    /// The entity's UUID if it already has one, without minting one.
+    pub fn entity_known_uuid(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        entity: EntityRef,
+    ) -> Option<u128> {
+        if self.common.native_lifecycle.epoch() == Some(entity.epoch())
+            && self.mob_in_other_level(lp, entity.id().get()).is_some()
+        {
+            let resident = self.server_resident_of(lp, entity)?;
+            let (common, _) = self
+                .server
+                .levels
+                .0
+                .parked_level_by_instance(resident.level)?;
+            let base = common.store.base(resident.occupant.entity_key()?)?;
+            return (base.uuid != [0; 4]).then(|| uuid_from_words(base.uuid));
+        }
+        let words = match self.native_entity_target(lp, entity)? {
+            Target::Player => {
+                let key = self.server_acting_body(lp)?.key;
+                return Some(self.server.players.header(key)?.identity.uuid);
+            }
+            Target::Guest(conn) => return self.command_guest(conn).map(|g| g.uuid),
+            _ => self.entity_uuid_in_level(lp, entity.id().get())?,
+        };
+        (words != [0; 4]).then(|| uuid_from_words(words))
+    }
     /// The level the entity is in on the server (`Entity.level`).
     pub(in crate::game) fn server_entity_level(
         &self,

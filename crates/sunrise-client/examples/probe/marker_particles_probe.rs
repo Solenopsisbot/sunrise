@@ -78,7 +78,7 @@ pub fn main() -> Result<()> {
         &sunrise_world::loot::PackOverlay::NONE,
         &defaults,
     )?;
-    let tables = AnimateTables::load(root, assets.registry)?;
+    let tables = AnimateTables::load(root, assets.registry, &assets.block_tags)?;
     let enchant_power = sunrise_client::animate_tick::EnchantPower::default();
     enchant_power.rebuild(
         assets.registry.len(),

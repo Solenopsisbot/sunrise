@@ -11,7 +11,9 @@ use sunrise_core::{
     random::{EntityRandom, RandomSource},
 };
 use sunrise_gameplay_common::game::lightning_common::{Bolt, StrikeState};
+use sunrise_gameplay_common::game::native_entity_refs_common::store_kind_id;
 use sunrise_sim::advancements::EntityView;
+use sunrise_sim::minecart_types::behavior_spec;
 use sunrise_sim::mobs::{Damage, DamageKind, Species};
 use sunrise_sim::store::{
     base::{DEFAULT_MAX_AIR, EntityBase, RemovalReason, uuid_to_u128},
@@ -59,7 +61,7 @@ fn thunder_targets(
 ) -> Vec<(EntityKey, Family)> {
     let store = &lp.common.lv.store;
     let test = |base: &sunrise_sim::store::base::EntityBase| {
-        kind_spec(base.kind).is_some_and(|spec| {
+        behavior_spec(base.kind).is_some_and(|spec| {
             matches!(
                 spec.family,
                 Family::Mob
@@ -83,7 +85,7 @@ fn thunder_targets(
                 && let Some(key) = occupant.entity_key()
                 && let Some(base) = store.base(key)
                 && !base.is_removed()
-                && let Some(spec) = kind_spec(base.kind)
+                && let Some(spec) = behavior_spec(base.kind)
             {
                 hits.push((key, spec.family));
             }
@@ -736,6 +738,7 @@ impl crate::game::ServerGame<'_> {
             kept.insert("Team".into(), team.clone());
         }
         self.remember(lp, id, Some(uuid), Tag::Compound(kept));
+        self.restore_portal_cooldown(lp, id, &tag);
         let position = base.position();
         crate::game::server_side::entity_io::admit_loaded_body(
             self,
@@ -958,7 +961,7 @@ impl crate::game::ServerGame<'_> {
                     }
                 }
                 Family::Cart => {
-                    let kind = kind_spec(type_key).map_or("", |spec| spec.id);
+                    let kind = store_kind_id(type_key).unwrap_or_default();
                     if !self.native_nonliving_invulnerable(lp, id, kind, source, vanilla) {
                         self.hurt_cart(lp, key, 5.0, false, false, CartHit::default());
                     }

@@ -60,6 +60,8 @@ pub struct StartupMenu {
     /// the screen it leaves (`Screen.clearFocus`).
     focus_screen: u64,
     pub pending: Option<PendingWorldEntry>,
+    /// The toasts posted before a game exists (`Minecraft.gui.toastManager()` is there from the start), handed to it.
+    pub(in crate::game::client_side) toasts: crate::game::toast_manager::ToastManager,
     pub reload_packs: bool,
     /// A committed client pack selection, independent of other reload requests.
     pub pack_selection_revision: u64,
@@ -133,6 +135,20 @@ impl StartupMenu {
         self.publish_selected_language(&code)
     }
 
+    /// The game's `add_or_update_system_toast` before a game exists: no client host can admit it yet.
+    pub(in crate::game::client_side) fn add_or_update_system_toast(
+        &mut self,
+        id: crate::game::toast_manager::SystemToastId,
+        new: sunrise_client::toasts::SystemToast,
+    ) {
+        if let Some(toast) = self.toasts.system_mut(id) {
+            toast.reset_from(new);
+        } else {
+            let toast = crate::game::toast_manager::Toast::System(Some(id), new);
+            self.toasts.post(toast_clock(), toast);
+        }
+    }
+
     pub fn set_root(
         &mut self,
         root: PathBuf,
@@ -145,16 +161,7 @@ impl StartupMenu {
         self.publish_language(&settings.language);
         self.root = root;
         if self.title.is_none() {
-            let mut title = Title::new(
-                std::env::current_dir().unwrap_or_default().join("saves"),
-                &self.root,
-                splashes,
-            );
-            title.last_server = settings.file.string("lastServer");
-            title.skip_multiplayer_warning = settings.file.bool("skipMultiplayerWarning");
-            // The mods' parts are installed before this menu opens, so Create New World's
-            // Game Rules page lists their rules from the first frame.
-            title.set_rule_registry(Arc::new(game_rule_registry()));
+            let mut title = self.new_title(settings, splashes);
             // Gui.addInitialScreens: the accessibility onboarding comes first.
             if settings.file.bool("onboardAccessibility") {
                 title.start_onboarding();
@@ -164,6 +171,20 @@ impl StartupMenu {
         if let Some(title) = &mut self.title {
             title.set_additional_data_packs(additional_data);
         }
+    }
+
+    /// `new TitleScreen()`.
+    fn new_title(&self, settings: &Settings, splashes: &str) -> Title {
+        let mut title = Title::new(
+            std::env::current_dir().unwrap_or_default().join("saves"),
+            &self.root,
+            splashes,
+        );
+        title.last_server = settings.file.string("lastServer");
+        title.skip_multiplayer_warning = settings.file.bool("skipMultiplayerWarning");
+        // Mods' parts are installed before this menu opens, so Game Rules lists their rules.
+        title.set_rule_registry(Arc::new(game_rule_registry()));
+        title
     }
 
     pub fn handoff(
@@ -215,6 +236,10 @@ impl StartupMenu {
         game.client.physical_keys = std::mem::take(&mut self.physical_keys);
         game.client.clipboard.0 = std::mem::take(&mut self.clipboard);
         game.client.text_selection = std::mem::take(&mut self.selection);
+        // The toasts keep their slots and times: the game's manager has drawn none yet.
+        let toasts = std::mem::take(&mut self.toasts);
+        game.client.toast_manager.visible.extend(toasts.visible);
+        game.client.toast_manager.queued.extend(toasts.queued);
         if let Some(toast) = self.pending_narrator_toast.take() {
             game.add_system_toast(
                 lp,
@@ -462,6 +487,23 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
         .unwrap_or("Box<dyn Any>")
 }
 
+/// The toasts' clock before a game exists: `SUNRISE_STILL` as the game's clock reads it.
+fn toast_clock() -> sunrise_client::toasts::ToastClock {
+    static STILL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let still = *STILL.get_or_init(|| sunrise_sim::clock::FixedStep::default().still());
+    sunrise_client::toasts::ToastClock::of(still)
+}
+
+/// The mods a startup load reads: the launch's, less the code the player switched off.
+pub(in crate::game::client_side) fn loader_mods(
+    options: &Options,
+    settings: &Settings,
+) -> mods::ModsState {
+    let mut mods = options.mods.clone();
+    mods.capture_code_switches(&settings.mods.disabled);
+    mods
+}
+
 /// Each generation has its own channel and progress. Pack changes wait for the
 /// old tail before starting another generation, including cache/global writes.
 pub(in crate::game::client_side) fn spawn_loader(
@@ -477,8 +519,7 @@ pub(in crate::game::client_side) fn spawn_loader(
     let (sender, receiver) = std::sync::mpsc::channel();
     let settings = settings.clone();
     let vanilla_root = vanilla_root.to_path_buf();
-    let mut mod_sources = options.mods.clone();
-    mod_sources.capture_code_switches(&settings.mods.disabled);
+    let mod_sources = loader_mods(options, &settings);
     let world = launch_world(options).map(str::to_owned);
     let progress = progress.clone();
     let max_atlas_size = max_atlas_size.clone();
@@ -539,13 +580,14 @@ impl Loading {
                         if revision == self.menu.pack_selection_revision {
                             packs::clear_selection(&mut self.settings);
                             self.menu.options.set_resource_pack_selection(&[]);
+                            // `clearResourcePacksOnError`: the worker's load without the packs is a recovery.
+                            self.rollback = super::loading_screen::Rollback::Recovering;
                         }
                         // Let even a superseded worker finish so the queued load can start.
                         let _ = ack.send(());
                     }
                     Ok(LoaderMsg::Done(result)) => {
-                        self.loaded = Some(result);
-                        self.delivered = true;
+                        self.deliver(result);
                         break;
                     }
                     Err(TryRecvError::Empty) => break,
@@ -563,6 +605,7 @@ impl Loading {
                 }
             }
         }
+        self.reload_for_a_pick();
         self.restart_menu_resources()
     }
     pub fn apply_menu_settings(&mut self) {
@@ -745,16 +788,16 @@ impl Loading {
                     self.menu.pack_selection_revision =
                         self.menu.pack_selection_revision.wrapping_add(1);
                     self.save_menu_settings();
-                    self.menu.reload_packs = true;
+                    self.reload_chosen_packs();
                 }
                 Event::ReloadTextures => {
                     self.save_menu_settings();
-                    self.menu.reload_packs = true;
+                    self.reload_chosen_packs();
                 }
                 Event::PackOptions { entries, chosen } => {
                     packs::save_pack_options(&entries, chosen);
                     self.menu.options.pack_configs = packs::pack_configs(&self.vanilla_root);
-                    self.menu.reload_packs = true;
+                    self.reload_chosen_packs();
                 }
                 Event::OpenPackFolder => {
                     let dir = packs::packs_dir();
@@ -1620,8 +1663,36 @@ impl Loading {
         {
             key_focus::draw_outline(&gui.atlas, batch, focus);
         }
-        // No ClientHost exists while resources load. Toast candidates are
-        // admitted on handoff to Game, before their first animation or sound.
+        // `ToastManager.extractRenderState` without its sounds: the startup menu has no sound engine yet.
+        let multiplier = self.settings.notification_display_time;
+        self.menu.toasts.update(toast_clock(), multiplier);
+        for entry in &self.menu.toasts.visible {
+            if let crate::game::toast_manager::Toast::System(_, toast) = &entry.toast {
+                toast.draw(&gui.atlas, batch, entry.slot as f32 * 32.0);
+            }
+        }
+    }
+
+    /// `setScreen(new TitleScreen())`: every screen in front closes, saving the options as they do, and the title opens anew.
+    pub(in crate::game::client_side) fn open_fresh_title(&mut self) {
+        if std::mem::take(&mut self.menu.options_open) {
+            self.save_menu_settings();
+        }
+        self.menu.dragging = false;
+        self.menu.win = None;
+        let Some(old) = self.menu.title.take() else {
+            return;
+        };
+        let splashes = self.gui.as_ref().map_or("", |gui| &*gui.splashes);
+        let mut title = self.menu.new_title(&self.settings, splashes);
+        title.set_additional_data_packs(old.additional_data_packs());
+        self.menu.title = Some(title);
+    }
+
+    /// A load the player asked for: its own load, not a recovery.
+    fn reload_chosen_packs(&mut self) {
+        self.rollback = super::loading_screen::Rollback::None;
+        self.menu.reload_packs = true;
     }
 
     pub(in crate::game::client_side) fn restart_menu_resources(&mut self) -> Result<()> {

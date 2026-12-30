@@ -2,7 +2,7 @@ Strider.checkStriderSpawnRules	port	crates/sunrise-sim/src/mobs/spawn_rules.rs::
 Strider.checkFallDamage	port	crates/sunrise-sim/src/mobs/living.rs::Mob::check_fall_damage	in lava the fall distance is reset and the base's landing never runs: no damage and no dust
 Strider.onSyncedDataUpdated	skip:other		client copy of the boost sync; Sunrise keeps one boost state on the server side (equine.rs boost)
 Strider.defineSynchedData	skip:java		SynchedEntityData builder; the synced values are Mob fields (extra.flag, extra.counter2)
-Strider.canUseSlot	port	crates/sunrise-gameplay/src/dispense_rules.rs::mob_can_use_slot	saddle needs alive and adult
+Strider.canUseSlot	port	crates/sunrise-sim/src/mobs/equipment_slot.rs::mob_can_use_slot	saddle needs alive and adult
 Strider.canDispenserEquipIntoSlot	port	crates/sunrise-gameplay/src/dispense_rules.rs::mob_can_dispenser_equip	saddle or pick-up loot
 Strider.getEquipSound	port	crates/sunrise-gameplay/src/dispense_rules.rs::equip_sound	strider saddle sound
 Strider.registerGoals	port	crates/sunrise-sim/src/mobs/strider.rs::register	same goal priorities and speeds
@@ -112,8 +112,8 @@ SulfurCube.customServerAiStep	port	crates/sunrise-sim/src/mobs/sulfur_cube.rs::a
 SulfurCube.collectEquipmentChanges	inline	crates/sunrise-sim/src/mobs/sulfur_cube.rs::ai_step	goals are disabled while a block is held; archetype effects are read on demand, not applied as modifiers
 SulfurCube.equipItem	port	crates/sunrise-gameplay/src/game/mobs/sulfur_cubes.rs::Game::interact_sulfur_cube	swallows the item; the old block is ejected
 SulfurCube.applyContactDamage	inline	crates/sunrise-sim/src/mobs/sulfur_cube.rs::mob_contacts	gap: minor: ordinary mob targets plus existing player_push only; other entity kinds remain outside this adapter
-SulfurCube.isEquippableInSlot	port	crates/sunrise-sim/src/mobs/sulfur_cube.rs::swallowable	swallowable items only
-SulfurCube.canUseSlot	port	crates/sunrise-gameplay/src/dispense_rules.rs::mob_can_use_slot	body slot needs alive and adult
+SulfurCube.isEquippableInSlot	port	crates/sunrise-sim/src/mobs/equipment_slot.rs::mob_equippable_in_slot	the body takes swallowable items only
+SulfurCube.canUseSlot	port	crates/sunrise-sim/src/mobs/equipment_slot.rs::mob_can_use_slot	body slot needs alive and adult
 SulfurCube.canHoldItem	port	crates/sunrise-gameplay/src/game/mobs/sulfur_cubes.rs::Game::sulfur_cube_pickups	empty body, adult and not on a pickup timer
 SulfurCube.pickUpItem	port	crates/sunrise-gameplay/src/game/mobs/sulfur_cubes.rs::Game::sulfur_cube_pickups	takes one item from the ground into the body
 SulfurCube.getBaseExperienceReward	port	crates/sunrise-sim/src/mobs/drops.rs::base_experience	none for babies, 1 or 2 for adults

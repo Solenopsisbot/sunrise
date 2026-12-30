@@ -301,18 +301,19 @@ fn villager_flag(m: &mut Mob, flag: &str) {
         }
         "food" => villager::ext_mut(m).food_level = v.parse().unwrap(),
         "inv" => {
-            for item in v.split(',') {
+            for (slot, item) in v.split(',').enumerate() {
                 let (name, count) = item.split_once('*').unwrap_or((item, "1"));
-                villager::ext_mut(m)
-                    .inventory
-                    .push(sunrise_client::items::ItemStack::new(
+                villager::ext_mut(m).inventory.set(
+                    slot,
+                    Some(sunrise_client::items::ItemStack::new(
                         &if name.contains(':') {
                             name.to_owned()
                         } else {
                             format!("minecraft:{name}")
                         },
                         count.parse().unwrap(),
-                    ));
+                    )),
+                );
             }
         }
         "gossip" => {

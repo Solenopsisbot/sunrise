@@ -23,9 +23,49 @@ use sunrise_level::{
     containers::BlockEntity,
     effects::EffectInstance,
 };
-use sunrise_sim::mobs::{Damage, DamageKind, mob_read, mob_synced_ref};
+use sunrise_sim::{
+    end_gateway::GatewayContact,
+    mobs::{Damage, DamageKind, mob_read, mob_synced_ref},
+};
 
 impl ServerGame<'_> {
+    fn shulker_for_openers(
+        lp: &mut crate::game::server_side::ServerTurn,
+        pos: [i32; 3],
+    ) -> &mut Shulker {
+        let generation = lp
+            .common
+            .lv
+            .world
+            .block_entities
+            .generation(&(pos[0], pos[1], pos[2]));
+        if let Some(generation) = generation
+            && lp.lv.shulker_opener_entities.get(&pos) != Some(&generation)
+        {
+            lp.lv.anims.remove_shulker(pos);
+            lp.common.lv.world.shulkers.remove(&pos);
+            lp.lv.shulker_opener_entities.insert(pos, generation);
+        }
+        lp.lv.anims.ensure_shulker(pos)
+    }
+
+    pub(in crate::game::server_side) fn stale_shulker(
+        lp: &crate::game::server_side::ServerTurn,
+        pos: [i32; 3],
+    ) -> bool {
+        lp.lv
+            .shulker_opener_entities
+            .get(&pos)
+            .is_some_and(|&known| {
+                lp.common
+                    .lv
+                    .world
+                    .block_entities
+                    .generation(&(pos[0], pos[1], pos[2]))
+                    != Some(known)
+            })
+    }
+
     /// A player opened (`open`) or closed the container at `key`: the opener
     /// count block event (`ContainerOpenersCounter` / `ShulkerBoxBlockEntity`
     /// `startOpen`/`stopOpen`) for chests, ender chests and shulker boxes,
@@ -85,7 +125,7 @@ impl ServerGame<'_> {
                 self.barrel_openers_changed(lp, key, open)
             }
             Some(Ticker::Shulker { .. }) => {
-                let shulker = lp.lv.anims.ensure_shulker(pos);
+                let shulker = Self::shulker_for_openers(lp, pos);
                 let (count, edge) = if open {
                     shulker.start_open()
                 } else {
@@ -164,7 +204,7 @@ impl ServerGame<'_> {
                 .lv
                 .lid_opener_entities
                 .get(&key)
-                .is_some_and(|known| *known != generation)
+                .is_none_or(|known| *known != generation)
             {
                 lp.lv.lid_openers.remove(&key);
             }
@@ -327,12 +367,13 @@ impl ServerGame<'_> {
         let Some(Ticker::Shulker { facing }) = self.server.be_anims.ticker(state) else {
             return true;
         };
-        let closed = lp
-            .lv
-            .anims
-            .shulkers
-            .get(&pos)
-            .is_none_or(|s| s.status == ShulkerStatus::Closed);
+        let closed = Self::stale_shulker(lp, pos)
+            || lp
+                .lv
+                .anims
+                .shulkers
+                .get(&pos)
+                .is_none_or(|s| s.status == ShulkerStatus::Closed);
         if !closed {
             return true;
         }
@@ -541,10 +582,7 @@ impl ServerGame<'_> {
             if d >= range * range || !(in_water || g.in_rain(lp, at, top)) {
                 return;
             }
-            let power = EffectInstance {
-                ambient: true,
-                ..EffectInstance::new("conduit_power", 260, 0)
-            };
+            let power = EffectInstance::new("conduit_power", 260, 0).with_flags(true, true);
             g.add_player_effect(lp, power);
         });
     }
@@ -751,7 +789,8 @@ impl ServerGame<'_> {
             lp.common.lv.world.modified.insert((pos.0 >> 4, pos.2 >> 4));
         }
         if triggered {
-            self.gateway_cooldown_event(lp, key);
+            // The block entity's own position, which nothing moves.
+            self.gateway_cooldown_event(lp, key, BlockPos::new(pos.0, pos.1, pos.2));
         }
     }
     /// Whether the gateway at `pos` can be entered (`!isCoolingDown`).
@@ -770,31 +809,43 @@ impl ServerGame<'_> {
             <= 0
     }
 
-    /// `EndGatewayBlock.entityInside` on the server: whether the gateway at
-    /// `pos` let the entity in (`triggerCooldown`, with its block event).
+    /// `EndGatewayBlock.entityInside` on the server: whether the gateway of
+    /// `contact` let the entity in (`triggerCooldown`, with its block event).
     pub fn gateway_enter(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
-        pos: [i32; 3],
+        contact: GatewayContact,
     ) -> bool {
+        let pos = [contact.gateway.x, contact.gateway.y, contact.gateway.z];
         let initial = self.common.gateway_loaded(&lp.common, pos);
         let entered = lp.lv.anims.ensure_gateway(pos, initial).enter();
         if entered {
-            // `TheEndGatewayBlockEntity.triggerCooldown`: event 1 here, and
-            // `Level.blockEvent` so the window's copy starts the beam.
-            self.gateway_cooldown_event(lp, pos);
+            self.gateway_cooldown_event(lp, pos, contact.event);
         }
         entered
     }
-    /// `triggerCooldown`'s block event 1, on this level and for the window
-    /// (`ClientboundBlockEventPacket` within 64 blocks).
+    /// `triggerCooldown`'s block event 1. The next `runBlockEvents`,
+    /// before the entities tick, starts the 40 ticks again and sends the
+    /// window its copy, so a gateway lets the next entity in 41 ticks later.
+    /// It runs at `event`: with no gateway there, the 40 ticks just run out.
     pub(in crate::game::server_side) fn gateway_cooldown_event(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         pos: [i32; 3],
+        event: BlockPos,
     ) {
-        self.block_entity_event(lp, pos, 1, 0);
-        self.lan_block_event(lp, pos, 1, 0);
+        let state = lp.common.lv.world.block(pos[0], pos[1], pos[2]);
+        let block = self.common.res.behaviours().block(state);
+        lp.common
+            .lv
+            .block_ticks
+            .queue_block_event(sunrise_world::level::BlockEventData {
+                pos: event,
+                block,
+                param_a: 1,
+                param_b: 0,
+                note_override: None,
+            });
     }
 
     /// `BlockEntity.triggerEvent(a, b)` on the block entity at `pos`.
@@ -816,7 +867,7 @@ impl ServerGame<'_> {
         }
         match self.server.be_anims.ticker(state) {
             Some(Ticker::Shulker { .. }) => {
-                if lp.lv.anims.ensure_shulker(pos).trigger_event(a, b) {
+                if Self::shulker_for_openers(lp, pos).trigger_event(a, b) {
                     // Publish shulker lid status change to the collision snapshot immediately.
                     Self::sync_shulker(lp, pos);
                 }
@@ -831,6 +882,10 @@ impl ServerGame<'_> {
                 if rung {
                     self.server_bell_heard(lp, pos, time);
                 }
+            }
+            Some(Ticker::Gateway) => {
+                let initial = self.common.gateway_loaded(&lp.common, pos);
+                lp.lv.anims.ensure_gateway(pos, initial).trigger_event(a, b);
             }
             _ => {}
         }

@@ -104,7 +104,7 @@ impl EntityRenderer for Missile {
             .unwrap()
             .clone()
             .expect("test:fuel registered");
-        let fuel = match &entity.attachments {
+        let fuel = match entity.attachments() {
             Some(snapshot) => snapshot
                 .get(&fuel_key)
                 .map_err(|e| format!("{e:?}"))?
@@ -403,7 +403,7 @@ fn a_row_is_drawn_by_its_types_renderer_at_the_frames_pose_reading_its_synced_fi
                 let seen = scene.missile.seen.lock().unwrap().clone().unwrap();
                 assert_eq!((seen.id, seen.partial, seen.age), (5, 0.25, 40.25));
                 assert_eq!((seen.yaw, seen.pitch), (22.5, -10.0));
-                assert!(seen.living.is_none());
+                assert!(seen.living().is_none());
                 assert_eq!(*scene.missile.fuel.lock().unwrap(), Some(7));
             });
         },

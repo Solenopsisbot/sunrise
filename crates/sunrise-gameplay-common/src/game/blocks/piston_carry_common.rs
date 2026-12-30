@@ -12,8 +12,10 @@ pub struct PositionState<'a> {
         [i32; 3],
         sunrise_level::block_entity_ticks::EndGateway,
     >,
-    pub hoppers:
-        &'a mut std::collections::HashMap<Pos, sunrise_gameplay_common::hoppers::HopperState>,
+    pub hoppers: &'a mut sunrise_core::fast_hash::FxHashMap<
+        Pos,
+        sunrise_gameplay_common::hoppers::HopperState,
+    >,
 }
 
 pub enum PositionChange {

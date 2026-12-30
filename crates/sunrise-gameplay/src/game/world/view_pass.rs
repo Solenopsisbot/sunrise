@@ -68,6 +68,7 @@ impl crate::game::ServerGame<'_> {
                 g.server_update_world(lp);
                 // `LevelChunk.postProcessGeneration` runs before a chunk is sent, ticked or not.
                 g.postprocess_chunks(lp)?;
+                g.sync_encoder_send_level(lp);
                 // Incremental changes broadcast before block entity loads; whole columns wait for `view_pass_send` (#6142).
                 if g.needs_view_pass(dim)
                     && let Some(host) = g.server.lan.as_mut()
@@ -90,6 +91,7 @@ impl crate::game::ServerGame<'_> {
     /// The hub's viewed-level sending for the level in place, without its tick: its arrivals admitted (`addEntity`, see `lan/mod.rs`), then a visibility-only pass, as no `tick` (see `lan/entity/source.rs`) sends its entities' changes.
     fn view_pass_send(&mut self, lp: &mut crate::game::server_side::ServerTurn) {
         self.lan_flush_tracking(lp);
+        self.sync_encoder_send_level(lp);
         let viewed = self.view_pass_viewed(lp);
         let phase = TrackPhase::VisibilityOnly;
         let spawn = self.world_spawn_position();

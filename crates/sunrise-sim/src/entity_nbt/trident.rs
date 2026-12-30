@@ -1,7 +1,7 @@
 //! Thrown tridents: `AbstractArrow`, `Projectile` and `ThrownTrident` save data.
 use super::projectile_fields::PassthroughKeys;
 use super::{
-    Base, Pickup, Tag, Vec3, flag_value, float, item_from_nbt, item_to_nbt, number, put,
+    Base, Pickup, Tag, Vec3, flag_value, float, item_from_nbt_as_written, item_to_nbt, number, put,
     read_doubles, string, text, uuid_from_tag,
 };
 use crate::store::codec::{Decoded, FamilyCodec};
@@ -257,7 +257,7 @@ impl FamilyCodec<TridentNbt> for TridentCodec {
             ),
             item: tag
                 .get_str("item")
-                .and_then(item_from_nbt)
+                .and_then(item_from_nbt_as_written)
                 .unwrap_or_else(default_trident_item),
             passthrough: PassthroughKeys::read(tag),
         })
@@ -273,7 +273,7 @@ impl FamilyCodec<TridentNbt> for TridentCodec {
 }
 
 /// `ThrownTrident.readAdditionalSaveData`, including its arrow/projectile defaults.
-pub fn trident_from_nbt(tag: &Tag) -> Option<TridentNbt> {
+pub fn trident_from_nbt(tag: &Tag, items: &crate::items::Items) -> Option<TridentNbt> {
     let Tag::Compound(map) = tag else {
         return None;
     };
@@ -281,5 +281,6 @@ pub fn trident_from_nbt(tag: &Tag) -> Option<TridentNbt> {
         return None;
     };
     TridentCodec::finalize(&mut trident);
+    trident.item.settle(items);
     Some(trident)
 }

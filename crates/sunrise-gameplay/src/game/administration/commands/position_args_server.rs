@@ -3,8 +3,8 @@ use super::{Context, R, err};
 impl crate::game::ServerGame<'_> {
     /// BlockPosArgument.getLoadedBlockPos.
     pub(in crate::game::server_side) fn block_pos_arg(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         ctx: &Context,
         name: &str,
     ) -> R<[i32; 3]> {

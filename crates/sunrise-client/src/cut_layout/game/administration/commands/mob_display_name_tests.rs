@@ -13,10 +13,9 @@ use {
 fn game<'a>(
     resources: &'a mut Option<std::sync::Arc<sunrise_gameplay_common::game::Resources>>,
 ) -> sunrise_gameplay::game::ServerGame<'a> {
-    let root = std::path::PathBuf::from(
-        std::env::var_os("SUNRISE_TEST_RESOURCES")
-            .expect("set SUNRISE_TEST_RESOURCES to prepared resources"),
-    );
+    let root = crate::prepared_test_root::prepared_root(&[
+        sunrise_core::prepared_test_support::SERVER_INPUTS,
+    ]);
     let settings = Settings::default();
     let loaded = load_resources(
         sunrise_assets::resource_source::ResourceRoot::directory(root.clone()),
@@ -101,6 +100,38 @@ fn a_summoned_mobs_name_shows_the_entity_on_hover() {
         assert_eq!(name["color"], "red");
         assert_eq!(name["insertion"], uuid.as_str());
         assert_eq!(name["hover_event"]["uuid"], uuid.as_str());
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_summoned_boats_name_shows_the_entity_on_hover() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    game.with_turn(|game, lp| {
+        assert!(game.run_command(lp, "summon minecraft:oak_boat 4.5 64 4.5"));
+        let id = lp
+            .common
+            .lv
+            .bodies
+            .boats
+            .iter()
+            .filter_map(|(key, _)| lp.common.lv.store.base(key))
+            .map(|base| base.id.get())
+            .max()
+            .unwrap();
+        let uuid = sunrise_sim::save::uuid_text(
+            sunrise_gameplay_common::game::commands_common::entity_uuid_of(&lp.common.lv.store, id)
+                .expect("a UUID"),
+        );
+        let name = game.target_name(lp, Target::Boat(id)).component();
+        assert_eq!(name["translate"], "entity.minecraft.oak_boat");
+        assert_eq!(name["insertion"], uuid.as_str());
+        let hover = &name["hover_event"];
+        assert_eq!(hover["action"], "show_entity");
+        assert_eq!(hover["id"], "minecraft:oak_boat");
+        assert_eq!(hover["uuid"], uuid.as_str());
+        assert_eq!(hover["name"]["translate"], "entity.minecraft.oak_boat");
     });
 }
 

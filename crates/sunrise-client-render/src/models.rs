@@ -281,12 +281,46 @@ pub fn load_visibility(
     root: &Path,
     registry: &BlockRegistry,
 ) -> Result<sunrise_world::block_render::FaceVisibility> {
+    load_visibility_with_tag_loader(root, registry, || {
+        use sunrise_world::worldgen::tags::TagDefinitions;
+        let tags_path = root.join("block-tags.json");
+        let bundle: Value = sunrise_world::json_file::read(&tags_path)?;
+        let mut tag_defs = TagDefinitions::with_conventions("block")?;
+        for (tag_name, text) in bundle.as_object().ok_or("invalid block tag bundle")? {
+            tag_defs.apply_json(
+                tag_name,
+                "vanilla",
+                text.as_str().ok_or("invalid block tag text")?,
+            )?;
+        }
+        let built = tag_defs.bind(|block_name, _| {
+            registry
+                .default_state(block_name)
+                .map(|_| block_name.to_owned())
+        });
+        Ok(built.tags)
+    })
+}
+
+/// Load face visibility using the block tags already resolved at startup.
+pub fn load_visibility_with_tags(
+    root: &Path,
+    registry: &BlockRegistry,
+    block_tags: &std::collections::BTreeMap<String, Vec<String>>,
+) -> Result<sunrise_world::block_render::FaceVisibility> {
+    load_visibility_with_tag_loader(root, registry, || Ok(block_tags.clone()))
+}
+
+fn load_visibility_with_tag_loader(
+    root: &Path,
+    registry: &BlockRegistry,
+    load_block_tags: impl FnOnce() -> Result<std::collections::BTreeMap<String, Vec<String>>>,
+) -> Result<sunrise_world::block_render::FaceVisibility> {
     use std::collections::{BTreeMap, BTreeSet};
     use sunrise_world::{
         block_render::{FaceVisibility, RenderDefinition, SkipRendering},
         collision::CachedCollisionRegistry,
         registry::BlockTableFile,
-        worldgen::tags::TagDefinitions,
     };
     let file = BlockTableFile::open(&root.join("occlusion.nbt"), registry)?;
     let occlusion = CachedCollisionRegistry::from_table(file.table("occlusion")?)?;
@@ -357,23 +391,7 @@ pub fn load_visibility(
         })
         .collect::<std::result::Result<BTreeMap<_, _>, String>>()?;
     if needs_tags {
-        let tags_path = root.join("block-tags.json");
-        let bundle: Value = sunrise_world::json_file::read(&tags_path)?;
-        let mut tag_defs = TagDefinitions::with_conventions("block")?;
-        for (tag_name, text) in bundle.as_object().ok_or("invalid block tag bundle")? {
-            tag_defs.apply_json(
-                tag_name,
-                "vanilla",
-                text.as_str().ok_or("invalid block tag text")?,
-            )?;
-        }
-        let built = tag_defs.bind(|block_name, _| {
-            registry
-                .default_state(block_name)
-                .map(|_| block_name.to_owned())
-        });
-        let block_tags: BTreeMap<String, BTreeSet<String>> = built
-            .tags
+        let block_tags: BTreeMap<String, BTreeSet<String>> = load_block_tags()?
             .into_iter()
             .map(|(tag, members)| (tag, members.into_iter().collect()))
             .collect();

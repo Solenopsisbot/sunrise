@@ -294,12 +294,12 @@ fn a_guests_mount_menu_holds_to_its_own_entity_interaction_range_plus_four() {
     let game = fixture.game_mut();
     game.with_turn(|game, lp| {
         assert!(
-            game.lan_mount_valid(lp, &guest, DONKEY),
+            game.lan_mount_valid(lp, &guest, DONKEY, 5),
             "the menu closed 6.5 blocks from the donkey's box"
         );
         move_guest(game, lp, &guest, 7.5);
         assert!(
-            !game.lan_mount_valid(lp, &guest, DONKEY),
+            !game.lan_mount_valid(lp, &guest, DONKEY, 5),
             "the menu stayed open 7.5 blocks from the donkey's box"
         );
         // Creative's entity interaction range is 5, so the menu holds to 9.
@@ -311,13 +311,18 @@ fn a_guests_mount_menu_holds_to_its_own_entity_interaction_range_plus_four() {
             .set_mode(sunrise_core::game_mode::GameMode::Creative);
         move_guest(game, lp, &guest, 8.0);
         assert!(
-            game.lan_mount_valid(lp, &guest, DONKEY),
+            game.lan_mount_valid(lp, &guest, DONKEY, 5),
             "a creative guest's menu closed 8 blocks from the donkey's box"
         );
         move_guest(game, lp, &guest, 9.5);
         assert!(
-            !game.lan_mount_valid(lp, &guest, DONKEY),
+            !game.lan_mount_valid(lp, &guest, DONKEY, 5),
             "a creative guest's menu stayed open 9.5 blocks from the donkey's box"
+        );
+        move_guest(game, lp, &guest, 1.0);
+        assert!(
+            !game.lan_mount_valid(lp, &guest, DONKEY, 0),
+            "a menu opened before the donkey had its chest stayed open"
         );
     });
 }

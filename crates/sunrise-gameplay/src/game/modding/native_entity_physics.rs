@@ -714,7 +714,9 @@ mod tests {
                         None,
                         &Default::default(),
                     );
-                    let loaded = sunrise_sim::entity_nbt::armor_stand_from_nbt(&saved).unwrap();
+                    let loaded =
+                        sunrise_sim::entity_nbt::armor_stand_from_nbt(&saved, &Default::default())
+                            .unwrap();
                     assert!(
                         !loaded.0.no_physics(),
                         "a stand recomputes the flag on load"

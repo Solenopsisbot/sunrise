@@ -268,7 +268,7 @@ fn bucket_cooldown_and_brain_memories_survive_and_expired_cooldown_is_removed() 
             .get("Variant")
             .is_none()
     );
-    let stack = item_from_nbt(&item_to_nbt(&stack, &Default::default())).unwrap();
+    let stack = item_from_nbt_as_written(&item_to_nbt(&stack, &Default::default())).unwrap();
     let mut restored = Mob::new(kind, 0.0);
     let mut restored_base = entity(2, [0; 4], Vec3::new(0.0, 4.0, 0.0));
     let mut restored_synced = MobSyncedWork::for_mob(&restored, None);

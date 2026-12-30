@@ -134,6 +134,12 @@ fn particle_codec(key: ParticleKey) -> Option<&'static dyn ParticleCodec> {
     )
 }
 
+/// Whether `key` was registered with options type `ItemStack`.
+pub(crate) fn particle_takes_item_stack(key: ParticleKey) -> bool {
+    particle_codec(key)
+        .is_some_and(|codec| codec.value_type_id() == std::any::TypeId::of::<crate::ItemStack>())
+}
+
 /// Decode the fields of a named, codec-bearing type. `None` means this name has no typed codec.
 // hidden: the game's structured and command dispatch select a registered codec.
 #[doc(hidden)]

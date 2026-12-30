@@ -119,7 +119,7 @@ pub(in crate::game::server_side) fn block_drops_of(
         let saved = live_full_metadata(level.world, key, block_entity, name, level.items, current);
         copied.record_from(level.world, at, saved, state);
     } else if let Some(tag) = saved_entity(level.world, at) {
-        copied.record_saved(at, &tag, state);
+        copied.record_saved(at, &tag, state, level.items);
     }
     let dynamic = copied.dynamic(at);
     let roll = sunrise_items::items::BlockLootRoll {
@@ -595,12 +595,21 @@ impl crate::game::ServerGame<'_> {
         self.publish_block_spawns(lp, spill.spawns, spill.orbs);
         for (pos, entity) in spill.removed {
             let key = (pos[0], pos[1], pos[2]);
+            let generation = lp.common.lv.world.block_entities.generation(&key);
+            if lp.lv.lid_opener_entities.get(&key) != generation.as_ref() {
+                lp.lv.lid_openers.remove(&key);
+                lp.lv.lid_opener_entities.remove(&key);
+            }
+            if Self::stale_shulker(lp, pos) {
+                lp.lv.anims.remove_shulker(pos);
+                lp.common.lv.world.shulkers.remove(&pos);
+                lp.lv.shulker_opener_entities.remove(&pos);
+            }
             if matches!(entity, BlockEntity::Jukebox(_)) {
                 self.jukebox_removed(lp, pos);
             }
             if lp.common.pl.container == Some(key) {
-                self.container_opener_event(lp, key, false);
-                lp.common.pl.container = None;
+                self.close_container_server(lp);
             }
         }
         self.queue_hook_teleports(lp, spill.teleports);

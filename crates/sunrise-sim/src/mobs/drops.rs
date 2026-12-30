@@ -398,7 +398,7 @@ pub fn finish_death(
     }
     // Piglin.dropCustomDeathLoot: everything in its inventory.
     if s == Species::Piglin {
-        out.extend(m.extra.inventory.drain(..).map(Drop::Item));
+        out.extend(m.extra.inventory.take_all().into_iter().map(Drop::Item));
     }
     // dropEquipment: AbstractHorse's inventory, then a chested horse's chest.
     if equine::is_equine(s) {

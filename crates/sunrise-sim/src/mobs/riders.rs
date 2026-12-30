@@ -457,7 +457,7 @@ pub fn drive(m: &mut Mob, base: &EntityBase, synced: MobSyncedRef<'_>, w: &MobWo
     let Some((seen, t)) = rider.and_then(|r| {
         r.target
             .and_then(|target| w.target_info(target))
-            .filter(|t| t.alive && !(t.is_player && t.creative))
+            .filter(|t| t.alive && t.can_be_seen_as_enemy && !(t.is_player && t.creative))
             .map(|t| (r, t))
     }) else {
         return;
@@ -647,6 +647,39 @@ pub fn resume_after_register_behaviors(
                 stage,
                 events,
                 Some(movement),
+            );
+            settle(m, base, synced.read(), w, progress)
+        },
+    )
+}
+
+/// Resume after the supporting block answered the running effect with the current navigation owner.
+pub fn resume_after_running_effects(
+    mobs: &mut impl MobRows,
+    key: EntityKey,
+    w: &MobWorld,
+    level: &mut super::DamageLevel<'_>,
+    known_speed: sunrise_core::geometry::Vec3,
+    events: &mut Vec<super::MobEvent>,
+    movement: &mut Option<super::ai::MobMovement>,
+) -> super::ai::TickProgress {
+    tick_with(
+        mobs,
+        key,
+        w,
+        level,
+        events,
+        |m, base, synced, w, level, events| {
+            let progress = super::ai::resume_after_running_effects(
+                m,
+                base,
+                synced,
+                w,
+                level,
+                events,
+                known_speed,
+                Some(movement),
+                None,
             );
             settle(m, base, synced.read(), w, progress)
         },

@@ -1,7 +1,7 @@
 use super::*;
 use sunrise_gameplay_common::game::command_registries::CommandRegistriesGameExt1 as _;
 use sunrise_gameplay_common::game::{api_values, load_conditions};
-use sunrise_items::items::{EntityTypeTags, LoadEntityTags};
+use sunrise_items::items::{EntityTypeTags, LoadEntityTags, PredicateNames};
 use {
     crate::game::server_side::global_loot_modifiers,
     sunrise_gameplay_common::game::native_data_maps_common::DataMaps,
@@ -565,10 +565,9 @@ impl crate::game::ServerGame<'_> {
         // Tag files are not conditional. Collect the candidate's static holders
         // and pending tags before registry codecs can inspect them.
         let tag_files = sunrise_world::loot::PackOverlay::new(&files);
-        let mut items = Items::load_registry(
+        let mut items = self.common.res.items().with_pack_tags(
             root,
             self.common.pack.assets.registry,
-            self.common.res.facts(),
             &tag_files,
             self.common.res.item_defaults(),
             if reload {
@@ -817,10 +816,14 @@ impl crate::game::ServerGame<'_> {
             let live = if reload {
                 self.common.res.behaviours().live_features()
             } else {
-                sunrise_world::worldgen::live::LiveFeatures::new(&generator)
-                    .ok()
-                    .flatten()
-                    .map(Arc::new)
+                sunrise_gameplay_common::game::growth_features::live_features_for(
+                    root,
+                    self.common.pack.assets.registry,
+                    stack.content.source(),
+                    &biomes.overrides,
+                )
+                .ok()
+                .flatten()
             };
             if let Some(ids) = live
                 .as_ref()
@@ -956,17 +959,22 @@ impl crate::game::ServerGame<'_> {
         let providers = providers?;
         // Bind the world-owned registries' ordered tags against the admitted entries
         // (including datapack and mod biomes, enchantments, structures, and world clocks).
+        let structures = install_structure_ids(&mut items, structure_holders, &overlay);
         sunrise_gameplay_common::game::world_entry::bind_world_registry_tags(
             &mut items,
             root,
             &tag_files,
             &overlay,
             &biomes.table,
-            structure_holders.as_ref(),
+            Some(&structures),
         )?;
         if reload {
             items.retain_unbound_tags(self.items());
         }
+        items.predicate_names = Some(Arc::new(predicate_names(
+            &packed_registry_definitions,
+            &pack_tags,
+        )));
         let transformers = transformers?;
         let sources = sources?;
         let (candidate, context) = loot?;
@@ -992,19 +1000,36 @@ impl crate::game::ServerGame<'_> {
             return Err(advancements.refused.join("\n").into());
         }
         let recipes = Recipes::from_resolved(root, &items, &overlay, &sources)?;
+        // The trades are world registries: a reload keeps them.
+        let trades = match self.server.world_tables.0.as_ref().filter(|_| reload) {
+            Some(tables) => {
+                let kept = &tables.stations.trades;
+                kept.reloaded(root, &overlay, &tables.items, &items)?
+            }
+            None => sunrise_sim::merchant::Trades::load(root, &overlay)?,
+        };
         let mut stations = sunrise_sim::stations::StationData::from_sources(
-            root,
             &items,
-            &overlay,
             sunrise_sim::banner::Banners::stage(
                 root,
                 self.common.res.item_defaults(),
                 &packed_registry_definitions,
                 banner_tags,
             ),
+            trades,
             (&sources, &recipes),
         )?;
         self.prepare_professions(root, &items, &overlay, &mut stations)?;
+        // The recipe book leaves out a recipe that can't be placed and one a filter took out. They are
+        // there all the same, and only asked for when the book lacks one.
+        let recipe_files = std::cell::LazyCell::new(|| {
+            sunrise_items::recipe_sources::ids(root, &overlay).unwrap_or_else(|error| {
+                log::error!(
+                    "Sunrise: the recipe ids for the advancement check could not be read: {error}"
+                );
+                Default::default()
+            })
+        });
         // Vanilla reads tags of these registries too: `LootTable.LIST_CODEC` (advancement
         // rewards, the loot table trigger) and `Recipe.LIST_CODEC` (the recipe triggers).
         // Bind them before `WorldRegistries` / `DataMaps::load` so data maps on `loot_table`
@@ -1020,7 +1045,7 @@ impl crate::game::ServerGame<'_> {
         pack_tags.insert(
             "recipe".to_owned(),
             sunrise_world::tag_layers::load(root, "recipe", &overlay, |id| {
-                stations.recipe_index.contains(id)
+                stations.recipe_index.contains(id) || recipe_files.contains(id)
             })?
             .into_iter()
             .map(|(tag, members)| (tag, members.into_iter().collect()))
@@ -1131,11 +1156,15 @@ impl crate::game::ServerGame<'_> {
             biomes.table.registered_keys().iter().cloned(),
         ));
         drop(registries);
-        // `HolderSetCodec.lookupTag`: an advancement naming a tag that is not bound is refused.
-        let unbound = advancements.unbound_tags(|registry, tag| {
-            pack_tags
-                .get(registry)
-                .is_some_and(|tags| tags.contains_key(tag))
+        // `HolderSetCodec.lookupTag`: an advancement naming a tag that is not bound is refused,
+        // and so is the load when one names a recipe or a loot table that is not there.
+        let tagged = |registry: &str, tag: &str| {
+            let tags = pack_tags.get(registry);
+            tags.is_some_and(|tags| tags.contains_key(tag))
+        };
+        let unbound = advancements.unbound(tagged, |registry, id| match registry {
+            "recipe" => stations.recipe_index.contains(id) || recipe_files.contains(id),
+            _ => loot.has_table(id),
         });
         if !unbound.is_empty() {
             return Err(unbound.join("\n").into());
@@ -1160,6 +1189,11 @@ impl crate::game::ServerGame<'_> {
         )?;
         loot.set_global_modifiers(modifiers);
         items.set_loot_generation(loot.generation_arc());
+        items.set_block_tables(self.common.res.items());
+        stations.trades.bind_modifiers(
+            items.loot_generation(),
+            &crate::game::loot_facts::generation_sources(&tag_generation, &items),
+        )?;
         let loot = Arc::new(loot);
         let (test_environments, test_instances) = if let Some(tables) = frozen_tests {
             tables
@@ -1256,6 +1290,25 @@ use sunrise_gameplay_common::game::native_data_bound::NativeDataBoundGameExt1 as
 
 use sunrise_gameplay_common::game::primary_items::PrimaryItemsGameExt1 as _;
 
+/// The world's ids and tags of the registries only an item predicate asks a roll about.
+fn predicate_names(
+    packed: &sunrise_sim::lan::data::PackRegistryDefinitions,
+    pack_tags: &sunrise_sim::lan::data::PackTags,
+) -> PredicateNames {
+    let mut names = PredicateNames::default();
+    let mut whole = packed.whole_ids();
+    for registry in PredicateNames::REGISTRIES {
+        if let Some(ids) = whole.remove(format!("minecraft:{registry}").as_str()) {
+            names.set_ids(registry, ids);
+        }
+        // ORDER-FREE: keyed inserts only
+        for (tag, members) in pack_tags.get(registry).into_iter().flatten() {
+            names.set_tag(registry, tag, members.iter().cloned());
+        }
+    }
+    names
+}
+
 /// This load's tag generation, rows in each registry's synced order, refused when a built-in damage type has no row.
 pub(in crate::game) fn bind_tag_generation(
     items: &Items,
@@ -1327,6 +1380,29 @@ pub(super) fn bind_loot_enchantment_tags(
         .map(|(_, id, _)| id)
         .collect();
     sunrise_world::tag_layers::load(root, "enchantment", tag_files, |id| admitted.contains(id))
+}
+
+/// Puts the world's structures in the registry the loot binds check a `HolderSet<Structure>` against;
+/// the prepared report lists vanilla's alone. Without a generator they are its names and the packs' files.
+fn install_structure_ids(
+    items: &mut Items,
+    holders: Option<std::collections::BTreeSet<String>>, // ORDER: sorted, as `Registries::ids` is
+    overlay: &sunrise_world::loot::PackOverlay<'_>,
+) -> std::collections::BTreeSet<String> {
+    const STRUCTURES: &str = "minecraft:worldgen/structure";
+    let structures = holders.unwrap_or_else(|| {
+        let packed = overlay.kind("worldgen/structure");
+        let prepared = items.component_registry.ids(STRUCTURES).iter().cloned();
+        prepared
+            .chain(packed.map(|(id, _)| id.to_owned()))
+            .collect()
+    });
+    Arc::make_mut(&mut items.component_registry)
+        .by_registry
+        .entry(STRUCTURES.to_owned())
+        .or_default()
+        .ids = structures.iter().cloned().collect();
+    structures
 }
 
 /// Each tag's members, as `registry_source` reads them.

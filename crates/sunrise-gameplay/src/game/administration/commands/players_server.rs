@@ -190,37 +190,37 @@ impl crate::game::ServerGame<'_> {
     /// command block's or minecart's own name when the source has no entity,
     /// or the server's.
     pub(in crate::game::server_side) fn source_display_name(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
     ) -> Text {
+        let source = self.server.command_source.as_ref();
+        if let Some(target) = source.and_then(|source| source.entity) {
+            return self.target_name_in_own_level(lp, target);
+        }
         match &self.server.command_source {
-            Some(source) => match source.entity {
-                Some(target) => self.target_name(lp, target),
-                None => source
-                    .block
-                    .and_then(|pos| match lp.common.lv.world.block_entities.get(&pos) {
-                        Some(sunrise_level::containers::BlockEntity::CommandBlock(block)) => {
-                            Some(block.name())
-                        }
-                        _ => None,
+            Some(source) => source
+                .block
+                .and_then(|pos| match lp.common.lv.world.block_entities.get(&pos) {
+                    Some(sunrise_level::containers::BlockEntity::CommandBlock(block)) => {
+                        Some(block.name())
+                    }
+                    _ => None,
+                })
+                .or_else(|| {
+                    source.cart.and_then(|id| {
+                        let key = sunrise_gameplay_common::game::commands_common::entity_key_of(
+                            &lp.common.lv.store,
+                            id,
+                        )?;
+                        lp.common
+                            .lv
+                            .bodies
+                            .carts
+                            .get(key)
+                            .map(|cart| cart.command.name())
                     })
-                    .or_else(|| {
-                        source.cart.and_then(|id| {
-                            let key =
-                                sunrise_gameplay_common::game::commands_common::entity_key_of(
-                                    &lp.common.lv.store,
-                                    id,
-                                )?;
-                            lp.common
-                                .lv
-                                .bodies
-                                .carts
-                                .get(key)
-                                .map(|cart| cart.command.name())
-                        })
-                    })
-                    .unwrap_or_else(|| self.server_name()),
-            },
+                })
+                .unwrap_or_else(|| self.server_name()),
             None => self.player_display_name(lp),
         }
     }

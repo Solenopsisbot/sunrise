@@ -6,18 +6,21 @@
 /// the position to stop at (pull-back included), the block that was hit and
 /// the normal of the face it was hit on.
 pub fn clip_block_stop(
+    projectile: EntityIdentity,
     world: &World,
     facts: &BlockFacts,
     collision: &BlockCollisionRegistry<'_>,
     from: Vec3,
     movement: Vec3,
 ) -> Option<(Vec3, BlockPos, [i32; 3])> {
-    let (location, block, normal) = clip_block_hit(world, facts, collision, from, movement)?;
+    let (location, block, normal) =
+        clip_block_hit(projectile, world, facts, collision, from, movement)?;
     Some((back_off(location, movement), block, normal))
 }
 /// The clip of `clip_block_stop` before the back-off: the hit location (what a
 /// `BlockHitResult` carries), the block and the normal of the face.
 pub fn clip_block_hit(
+    projectile: EntityIdentity,
     world: &World,
     facts: &BlockFacts,
     collision: &BlockCollisionRegistry<'_>,
@@ -34,8 +37,9 @@ pub fn clip_block_hit(
         binding: collision,
         subject: None,
     };
-    // CollisionContext.of(projectile): scaffolding is open from below.
-    let context = sunrise_world::collision_context::CollisionContext::position(from.y);
+    // CollisionContext.of(projectile): scaffolding is open from below, and a block can tell a projectile asks.
+    let context =
+        sunrise_world::collision_context::CollisionContext::projectile(projectile, from.y);
     let hit = sunrise_core::geometry::traverse_blocks(from, to, 1024, |p: BlockPos| {
         let state = world.block(p.x, p.y, p.z);
         if facts.is_air(state) {
@@ -80,61 +84,6 @@ fn bounds(at: Vec3) -> Aabb {
 /// The bounding box of an arrow, or a thrown trident, at `at`.
 pub fn arrow_bounds(at: Vec3) -> Aabb {
     bounds(at)
-}
-/// The blocks an arrow that moved from `from` to `to` was inside
-/// (`Entity.checkInsideBlocks`: the sweep of its box, 16 steps at most), for
-/// the blocks that react to it (`entityInside`).
-pub fn blocks_inside(from: Vec3, to: Vec3) -> Vec<BlockPos> {
-    let mut cells = ArrowCells(Vec::new());
-    let _ = crate::block_contact::sweep_inside_blocks(
-        &mut cells,
-        from,
-        to,
-        &mut crate::fast_hash::FxHashSet::default(),
-        &mut NoSteps,
-        16,
-    );
-    cells.0
-}
-/// A collector that queues nothing: the cells alone are asked for.
-struct NoSteps;
-impl crate::block_contact::StepCollector for NoSteps {
-    fn advance_step(&mut self, _: i32) {}
-}
-/// The shared walk over every cell an arrow's box sweeps, air included, each
-/// the whole block, for the blocks that react to it.
-struct ArrowCells(Vec<BlockPos>);
-impl crate::block_contact::InsideWalk for ArrowCells {
-    type Effects = NoSteps;
-    type Error = std::convert::Infallible;
-    const DEFLATE: f64 = 1.0e-5_f32 as f64;
-    fn bounds_at(&self, at: Vec3) -> Aabb {
-        bounds(at)
-    }
-    fn is_alive(&self) -> bool {
-        true
-    }
-    fn block(&self, _: BlockPos) -> BlockStateId {
-        BlockStateId(0)
-    }
-    fn is_air(&self, _: BlockStateId) -> bool {
-        // Every swept cell is reported, whatever is in it.
-        false
-    }
-    fn inside_shape(&mut self, _: BlockStateId, _: BlockPos) -> crate::block_contact::InsideShape {
-        crate::block_contact::InsideShape::Full
-    }
-    fn entity_inside(
-        &mut self,
-        at: BlockPos,
-        _: BlockStateId,
-        _: i32,
-        _: bool,
-        _: &mut NoSteps,
-    ) -> Result<(), std::convert::Infallible> {
-        self.0.push(at);
-        Ok(())
-    }
 }
 /// `Projectile.lerpRotation`.
 pub fn lerp_rotation(mut old: f32, new: f32) -> f32 {

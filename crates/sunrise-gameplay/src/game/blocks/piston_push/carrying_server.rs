@@ -11,7 +11,8 @@ use sunrise_gameplay_common::game::{
     },
 };
 use sunrise_level::collisions::{EntityCollisions, SceneCollisions};
-use sunrise_sim::store::{classes_generated::kind_spec, key::EntityKey, occupant::ServerOccupant};
+use sunrise_sim::minecart_types::behavior_spec;
+use sunrise_sim::store::{key::EntityKey, occupant::ServerOccupant};
 use sunrise_world::{
     collision_context::CollisionContext,
     entity_move::MoverType,
@@ -287,7 +288,7 @@ impl crate::game::ServerGame<'_> {
         let Some(mut base) = lp.common.lv.store.base(key).copied() else {
             return;
         };
-        let Some(family) = kind_spec(base.kind).map(|spec| spec.family) else {
+        let Some(family) = behavior_spec(base.kind).map(|spec| spec.family) else {
             return;
         };
         sunrise_gameplay_common::level_body!(

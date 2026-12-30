@@ -36,6 +36,24 @@ impl ProjectileWorld for Open {
     }
 }
 
+/// The wall or entity hit by a full shulker bullet move.
+struct HitWorld {
+    block: bool,
+    targets: Vec<(Who, Aabb)>,
+}
+impl ProjectileWorld for HitWorld {
+    fn clip(&self, from: Vec3, to: Vec3) -> Option<(Vec3, [i32; 3], [i32; 3])> {
+        (self.block && from.x < 1.0 && to.x >= 1.0)
+            .then(|| (Vec3::new(1.0, from.y, from.z), [1, 110, 0], [-1, 0, 0]))
+    }
+    fn in_water(&self, _: Aabb) -> bool {
+        false
+    }
+    fn targets(&self) -> &[(Who, Aabb)] {
+        &self.targets
+    }
+}
+
 fn vector(v: &Value) -> Vec3 {
     let n = |i: usize| v[i].as_f64().unwrap();
     Vec3::new(n(0), n(1), n(2))
@@ -192,6 +210,55 @@ pub fn main() -> Result<()> {
                 )?;
             }
             writeln!(out)?;
+        } else if f["mode"] == "hit_block" || f["mode"] == "hit_entity" {
+            let block = f["mode"] == "hit_block";
+            let target = Aabb::new(Vec3::new(1.0, 110.0, 0.0), Vec3::new(1.25, 111.0, 1.0));
+            let world = HitWorld {
+                block,
+                targets: if block {
+                    Vec::new()
+                } else {
+                    vec![(Who::Mob(7), target)]
+                },
+            };
+            let mut p = Projectile::new(
+                ProjectileKind::ShulkerBullet {
+                    target: None,
+                    dir: None,
+                    steps: 0,
+                    delta: [0.0; 3],
+                },
+                Vec3::new(0.5, 110.5, 0.5),
+                None,
+            );
+            p.no_gravity = true;
+            let mut pos = Vec3::new(0.5, 110.5, 0.5);
+            let mut vel = Vec3::new(
+                hex_f64(&f["velocity"][0]),
+                hex_f64(&f["velocity"][1]),
+                hex_f64(&f["velocity"][2]),
+            );
+            let mut random = EntityRandom::own(LegacyRandom::new(1));
+            let (keep, hit) = p.tick(&world, &mut pos, &mut vel, &mut random);
+            let hit = if block {
+                matches!(hit, Hit::Block { .. })
+            } else {
+                matches!(
+                    hit,
+                    Hit::Entity {
+                        who: Who::Mob(7),
+                        ..
+                    }
+                )
+            };
+            writeln!(
+                out,
+                "{:016x} {:016x} {:016x} {}",
+                pos.x.to_bits(),
+                pos.y.to_bits(),
+                pos.z.to_bits(),
+                !keep && hit
+            )?;
         } else {
             let pos = &f["pos"];
             let pos = BlockPos::new(
@@ -211,7 +278,13 @@ pub fn main() -> Result<()> {
             writeln!(
                 out,
                 "{}",
-                collisions::projectile_can_stand_on(&world, &binding, pos, y)
+                collisions::projectile_can_stand_on(
+                    &world,
+                    &binding,
+                    pos,
+                    sunrise_world::entity_obstruction::EntityIdentity(1),
+                    y
+                )
             )?;
         }
     }

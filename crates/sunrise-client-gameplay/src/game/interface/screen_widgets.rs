@@ -12,8 +12,8 @@ use mod_api::{
     __private::game::CallbackOwner,
     ScreenView, ScreenWidget, ScreenWidgetId, ScreenWidgets, Text as ApiText,
     client::widgets::{
-        Button, ButtonPress, ButtonSprites, ButtonState, ScreenChild, TextEdit, TextField,
-        TextFieldCallback, TextFieldFormatter, WidgetNarration, WidgetTooltip,
+        Button, ButtonPress, ButtonSprites, ButtonState, ScreenChild, ScreenChildKind, TextEdit,
+        TextField, TextFieldCallback, TextFieldFormatter, WidgetNarration, WidgetTooltip,
         is_allowed_chat_character,
     },
 };
@@ -924,6 +924,15 @@ pub(in crate::game) fn build_engine_hits(
         .collect()
 }
 
+fn screen_child_kind(bucket: widgets::WidgetBucket) -> ScreenChildKind {
+    match bucket {
+        widgets::WidgetBucket::Field => ScreenChildKind::TextField,
+        widgets::WidgetBucket::Button => ScreenChildKind::Button,
+        widgets::WidgetBucket::Checkbox => ScreenChildKind::Checkbox,
+        widgets::WidgetBucket::Slider => ScreenChildKind::Slider,
+    }
+}
+
 /// Registrar passed to `Hooks::screen_init_pre` and `Hooks::screen_init_post`.
 pub(in crate::game) struct ScreenWidgetMount {
     pub(in crate::game) next_id: u64,
@@ -965,6 +974,7 @@ impl ScreenWidgetMount {
         let child = match &entry.kind {
             MountedWidgetKind::Button { state, .. } => {
                 let mut child = ScreenChild::new(id, state.rect, Some(state.message.clone()));
+                child.kind = ScreenChildKind::Button;
                 child.active = state.active;
                 child.visible = state.visible;
                 child.alpha = state.alpha;
@@ -986,6 +996,7 @@ impl ScreenWidgetMount {
                     [edit_box.x, edit_box.y, edit_box.width, edit_box.height],
                     None,
                 );
+                child.kind = ScreenChildKind::TextField;
                 child.active = *active;
                 child.visible = *visible;
                 child.alpha = *alpha;
@@ -1110,6 +1121,20 @@ impl ScreenWidgets for ScreenWidgetMount {
             return false;
         };
         self.stage_widget_op(id, WidgetOp::Message(message, engine_text))
+    }
+
+    /// Writes a staged field's starting value; `on_change` does not fire before the field mounts.
+    fn set_text_value(&mut self, id: ScreenWidgetId, value: &str) -> bool {
+        match self.entries.iter_mut().find(|entry| entry.id == id) {
+            Some(entry) => match &mut entry.kind {
+                MountedWidgetKind::TextField { edit_box, .. } if edit_box.editable => {
+                    edit_box.set_value(value);
+                    true
+                }
+                _ => false,
+            },
+            None => false,
+        }
     }
 
     fn set_active(&mut self, id: ScreenWidgetId, active: bool) -> bool {
@@ -1287,6 +1312,7 @@ impl crate::game::ClientGame<'_> {
                         .and_then(|text| text.try_into_api().ok())
                         .or_else(|| slot.default_message.clone());
                     let mut child = ScreenChild::new(id, rect, message);
+                    child.kind = screen_child_kind(slot.key.bucket);
                     child.active = ov.and_then(|o| o.active).unwrap_or(slot.default_active);
                     child.visible = ov.and_then(|o| o.visible).unwrap_or(true);
                     child.hovered = inner
@@ -1319,6 +1345,7 @@ impl crate::game::ClientGame<'_> {
                         MountedWidgetKind::Button { state, .. } => {
                             let mut child =
                                 ScreenChild::new(id, state.rect, Some(state.message.clone()));
+                            child.kind = ScreenChildKind::Button;
                             child.active = state.active;
                             child.visible = state.visible;
                             child.hovered = state.visible && point_in_rect(mouse, state.rect);
@@ -1341,6 +1368,7 @@ impl crate::game::ClientGame<'_> {
                             let message = (!edit_box.message.is_empty())
                                 .then(|| ApiText::literal(edit_box.message.clone()));
                             let mut child = ScreenChild::new(id, rect, message);
+                            child.kind = ScreenChildKind::TextField;
                             child.active = *active;
                             child.visible = *visible;
                             child.hovered = *visible && point_in_rect(mouse, rect);
@@ -2670,6 +2698,7 @@ impl crate::game::ClientGame<'_> {
                 let id = mount.alloc_id();
                 let api_msg = item.message.as_ref().and_then(|t| t.try_into_api().ok());
                 let mut child = ScreenChild::new(id, item.rect, api_msg.clone());
+                child.kind = screen_child_kind(item.key.bucket);
                 child.active = item.active;
                 child.tab_order_group = item.tab_order_group;
                 mount.children.push(child);
@@ -4329,6 +4358,92 @@ impl ScreenWidgets for crate::game::client_side::ClientAt<'_, '_> {
         };
         self.g
             .apply_live_widget_op(id, WidgetOp::Message(message, engine_text))
+    }
+
+    fn set_text_value(&mut self, id: ScreenWidgetId, value: &str) -> bool {
+        enum Action {
+            Mounted(usize),
+            Dialog(u64),
+        }
+        let action = {
+            let inner = self.g.client.screen_state.0.widgets.inner.borrow();
+            if !inner.order.contains(&id) {
+                return false;
+            }
+            let mounted_index = inner
+                .entries
+                .iter()
+                .position(|entry| entry.as_ref().is_some_and(|e| e.id == id));
+            if let Some(idx) = mounted_index {
+                Action::Mounted(idx)
+            } else {
+                let Some(slot) = inner.engine_children.iter().find(|s| s.id == id) else {
+                    return false;
+                };
+                if inner.engine_overrides.suppress_all
+                    || slot.key.bucket != widgets::WidgetBucket::Field
+                {
+                    return false;
+                }
+                let ov = inner.engine_overrides.overrides.get(&slot.key);
+                let removed = ov.is_some_and(|o| o.removed);
+                let visible = ov.and_then(|o| o.visible).unwrap_or(true);
+                let active = ov.and_then(|o| o.active).unwrap_or(slot.default_active);
+                match slot.native_action {
+                    Some(tag) if !removed && visible && active && tag >> 32 == 3 => {
+                        Action::Dialog(tag)
+                    }
+                    _ => return false,
+                }
+            }
+        };
+        match action {
+            Action::Mounted(idx) => {
+                let written = self
+                    .g
+                    .with_mounted_widget(idx, |game, entry| {
+                        let MountedWidgetKind::TextField {
+                            edit_box,
+                            on_change,
+                            ..
+                        } = &mut entry.kind
+                        else {
+                            return false;
+                        };
+                        if !edit_box.editable {
+                            return false;
+                        }
+                        let before = edit_box.value.clone();
+                        edit_box.set_value(value);
+                        if edit_box.value != before
+                            && let Some(callback) = on_change.as_mut()
+                        {
+                            let value = edit_box.value.as_str();
+                            call_owner(
+                                &entry.owner,
+                                &mut entry.disabled,
+                                "text_field_change",
+                                || {
+                                    callback(
+                                        value,
+                                        &mut crate::game::client_side::ClientAt {
+                                            g: &mut *game,
+                                            lp: &mut *self.lp,
+                                        },
+                                    )
+                                },
+                            );
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if written {
+                    self.g.sync_children_cache();
+                }
+                written
+            }
+            Action::Dialog(tag) => self.g.dialog_open() && self.g.set_dialog_text_value(tag, value),
+        }
     }
 
     fn set_active(&mut self, id: ScreenWidgetId, active: bool) -> bool {

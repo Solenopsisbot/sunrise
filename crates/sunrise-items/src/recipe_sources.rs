@@ -58,6 +58,60 @@ pub fn decode_type(recipe: &mut Value) -> std::result::Result<(), TypeRefusal> {
     Ok(())
 }
 
+/// The whole id of every recipe that has a file, whatever becomes of it later: one that can't be made, that a
+/// `recipe_filter` takes out or whose load conditions don't hold is there all the same.
+pub fn ids(root: &Path, overlay: &PackOverlay) -> Result<std::collections::BTreeSet<String>> {
+    let files = files(root, overlay)?;
+    Ok(files.iter().map(|(name, _)| qualified(name)).collect())
+}
+
+/// The recipe files, each id once: vanilla's by bare name, then content mods' as `<ns>:<name>`, the world's
+/// packs' over them.
+fn files(root: &Path, overlay: &PackOverlay) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut sources: Vec<(String, Vec<u8>)> = Vec::new();
+    for file in &sunrise_world::json_folder::read(&root.join("data/minecraft/recipe"))?.files {
+        if sunrise_world::json_folder::valid_resource_path("minecraft", &file.name) {
+            sources.push((file.name.clone(), file.bytes()?.to_vec()));
+        }
+    }
+    for namespace in crate::content_namespaces::namespaces(root) {
+        let dir = root.join(format!("data/{namespace}/recipe"));
+        if dir.is_dir() {
+            for file in &sunrise_world::json_folder::read(&dir)?.files {
+                if sunrise_world::json_folder::valid_resource_path(&namespace, &file.name) {
+                    sources.push((format!("{namespace}:{}", file.name), file.bytes()?.to_vec()));
+                }
+            }
+        }
+    }
+    let hidden: std::collections::BTreeSet<_> = overlay // LOOKUP
+        .hidden("recipe")
+        .map(|id| id.strip_prefix("minecraft:").unwrap_or(id))
+        .collect();
+    if !hidden.is_empty() {
+        sources.retain(|(name, _)| !hidden.contains(name.as_str())); // ORDER-FREE: Vec retain, keeps the order
+    }
+    // The world's packs' recipes over the game's own: the top pack's
+    // file for each id replaces it (`SimpleJsonResourceReloadListener`
+    // sees one resource per id, the resource stack's top).
+    for (id, files) in overlay.kind("recipe") {
+        let Some((ns, path)) = id.split_once(':') else {
+            continue;
+        };
+        let name = if ns == "minecraft" {
+            path.to_owned()
+        } else {
+            id.to_owned()
+        };
+        let bytes = PackOverlay::top(files).to_vec();
+        match sources.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => slot.1 = bytes,
+            None => sources.push((name, bytes)),
+        }
+    }
+    Ok(sources)
+}
+
 /// `sources`, or its refusals as one error: for readers that only log.
 pub fn sources(root: &Path, overlay: &PackOverlay) -> Result<Vec<(String, Value)>> {
     let (sources, refused) = sources_collecting(root, overlay)?;
@@ -79,8 +133,7 @@ pub fn sources_collecting(
     root: &Path,
     overlay: &PackOverlay,
 ) -> Result<(Vec<(String, Value)>, Vec<(String, String)>)> {
-    // Vanilla's recipes by bare name, then content mods' as `<ns>:<name>`.
-    let mut sources: Vec<(String, Vec<u8>)> = Vec::new();
+    let sources = files(root, overlay)?;
     // Load conditions: `mod_loaded` asks which mods' data is
     // in this root (`minecraft`, always, and the content mods').
     // `mod_loaded` asks which mods are loaded, not which namespaces
@@ -90,39 +143,6 @@ pub fn sources_collecting(
     let conditions = overlay
         .conditions
         .with_mod_inventory(inventory.server_ids());
-    for file in &sunrise_world::json_folder::read(&root.join("data/minecraft/recipe"))?.files {
-        if sunrise_world::json_folder::valid_resource_path("minecraft", &file.name) {
-            sources.push((file.name.clone(), file.bytes()?.to_vec()));
-        }
-    }
-    for namespace in crate::content_namespaces::namespaces(root) {
-        let dir = root.join(format!("data/{namespace}/recipe"));
-        if dir.is_dir() {
-            for file in &sunrise_world::json_folder::read(&dir)?.files {
-                if sunrise_world::json_folder::valid_resource_path(&namespace, &file.name) {
-                    sources.push((format!("{namespace}:{}", file.name), file.bytes()?.to_vec()));
-                }
-            }
-        }
-    }
-    // The world's packs' recipes over the game's own: the top pack's
-    // file for each id replaces it (`SimpleJsonResourceReloadListener`
-    // sees one resource per id, the resource stack's top).
-    for (id, files) in overlay.kind("recipe") {
-        let Some((ns, path)) = id.split_once(':') else {
-            continue;
-        };
-        let name = if ns == "minecraft" {
-            path.to_owned()
-        } else {
-            id.to_owned()
-        };
-        let bytes = PackOverlay::top(files).to_vec();
-        match sources.iter_mut().find(|(n, _)| *n == name) {
-            Some(slot) => slot.1 = bytes,
-            None => sources.push((name, bytes)),
-        }
-    }
     let filters = crate::recipe_filters::RecipeFilters::load(root, overlay);
     let mut parsed = Vec::with_capacity(sources.len());
     let mut errors = Vec::new();

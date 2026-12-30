@@ -137,10 +137,9 @@ pub fn load_world_rest<P: RestPresentation + Sync>(
         })?;
         let stations = startup::time("rest.stations", || {
             sunrise_sim::stations::StationData::from_sources(
-                root,
                 &items,
-                overlay,
                 sunrise_sim::banner::Banners::load(root, resources.item_defaults()),
+                sunrise_sim::merchant::Trades::load(root, overlay)?,
                 (&sources, &recipes),
             )
         })?;

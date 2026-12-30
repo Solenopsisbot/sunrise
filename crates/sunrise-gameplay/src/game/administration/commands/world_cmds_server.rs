@@ -288,6 +288,16 @@ impl crate::game::ServerGame<'_> {
         );
         Ok(sent)
     }
+    /// The position and the eye height of an entity in any level.
+    pub(in crate::game) fn anchored_at(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        t: Target,
+    ) -> Option<([f64; 3], f64)> {
+        self.in_target_level(lp, t, |g, lp| {
+            Some((g.target_position(lp, t)?, g.server_target_eye_height(lp, t)))
+        })?
+    }
     pub(in crate::game::server_side) fn cmd_rotate(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -297,7 +307,7 @@ impl crate::game::ServerGame<'_> {
         let Some(t) = targets.first().copied() else {
             return Ok(0);
         };
-        let Some(pos) = self.target_position(lp, t) else {
+        let Some((pos, eye_height)) = self.anchored_at(lp, t) else {
             return Ok(0);
         };
         let mut look_at_target = None;
@@ -313,10 +323,10 @@ impl crate::game::ServerGame<'_> {
                 let Some(f) = faced.first().copied() else {
                     return Ok(0);
                 };
-                let mut p = self.target_position(lp, f).unwrap_or(pos);
+                let (mut p, faced_eyes) = self.anchored_at(lp, f).unwrap_or((pos, 0.0));
                 let eyes = matches!(ctx.get("facingAnchor"), Some(Arg::Anchor(true)));
                 if eyes {
-                    p[1] += self.server_target_eye_height(lp, f);
+                    p[1] += faced_eyes;
                 }
                 faced_entity = Some((f, eyes));
                 p
@@ -326,11 +336,7 @@ impl crate::game::ServerGame<'_> {
             // LookAt.perform: Entity.lookAt from the source's anchor (the
             // feet, unless `anchored eyes`).
             let anchored_eyes = self.server.command_source.as_ref().is_some_and(|s| s.eyes);
-            let eye = if anchored_eyes {
-                self.server_target_eye_height(lp, t)
-            } else {
-                0.0
-            };
+            let eye = if anchored_eyes { eye_height } else { 0.0 };
             let from = [pos[0], pos[1] + eye, pos[2]];
             look_at_target = Some((anchored_eyes, to, faced_entity));
             look_at(from, to)
@@ -343,7 +349,7 @@ impl crate::game::ServerGame<'_> {
         if t == Target::Player {
             lp.common.pl.pitch = rot[1].clamp(-90.0, 90.0);
         }
-        let name = self.target_name(lp, t);
+        let name = self.target_name_in_own_level(lp, t);
         self.feedback(lp, Text::translate("commands.rotate.success", &[name]));
         Ok(1)
     }
@@ -606,17 +612,19 @@ impl crate::game::ServerGame<'_> {
             match t {
                 Target::Player => self.swing_arm(lp),
                 Target::Mob(id) => {
-                    let lv = &mut lp.common.lv;
-                    if let Some(m) = super::body_by_id_mut(&lv.store, &mut lv.bodies.mobs, id) {
-                        m.ai.swinging = true;
-                        m.ai.swing_time = -1;
-                    }
+                    self.in_target_level(lp, t, |_, lp| {
+                        let lv = &mut lp.common.lv;
+                        if let Some(m) = super::body_by_id_mut(&lv.store, &mut lv.bodies.mobs, id) {
+                            m.ai.swinging = true;
+                            m.ai.swing_time = -1;
+                        }
+                    });
                 }
                 // An armor stand is a LivingEntity: it swings (invisibly).
                 Target::Stand(_) => {}
                 _ => continue,
             }
-            let h = holder(self.target_name(lp, t));
+            let h = holder(self.target_name_in_own_level(lp, t));
             tracker.mark(&h);
         }
         let (message, total) = tracker.message(
@@ -755,7 +763,7 @@ impl crate::game::ServerGame<'_> {
             }
             Target::Cart(_) => {
                 super::body_by_id(&lp.common.lv.store, &lp.common.lv.bodies.carts, id)
-                    .map(|c| c.kind.id().to_owned())
+                    .map(|c| c.id().to_owned())
             }
             _ => None,
         };
@@ -837,17 +845,48 @@ impl crate::game::ServerGame<'_> {
         by: Option<Target>,
         cause: Option<Target>,
         from: Option<[f64; 3]>,
+        tracked: bool,
     ) -> bool {
         match target {
             // The causing mob is the one the hit is credited to and thorns
             // answer; the source position gives the knockback its direction.
             Target::Player | Target::Guest(_) => {
                 // `DamageSource(type, by, cause)`: the death message names the
-                // causing entity, else the direct one. A mob is noted by
-                // `hurt_player_from`, a player here.
-                let named = match cause.or(by) {
-                    Some(t @ (Target::Player | Target::Guest(_))) => Some(self.target_name(lp, t)),
-                    _ => None,
+                // causing entity, else the direct one, for every entity kind.
+                // A causing mob is noted by `hurt_player_from` via `KnownCause::Entity`.
+                let source_note = match classify_damage_source_note(by, cause) {
+                    DamageSourceNoteKind::HandledByMob | DamageSourceNoteKind::None => {
+                        ResolvedDamageSourceNote::None
+                    }
+                    DamageSourceNoteKind::Cause { target: t, living } => {
+                        let name = self.target_name(lp, t);
+                        if let Some(id) = self.network_entity_id(lp, t) {
+                            let item = match t {
+                                Target::Player => self.main_hand_custom_name(lp),
+                                Target::Guest(conn) => {
+                                    self.player_main_hand_custom_name(lp, Some(conn))
+                                }
+                                Target::Stand(stand_id) => {
+                                    self.stand_main_hand_custom_name(lp, stand_id)
+                                }
+                                _ => None,
+                            };
+                            ResolvedDamageSourceNote::Cause {
+                                id: id as u32,
+                                name,
+                                item,
+                                living,
+                            }
+                        } else {
+                            log::warn!(
+                                "Sunrise: /damage: {t:?} has no entity id; the death message names it, without kill credit"
+                            );
+                            ResolvedDamageSourceNote::Direct(name)
+                        }
+                    }
+                    DamageSourceNoteKind::Direct(t) => {
+                        ResolvedDamageSourceNote::Direct(self.target_name(lp, t))
+                    }
                 };
                 let attacker = match cause {
                     Some(Target::Mob(i)) => KnownCause::Entity(i),
@@ -866,13 +905,35 @@ impl crate::game::ServerGame<'_> {
                 .map(|g| sunrise_gameplay_common::game::combat_common::PlayerCredit(g.uuid));
                 let now = self.level_data.game_time;
                 let attack = self.current_attack(lp);
+                let pierce = self.target_level(lp, target) == lp.common.lv.dim()
+                    && by.is_some_and(|direct| self.direct_target_pierces(lp, direct));
                 self.for_player(lp, target, |g, lp| {
                     g.with_attack(lp, attack, |g, lp| {
-                        if let Some(name) = named {
-                            g.note_direct_entity(lp, ty, name);
+                        match source_note {
+                            ResolvedDamageSourceNote::Cause {
+                                id,
+                                name,
+                                item,
+                                living: true,
+                            } => g.note_player_attacker(lp, ty, id, name, item),
+                            ResolvedDamageSourceNote::Cause {
+                                id,
+                                name,
+                                item: _,
+                                living: false,
+                            } => g.note_uncredited_attacker(lp, ty, id, name, None, false),
+                            ResolvedDamageSourceNote::Direct(name) => {
+                                g.note_direct_entity(lp, ty, name);
+                            }
+                            ResolvedDamageSourceNote::None => {}
                         }
+                        lp.pl.combat.0.piercing_hit = pierce;
+                        let earlier = damage_broadcasts(lp);
                         let hurt =
                             g.hurt_player_from(lp, amount, from, ty, attacker, creative_source);
+                        if !tracked {
+                            drop_damage_broadcast(lp, earlier);
+                        }
                         if hurt && let Some(credit) = by_player {
                             lp.pl.combat.0.note_hurt_by_player(credit, now);
                         }
@@ -1080,6 +1141,54 @@ impl crate::game::ServerGame<'_> {
     }
 }
 
+/// How `hurt_target_from_source` notes a damage source for a player's
+/// `CombatTracker` (`DamageSource.getLocalizedDeathMessage`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game::server_side) enum DamageSourceNoteKind {
+    /// A causing mob: `hurt_player_from` notes it through `KnownCause::Entity`.
+    HandledByMob,
+    /// Any other causing entity (`DamageSource.causingEntity`): its `living`
+    /// flag matches `source.getEntity() instanceof LivingEntity`
+    /// (`CombatTracker.shouldEnterCombat` and `DamageSource.getLocalizedDeathMessage`).
+    Cause { target: Target, living: bool },
+    /// A direct entity (`DamageSource.directEntity`) without a causing entity.
+    Direct(Target),
+    /// Neither causing nor direct entity.
+    None,
+}
+
+enum ResolvedDamageSourceNote {
+    Cause {
+        id: u32,
+        name: Text,
+        item: Option<Text>,
+        living: bool,
+    },
+    Direct(Text),
+    None,
+}
+
+/// Classify `(direct, cause)` for `DamageSource.getLocalizedDeathMessage`.
+pub(in crate::game::server_side) fn classify_damage_source_note(
+    by: Option<Target>,
+    cause: Option<Target>,
+) -> DamageSourceNoteKind {
+    match cause {
+        Some(Target::Mob(_)) => DamageSourceNoteKind::HandledByMob,
+        Some(target) => DamageSourceNoteKind::Cause {
+            target,
+            living: matches!(
+                target,
+                Target::Player | Target::Guest(_) | Target::Stand(_) | Target::Dragon(_)
+            ),
+        },
+        None => match by {
+            Some(target) => DamageSourceNoteKind::Direct(target),
+            None => DamageSourceNoteKind::None,
+        },
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 #[path = "attribute_missing_tests_server.rs"]
 pub mod attribute_missing_tests;
@@ -1127,3 +1236,36 @@ use sunrise_gameplay_common::game::tables::GameItems as _;
 use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
 
 use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
+
+fn is_damage_broadcast(event: &sunrise_sim::motion::MotionEvent) -> bool {
+    matches!(
+        event,
+        sunrise_sim::motion::MotionEvent::Health(
+            sunrise_sim::health::HealthEvent::DamageBroadcast { .. }
+        )
+    )
+}
+
+/// The damage broadcasts the player in place has yet to publish.
+fn damage_broadcasts(lp: &crate::game::server_side::ServerTurn) -> usize {
+    lp.common.pl.player.as_ref().map_or(0, |p| {
+        p.events.iter().filter(|e| is_damage_broadcast(e)).count()
+    })
+}
+
+/// Unqueue the broadcast a hit added after the `earlier` ones.
+fn drop_damage_broadcast(lp: &mut crate::game::server_side::ServerTurn, earlier: usize) {
+    let Some(player) = lp.common.pl.player.as_mut() else {
+        return;
+    };
+    let added = player
+        .events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| is_damage_broadcast(e))
+        .nth(earlier)
+        .map(|(i, _)| i);
+    if let Some(i) = added {
+        player.events.remove(i);
+    }
+}

@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod exp_drop_tests;
+#[cfg(test)]
 pub(in crate::game) mod item_picked_up_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod on_block_placed_by_tests;
@@ -136,6 +138,8 @@ pub mod is_primary_item_for;
 pub mod is_possible_to_respawn_in;
 
 pub mod is_pathfindable;
+
+pub mod is_valid_spawn;
 
 pub mod is_not_replaceable_by_pick_action;
 

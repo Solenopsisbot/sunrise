@@ -1,0 +1,4 @@
+# Non-mob, non-player, and general-entity death message tests need prepared resources.
+sunrise-gameplay game::server_side::combat::death_message_tests::a_hit_of_a_cause_that_is_not_living_keeps_the_last_attacker lib daily resources
+sunrise-gameplay game::server_side::combat::death_message_tests::direct_entity_without_cause_fills_death_message_for_any_entity lib daily resources
+sunrise-gameplay game::server_side::combat::death_message_tests::non_mob_non_player_attackers_fill_death_message_with_custom_or_type_name lib daily resources

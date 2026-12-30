@@ -205,7 +205,7 @@ impl Goal for NearestTarget {
                 let attacker = m.species();
                 for candidate in cx.w.nearby(pos, range, |s| {
                     s.id != id
-                        && !s.playing_dead
+                        && s.seen_as_enemy()
                         && !illager_spares(attacker, s)
                         && prey.accepts_mob(s, cx.w)
                 }) {
@@ -511,6 +511,7 @@ impl AvoidEntity {
         let mut hit = None;
         for s in cx.w.nearby(cx.base.position(), max, move |s| {
             s.id != id
+                && s.seen_as_enemy()
                 && list.contains(&s.species)
                 && seen_when.is_none_or(|f| f(s))
                 && (s.position.y - y).abs() <= 3.0 + max

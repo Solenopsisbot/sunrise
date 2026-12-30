@@ -10,6 +10,12 @@ pub fn create() -> LegacyRandom {
     LegacyRandom::new(unique_seed())
 }
 
+/// `RandomSource.createThreadLocalInstance()`: seeded from the calling thread's own stream, never from
+/// `unique_seed` or a seed tape. Under `SUNRISE_STILL` and `SUNRISE_TEST_SEEDS` every thread's stream repeats.
+pub fn create_thread_local_instance() -> LegacyRandom {
+    LegacyRandom::new(next_thread_local_seed())
+}
+
 /// An entity's own random (`Entity.random`), `RandomSource.create()` as
 /// vanilla's is. Draws from an entity's own random never touch the level's.
 pub fn entity() -> LegacyRandom {
@@ -64,7 +70,45 @@ impl Drop for RestoreSeeds {
     }
 }
 
+/// SplitMix64's step.
+const GOLDEN_GAMMA: i64 = 0x9e37_79b9_7f4a_7c15_u64 as i64;
+
+/// A 64-bit finaliser; a bijection, so distinct inputs stay distinct.
+fn mix64(seed: i64) -> i64 {
+    let z = seed as u64;
+    let z = (z ^ (z >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+    let z = (z ^ (z >> 33)).wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    (z ^ (z >> 33)) as i64
+}
+
+/// Stands for `ThreadLocalRandom.current().nextLong()`, whose own seed is never observable.
+fn next_thread_local_seed() -> i64 {
+    THREAD_LOCAL_SEED.with(|seed| {
+        seed.set(seed.get().wrapping_add(GOLDEN_GAMMA));
+        mix64(seed.get())
+    })
+}
+
+/// Where a thread's stream starts: distinct per thread, or the same on each when seeds must repeat.
+fn thread_local_start() -> i64 {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static BASE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    static THREADS: AtomicI64 = AtomicI64::new(0);
+    if test_seeds() || still() {
+        return mix64(0);
+    }
+    let base = *BASE.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as i64)
+    });
+    let thread = THREADS.fetch_add(1, Ordering::Relaxed);
+    mix64(base.wrapping_add(thread.wrapping_mul(GOLDEN_GAMMA)))
+}
+
 thread_local! {
+    /// This thread's stream behind `create_thread_local_instance`.
+    static THREAD_LOCAL_SEED: std::cell::Cell<i64> = std::cell::Cell::new(thread_local_start());
     /// This thread's uniquifier under `SUNRISE_TEST_SEEDS`.
     static THREAD_UNIQUIFIER: std::cell::Cell<i64> = const { std::cell::Cell::new(UNIQUIFIER_START) };
     static SEEDS: std::cell::RefCell<Option<SeedScope>> = const { std::cell::RefCell::new(None) };
@@ -210,6 +254,17 @@ mod tests {
         assert!(caught.is_err());
         let (fresh, fresh_tape) = record_seeds(unique_seed);
         replay_seeds(fresh_tape, || assert_eq!(unique_seed(), fresh));
+    }
+
+    #[test]
+    fn thread_local_instances_differ_by_thread_and_take_no_unique_seed() {
+        let draw = || create_thread_local_instance().next_long();
+        let ((), tape) = record_seeds(|| assert_ne!(draw(), draw()));
+        assert!(tape.seeds.is_empty());
+        if !test_seeds() && !still() {
+            let other = std::thread::spawn(thread_local_start);
+            assert_ne!(thread_local_start(), other.join().unwrap());
+        }
     }
 
     #[test]

@@ -58,23 +58,44 @@ pub const SYNCHRONIZED: &[&str] = &[
     "minecraft:worldgen/block_state_provider",
 ];
 
-/// Append validated load declarations after vanilla, preserving its numeric IDs.
-/// Both the LAN server and a client's prepared built-ins use this same ordering.
-pub fn with_custom_stats(mut builtin: Builtin) -> Builtin {
-    let custom = mod_api::__private::custom_stat_declarations();
-    if !custom.is_empty() {
-        let ids = builtin
-            .registries
-            .entry("minecraft:custom_stat".into())
-            .or_default();
-        let mut names = std::mem::take(&mut ids.names);
-        for id in custom {
-            if !names.contains(id) {
-                names.push(id.clone());
-            }
-        }
-        *ids = sunrise_protocol::registry::Ids::from_names(names);
+/// Append names after vanilla, preserving its numeric IDs and skipping names
+/// the table already holds.
+fn append_declared_ids(
+    builtin: &mut Builtin,
+    registry: &str,
+    declared: impl IntoIterator<Item = impl AsRef<str>>,
+) {
+    let mut pending = declared.into_iter().peekable();
+    if pending.peek().is_none() {
+        return;
     }
+    let table = builtin.registries.entry(registry.into()).or_default();
+    let mut extended = std::mem::take(&mut table.names);
+    for id in pending {
+        let id = id.as_ref();
+        if !extended.iter().any(|name| name == id) {
+            extended.push(id.to_owned());
+        }
+    }
+    *table = sunrise_protocol::registry::Ids::from_names(extended);
+}
+
+/// Append validated load declarations after vanilla, preserving its numeric IDs.
+/// Both the LAN server and a client's prepared built-ins use this same ordering
+/// for custom statistics and declared sound events.
+pub fn with_declared_builtin_entries(mut builtin: Builtin) -> Builtin {
+    append_declared_ids(
+        &mut builtin,
+        "minecraft:custom_stat",
+        mod_api::__private::custom_stat_declarations(),
+    );
+    append_declared_ids(
+        &mut builtin,
+        "minecraft:sound_event",
+        mod_api::__private::sound_event_declarations()
+            .iter()
+            .map(|declaration| declaration.id.as_str()),
+    );
     builtin
 }
 pub const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";
@@ -162,7 +183,7 @@ where
         .transpose()
         .map_err(|error| error.to_string())?
         .unwrap_or_default();
-    let builtin = with_custom_stats(builtin);
+    let builtin = with_declared_builtin_entries(builtin);
     for (key, ids) in &builtin.registries {
         if is_dynamic_registry(key) {
             continue;
@@ -914,7 +935,7 @@ impl SyncData {
             sunrise_world::json_folder::read(&resources.join("data/minecraft/recipe"))
         });
         let registries_step = startup::step("sync.registries");
-        let builtin = with_custom_stats(
+        let builtin = with_declared_builtin_entries(
             Builtin::find(resources)
                 .and_then(|p| Builtin::load(&p).ok())
                 .ok_or("registries.json not found next to the resources")?,
@@ -1043,6 +1064,9 @@ impl SyncData {
                 let mut files = sunrise_world::damage_source::resource_files(resources, path)
                     .map_err(|e| e.to_string())?;
                 let packed: FxHashSet<_> = overlay.kind(path).map(|(id, _)| id).collect(); // LOOKUP
+                for id in overlay.hidden(path) {
+                    files.remove(id);
+                }
                 for (id, versions) in overlay.kind(path) {
                     files.insert(
                         id.into(),
@@ -3267,5 +3291,68 @@ mod transient_dialog_tests {
         assert!(error.contains("test:bad_hover: "), "{error}");
         assert!(error.contains("minecraft:map_post_processing"), "{error}");
         assert!(!error.contains("test:good"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod declared_builtin_entry_tests {
+    use super::*;
+    use sunrise_protocol::registry::Ids;
+
+    fn sound_builtin(names: &[&str]) -> Builtin {
+        let mut builtin = Builtin::default();
+        builtin.registries.insert(
+            "minecraft:sound_event".into(),
+            Ids::from_names(names.iter().map(|name| (*name).to_owned()).collect()),
+        );
+        builtin
+    }
+
+    #[test]
+    fn declared_entries_leave_vanilla_ids_when_nothing_is_declared() {
+        let builtin = sound_builtin(&["minecraft:a", "minecraft:b"]);
+        let appended = with_declared_builtin_entries(builtin);
+        let ids = appended.get("minecraft:sound_event").unwrap();
+        assert_eq!(ids.names, ["minecraft:a", "minecraft:b"]);
+        assert_eq!(ids.id("minecraft:a"), Some(0));
+        assert_eq!(ids.id("minecraft:b"), Some(1));
+    }
+
+    #[test]
+    fn declared_sound_events_append_after_vanilla_in_order_and_dedupe() {
+        struct Declare;
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for Declare {
+            fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+                r.declare_sound_event(
+                    "chime",
+                    mod_api::SoundSource::Blocks,
+                    mod_api::SoundEventRange::Fixed(8.0),
+                )
+                .unwrap();
+                r.declare_sound_event(
+                    "horn",
+                    mod_api::SoundSource::Neutral,
+                    mod_api::SoundEventRange::Variable,
+                )
+                .unwrap();
+            }
+        }
+
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new("demo", Box::new(Declare))].into();
+        mod_platform::testing::with_registered_mods(mods, || {
+            let builtin = sound_builtin(&["minecraft:a", "minecraft:b", "demo:chime"]);
+            let appended = with_declared_builtin_entries(builtin);
+            let ids = appended.get("minecraft:sound_event").unwrap();
+            assert_eq!(
+                ids.names,
+                ["minecraft:a", "minecraft:b", "demo:chime", "demo:horn"]
+            );
+            assert_eq!(ids.id("minecraft:a"), Some(0));
+            assert_eq!(ids.id("minecraft:b"), Some(1));
+            assert_eq!(ids.id("demo:chime"), Some(2));
+            assert_eq!(ids.id("demo:horn"), Some(3));
+        })
+        .unwrap();
     }
 }

@@ -506,12 +506,13 @@ impl crate::game::ClientGame<'_> {
             Some(Err(e)) => return Err(sunrise_command::CommandError::new(Text::literal(e))),
             None => (0, None),
         };
-        let stack = ItemStack {
+        let mut stack = ItemStack {
             item: id.as_str().into(),
             count,
             damage,
             extra,
         };
+        stack.settle(self.items());
         let max_stack = self.stack_max_size(&stack);
         if count > max_stack {
             return Err(sunrise_gameplay_common::game::commands_common::err(

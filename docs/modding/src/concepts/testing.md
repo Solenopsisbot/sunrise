@@ -79,6 +79,9 @@ bucket sounds `FluidKey::pickup_sound` and `FluidKey::empty_sound` answer throug
 and `ItemKey::bucket_fluid` answers back through `host.block_states()`, so the empty bucket's `ITEM_FLUIDS` fills
 to it and the filled one drains.
 
+`host.registries.block_tag(tag, blocks)` binds a block tag. The first one completes the load's block table with its
+blocks, so a test that uses other blocks too calls `host.registries.resolve_blocks([...])` with all of them first.
+
 A fake's constructors do not install or resolve entity types. Declare its entities with
 `host.level.entity(id, kind)`, then call `host.resolve_entity_types().unwrap()` explicitly.
 This freezes the current load's table with requested mod keys, the player type and every kind in

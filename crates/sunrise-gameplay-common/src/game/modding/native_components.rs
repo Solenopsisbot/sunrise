@@ -121,6 +121,12 @@ pub trait NativeComponentsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         let remote = self.side_remote_registry_names().map(|names| names.dynamic);
         resolve_jukebox_song(stack, self.items(), remote)
     }
+    /// A stack's effective food properties for held or hovered previews: `minecraft:food`
+    /// (prototype, stack override, or removal) plus consumable eat seconds and
+    /// apply-effects entries. `None` where the stack is not food.
+    fn food_properties(&self, stack: &ItemStack) -> Option<mod_api::FoodPropertiesView> {
+        resolve_food_properties(stack, self.items())
+    }
     /// Item `item`'s cooking-fuel burn time in ticks (`FuelValues.burnDuration` of its `cooking_fuel`
     /// component, the data pack's context int provider resolved), None where it is no fuel. API
     /// @API:item_components@.
@@ -404,6 +410,67 @@ pub(crate) fn resolve_jukebox_song(
     jukebox_song_info(id, song)
 }
 
+/// Resolve `stack`'s effective food properties against `items`: the `minecraft:food`
+/// component (prototype, stack override, or removal) plus consumable eat seconds and
+/// apply-effects entries. `None` where the stack is not food.
+pub(crate) fn resolve_food_properties(
+    stack: &ItemStack,
+    items: &sunrise_items::items::Items,
+) -> Option<mod_api::FoodPropertiesView> {
+    let info = items.get(&stack.item);
+    let (nutrition, saturation) =
+        sunrise_sim::item_sync::food(stack, info.and_then(|info| info.food))?;
+    let always_edible = match stack.data().and_then(|d| d.other("minecraft:food")) {
+        Some(food) => sunrise_world::datafix::dynamic::as_bool(food.get("can_always_eat"), false),
+        None => info.is_some_and(|info| info.can_always_eat),
+    };
+    let consumable = stack.consumable(info);
+    let eat_seconds = consumable.map_or(1.6, |c| c.seconds);
+    let mut effects = Vec::new();
+    if let Some(consumable) = consumable {
+        for effect in &consumable.effects {
+            if let sunrise_items::items::ConsumeEffect::ApplyEffects {
+                effects: specs,
+                probability,
+            } = effect
+            {
+                for spec in specs {
+                    match mod_api::Identifier::parse(&spec.id) {
+                        Ok(id) => effects.push(mod_api::FoodEffectView::new(
+                            id,
+                            spec.duration,
+                            spec.amplifier,
+                            *probability,
+                        )),
+                        Err(_) => warn_bad_food_effect(&stack.item, &spec.id),
+                    }
+                }
+            }
+        }
+    }
+    Some(mod_api::FoodPropertiesView::new(
+        nutrition as i32,
+        saturation,
+        always_edible,
+        eat_seconds,
+        effects,
+    ))
+}
+
+/// Logs a food effect whose id does not parse, once per item and id: a tooltip reads it every frame.
+#[cold]
+fn warn_bad_food_effect(item: &str, effect: &str) {
+    static WARNED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+    let mut warned = WARNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if warned.iter().any(|(i, e)| i == item && e == effect) {
+        return;
+    }
+    log::warn!("Sunrise: food_properties of {item} leaves out an effect with a bad id: {effect:?}");
+    warned.push((item.to_owned(), effect.to_owned()));
+}
+
 fn jukebox_song_info(
     id: mod_api::Identifier,
     song: &sunrise_items::items::Song,
@@ -626,5 +693,85 @@ mod tests {
         let bare_mut = BareServerHost;
         let as_read: &dyn mod_api::Host = &bare_mut;
         assert_eq!(as_read.jukebox_song(&stack), None);
+    }
+
+    #[test]
+    fn resolve_food_properties_reads_default_override_and_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("items.json"),
+            r#"{"minecraft:apple":{"minecraft:food":{"nutrition":4,"saturation":2.4,"can_always_eat":true},"minecraft:consumable":{"consume_seconds":0.8,"on_consume_effects":[{"type":"minecraft:apply_effects","probability":0.5,"effects":[{"id":"minecraft:regeneration","duration":100,"amplifier":1}]}]}},"minecraft:stick":{}}"#,
+        )
+        .unwrap();
+        let defaults = sunrise_world::item_defaults::read(dir.path()).unwrap();
+        let items = Items::catalog(
+            dir.path(),
+            &sunrise_world::loot::PackOverlay::NONE,
+            &defaults,
+        )
+        .unwrap();
+
+        let apple = ItemStack::new("minecraft:apple", 1);
+        let food = resolve_food_properties(&apple, &items).expect("apple food");
+        assert_eq!(food.nutrition, 4);
+        assert_eq!(food.saturation, 2.4);
+        assert!(food.always_edible);
+        assert_eq!(food.eat_seconds, 0.8);
+        assert_eq!(food.effects.len(), 1);
+        let effect = &food.effects[0];
+        assert_eq!(effect.effect.as_str(), "minecraft:regeneration");
+        assert_eq!(effect.duration_ticks, 100);
+        assert_eq!(effect.amplifier, 1);
+        assert_eq!(effect.chance, 0.5);
+
+        assert_eq!(
+            resolve_food_properties(&ItemStack::new("minecraft:stick", 1), &items),
+            None
+        );
+
+        let mut overridden = ItemStack::new("minecraft:stick", 1);
+        overridden.data_mut().set_other(
+            "minecraft:food",
+            Some(Tag::compound([
+                ("nutrition", Tag::Int(2)),
+                ("saturation", Tag::Float(0.5f32.to_bits())),
+                ("can_always_eat", Tag::Byte(1)),
+            ])),
+        );
+        let food = resolve_food_properties(&overridden, &items).expect("stick food override");
+        assert_eq!(food.nutrition, 2);
+        assert!(food.always_edible);
+        assert_eq!(food.eat_seconds, 1.6);
+        assert!(food.effects.is_empty());
+
+        let mut removed = ItemStack::new("minecraft:apple", 1);
+        removed
+            .data_mut()
+            .set_other("!minecraft:food", Some(Tag::Compound(Default::default())));
+        assert_eq!(resolve_food_properties(&removed, &items), None);
+    }
+
+    #[test]
+    fn partial_and_fake_hosts_decline_food_properties_without_panicking() {
+        struct BareHost;
+        impl mod_api::Host for BareHost {}
+        mod_api::impl_host_areas!(BareHost);
+        struct BareServerHost;
+        impl mod_api::Host for BareServerHost {}
+        mod_api::impl_host_areas!(BareServerHost);
+        impl mod_api::ServerHost for BareServerHost {}
+        mod_api::impl_server_host_areas!(BareServerHost);
+
+        let mut fake = mod_api::testing::FakeHost::new();
+        let stick_id = mod_api::Identifier::parse("minecraft:stick").unwrap();
+        fake.registries.resolve_items([stick_id.clone()]).unwrap();
+        let stick = fake.item_key(&stick_id).expect("stick key");
+        let stack = mod_api::ItemStack::new(stick, 1).unwrap();
+        assert_eq!(fake.food_properties(&stack), None);
+        let bare: &dyn mod_api::Host = &BareHost;
+        assert_eq!(bare.food_properties(&stack), None);
+        let bare_mut = BareServerHost;
+        let as_read: &dyn mod_api::Host = &bare_mut;
+        assert_eq!(as_read.food_properties(&stack), None);
     }
 }

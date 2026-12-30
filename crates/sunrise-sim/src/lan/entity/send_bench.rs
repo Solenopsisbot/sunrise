@@ -13,6 +13,8 @@ struct Scene {
     trackers: Vec<Tracker>,
     out: Vec<Vec<super::super::Body>>,
     chunks: crate::fast_hash::FxHashSet<(i32, i32)>, // LOOKUP
+    /// Spread over a world and standing still, but for one viewer in 16.
+    spread: bool,
 }
 
 impl Scene {
@@ -43,12 +45,38 @@ impl Scene {
             chunks: (-2..=2)
                 .flat_map(|x| (-2..=2).map(move |z| (x, z)))
                 .collect(),
+            spread: false,
         }
+    }
+
+    /// `entities` over 20x20 chunks, most out of any one viewer's range, as players on a server are.
+    fn spread(viewers: usize, entities: usize) -> Self {
+        let mut scene = Self::new(viewers, entities);
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        for row in &mut scene.fixture.rows {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            row.position = [
+                (seed % 320) as f64 - 160.0,
+                64.0,
+                ((seed >> 20) % 320) as f64 - 160.0,
+            ];
+        }
+        scene.chunks = (-12..=12)
+            .flat_map(|x| (-12..=12).map(move |z| (x, z)))
+            .collect();
+        scene.spread = true;
+        scene
     }
 
     fn step(&mut self, tick: usize) -> Duration {
         for (i, row) in self.fixture.rows.iter_mut().enumerate() {
-            row.position[0] = (i % 8) as f64 + (tick % 64) as f64 / 32.0;
+            if self.spread {
+                row.position[0] += if tick % 64 < 32 { 0.03125 } else { -0.03125 };
+            } else {
+                row.position[0] = (i % 8) as f64 + (tick % 64) as f64 / 32.0;
+            }
             row.yaw = (tick % 120) as f32 * 3.0;
             row.head_yaw = row.yaw;
         }
@@ -74,7 +102,7 @@ impl Scene {
                 far: &[],
                 spectator: false,
                 permission: 0,
-                moved: true,
+                moved: !self.spread || i % 16 == tick % 16,
                 position: self.fixture.rows[i].position,
                 view_distance: 10,
                 chunks: &self.chunks,
@@ -135,6 +163,17 @@ fn tracker_send_benchmark() {
         (400, 400),
         (600, 600),
     ];
+    let cases = cases
+        .map(|(viewers, entities)| (viewers, entities, false))
+        .into_iter()
+        .chain([
+            (8, 250, true),
+            (20, 1400, true),
+            (40, 250, true),
+            (100, 750, true),
+            (200, 1500, true),
+            (400, 3000, true),
+        ]);
     println!(
         "SEND_BENCH {}",
         serde_json::json!({
@@ -142,9 +181,13 @@ fn tracker_send_benchmark() {
             "allocator": "sunrise_threads::GameAllocator",
         })
     );
-    for (viewers, entities) in cases {
+    for (viewers, entities, spread) in cases {
         for round in 0..7 {
-            let mut scene = Scene::new(viewers, entities);
+            let mut scene = if spread {
+                Scene::spread(viewers, entities)
+            } else {
+                Scene::new(viewers, entities)
+            };
             for tick in 1..=10 {
                 scene.step(tick);
                 let _ = scene.events();
@@ -160,7 +203,7 @@ fn tracker_send_benchmark() {
             println!(
                 "SEND_BENCH {}",
                 serde_json::json!({
-                    "viewers": viewers, "entities": entities, "round": round,
+                    "viewers": viewers, "entities": entities, "spread": spread, "round": round,
                     "phase": "tick_with_pairing",
                     "tick_ns": samples, "packets": packets,
                 })

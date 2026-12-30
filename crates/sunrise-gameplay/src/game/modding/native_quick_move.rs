@@ -6,7 +6,7 @@ use super::slot_changes::{SlotChangedBacking, SlotChangedMenu, SlotSnapshots};
 use crate::game::server_side::native_hooks_server::block_entity_tick::ResidentBlockEntityAccess;
 use crate::game::server_side::players::ServerPlayers;
 use mod_api::{BlockEntityRef, BlockEntityScope, BlockEntityTypeKey};
-use sunrise_gameplay_common::game::api_values::{TryIntoApi, TryIntoEngine};
+use sunrise_gameplay_common::game::api_values::{TryIntoApi, slot_write};
 use sunrise_gameplay_common::game::transactions::After;
 use sunrise_items::items::ItemStack;
 use sunrise_level::{
@@ -458,7 +458,7 @@ impl crate::game::ServerGame<'_> {
         if held == original {
             Ok(Some(clicked.clone()))
         } else {
-            held.try_into_engine(self.items()).map_err(|error| {
+            slot_write(held.as_ref(), Some(clicked), self.items()).map_err(|error| {
                 log::warn!("mod menu_quick_move write refused: {error:?}");
                 QuickMoveOutcome::Rejected
             })

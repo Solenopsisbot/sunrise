@@ -8,6 +8,7 @@ use sunrise_gameplay_common::game::{
     general::general_type_catalog,
     native_components::NativeComponentsGameExt1 as _,
     native_entity_base::{BuiltinKind, NativeEntityBase, owned},
+    native_entity_refs_common::NativeEntityRefsCommonGameExt4 as _,
 };
 use sunrise_sim::store::base::{BaseFlags, SHARED_FLAG_GLOWING, SHARED_FLAG_ON_FIRE};
 use sunrise_sim::store::classes_generated::EntityC;
@@ -32,21 +33,7 @@ impl ServerGame<'_> {
         lp: &crate::game::server_side::ServerTurn,
         t: Target,
     ) -> Option<BuiltinKind> {
-        use sunrise_sim::projectiles::ProjectileKind;
-        match t {
-            Target::Tnt(_) => Some(BuiltinKind::Tnt),
-            Target::Crystal(_) => Some(BuiltinKind::EndCrystal),
-            Target::Dragon(_) | Target::DragonPart(_) => Some(BuiltinKind::EnderDragon),
-            Target::Cloud(_) => Some(BuiltinKind::AreaEffectCloud),
-            Target::Projectile(id) => {
-                match body_by_id(&lp.common.lv.store, &lp.common.lv.bodies.projectiles, id)?.kind {
-                    ProjectileKind::WitherSkull { .. } => Some(BuiltinKind::WitherSkull),
-                    ProjectileKind::ShulkerBullet { .. } => Some(BuiltinKind::ShulkerBullet),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
+        BuiltinKind::from_type_id(self.native_entity_kind_name(lp, t)?)
     }
 
     /// The base state of the entity `t` names, or None when its body is gone.

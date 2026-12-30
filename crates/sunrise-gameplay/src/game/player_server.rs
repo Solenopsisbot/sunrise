@@ -20,13 +20,14 @@ use sunrise_gameplay_common::game::{
 use sunrise_items::items::ItemStack;
 use sunrise_sim::{
     lan::{player_record::PlayerBody, playerdata::ints_uuid},
+    minecart_types::behavior_spec,
     store::{
         base::{
             EntityPose, SHARED_FLAG_FALL_FLYING, SHARED_FLAG_GLOWING, SHARED_FLAG_INVISIBLE,
             SHARED_FLAG_ON_FIRE, SHARED_FLAG_SHIFT_KEY_DOWN, SHARED_FLAG_SPRINTING,
             SHARED_FLAG_SWIMMING,
         },
-        classes_generated::{EntityC, LivingEntityC, PlayerC, kind_spec},
+        classes_generated::{EntityC, LivingEntityC, PlayerC},
         codec::RetainedBranch,
         cold::ColdBase,
         column::SlotColumn,
@@ -560,6 +561,17 @@ impl crate::game::ServerGame<'_> {
         ))
     }
 
+    /// `LivingEntity.getScale` of `body`, read from the player boxes: the `minecraft:scale` its box was last sized with, 1 when it has no live body.
+    pub(in crate::game) fn live_player_scale(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        body: PlayerBody,
+    ) -> f32 {
+        self.live_player_boxes(lp, body)
+            .and_then(|(common, _)| common.player.as_ref())
+            .map_or(1.0, |motion| motion.scale)
+    }
+
     /// Builds an initial `PlayerSyncedBody` seeded with the player's real pose, health, and cold state.
     pub(in crate::game) fn initial_player_synced_body(
         common: &sunrise_gameplay_common::game::CommonPlayer,
@@ -597,6 +609,7 @@ impl crate::game::ServerGame<'_> {
         body: PlayerBody,
         sync: PlayerStoreSync,
     ) {
+        let from = edit.player_body(body).map(|player| player.position());
         if let Some(mut live) = edit.player_live(body) {
             if live.position() != sync.position
                 || live.yaw().to_bits() != sync.yaw.to_bits()
@@ -613,6 +626,11 @@ impl crate::game::ServerGame<'_> {
             if let Some(retained) = sync.retained {
                 live.set_retained(retained);
             }
+        }
+        if let Some(from) = from
+            && from != sync.position
+        {
+            edit.move_occupant_section(ServerOccupant::Player(body), from, sync.position);
         }
         if let Some(mut slots) = edit.synced(ServerOccupant::Player(body))
             && let Some(mut view) = slots.view::<PlayerC>()
@@ -837,7 +855,7 @@ impl crate::game::ServerGame<'_> {
                 QueryHit::Occupant(o) => {
                     if let Some(key) = o.entity_key()
                         && let Some(base) = store.base(key)
-                        && let Some(spec) = kind_spec(base.kind)
+                        && let Some(spec) = behavior_spec(base.kind)
                         && let Some((bounds, radius)) = self.server_pickable(lp, key, spec.family)
                     {
                         visit(base.id.get(), bounds, radius);

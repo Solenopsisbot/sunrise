@@ -22,6 +22,12 @@ pub struct TravelMarks {
     /// `PlayerEffects::changes` as the last tick saw it.
     pub effect_changes: u32,
 }
+/// Criteria a trigger matched, kept until its transaction commits: (advancement, criterion)
+/// indexes in `tree`.
+pub struct MatchedCriteria {
+    pub tree: Arc<Tree>,
+    pub hits: Vec<(usize, usize)>,
+}
 #[derive(Default)]
 pub struct AdvState {
     pub tree: Arc<Tree>,

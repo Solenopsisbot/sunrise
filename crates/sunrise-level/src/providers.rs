@@ -74,6 +74,9 @@ impl Providers {
             .into_iter()
             .zip([&mut providers.ints, &mut providers.floats])
         {
+            for id in overlay.hidden(kind) {
+                table.remove(id);
+            }
             for (id, files) in overlay.kind(kind) {
                 let value = serde_json::from_slice(sunrise_world::loot::PackOverlay::top(files))
                     .map_err(|error| format!("{kind} {id}: {error}"))?;

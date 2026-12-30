@@ -35,13 +35,6 @@ fn an_untamed_feline_goes_once_it_is_old() {
 #[ignore = "daily"]
 fn a_named_fish_or_axolotl_never_despawns() {
     crate::mobs::world::with_prepared_test_world(&[], |w, types| {
-        let far = MobWorld {
-            side: crate::motion::dry_side(),
-            variant_tables: None,
-            // 200 blocks from the player: past the 128 a monster loses.
-            nearest_player: Some(Vec3::new(200.0, 64.0, 0.0)),
-            ..w.clone()
-        };
         let checked = |id: &str, name: Option<&str>| {
             let kind = std::sync::Arc::new(types.types[id].clone());
             let mut m = Mob::new(kind, 0.0);
@@ -52,7 +45,15 @@ fn a_named_fish_or_axolotl_never_despawns() {
                     name.into(),
                 ))
             }));
-            despawn_check(&mut m, &base, synced.read(), &far)
+            despawn_check(
+                &mut m,
+                &base,
+                synced.read(),
+                w.rides,
+                w.difficulty.effective == 0.0,
+                // 200 blocks from the player: past the 128 a monster loses.
+                Some(Vec3::new(200.0, 64.0, 0.0)),
+            )
         };
         for fish in ["minecraft:cod", "minecraft:salmon", "minecraft:axolotl"] {
             assert!(checked(fish, Some("Bubbles")), "{fish} keeps its name");
@@ -85,7 +86,7 @@ fn despawn_at(
     nearest_player: Option<Vec3>,
 ) -> bool {
     let synced = MobSyncedWork::for_mob(m, None);
-    check_despawn_at(
+    check_despawn(
         m,
         base,
         synced.read(),

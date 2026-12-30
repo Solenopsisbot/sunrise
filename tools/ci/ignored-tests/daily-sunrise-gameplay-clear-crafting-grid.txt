@@ -1,0 +1,3 @@
+# ClearInventoryCommands.clearInventory counts and clears the 2x2 crafting grid and makes its result again.
+sunrise-gameplay game::server_side::lan_crafting::clear_command_tests_server::clear_counts_the_crafting_grid_and_takes_nothing_when_max_count_is_0 lib daily resources
+sunrise-gameplay game::server_side::lan_crafting::clear_command_tests_server::clear_takes_from_the_crafting_grid_before_the_cursor_and_makes_its_result_again lib daily resources

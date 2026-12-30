@@ -28,11 +28,17 @@ impl ItemEntity {
         let inner = self
             .bounds_at(pos)
             .deflate(Vec3::new(1.0e-7, 1.0e-7, 1.0e-7));
-        !crate::collisions::no_collision_with_context(
-            &mut scene,
-            inner,
-            self.collision_context(id, pos),
-        )
+        let context = self.collision_context(id, pos);
+        if scene.blocks.cells_without_collision(inner) {
+            let entity = context
+                .entity()
+                .unwrap_or(sunrise_world::entity_obstruction::EntityIdentity(0));
+            return !sunrise_world::world_movement::no_entity_or_border_collision(
+                &mut scene, entity, inner,
+            )
+            .unwrap_or(false);
+        }
+        !crate::collisions::no_collision_with_context(&mut scene, inner, context)
     }
 }
 

@@ -2,7 +2,7 @@ AbstractHorse.registerGoals	port	crates/sunrise-sim/src/mobs/equine.rs::register
 AbstractHorse.addBehaviourGoals	inline	crates/sunrise-sim/src/mobs/equine.rs::register	float, mount panic and tempt come after the rest; none for a skeleton horse, no panic for a zombie horse
 AbstractHorse.getFlag	skip:other		bit accessor of the synched flags; Sunrise keeps tame, eating (flag) and standing (counter) as separate fields
 AbstractHorse.setFlag	skip:other		bit accessor of the synched flags; the bits are packed for sync in lan.rs::mob_meta and read back in equine::set_flags
-AbstractHorse.canUseSlot	port	crates/sunrise-gameplay/src/dispense_rules.rs::mob_can_use_slot	saddle needs an alive tamed adult; horses, zombie horses, skeleton horses and llamas allow every slot
+AbstractHorse.canUseSlot	port	crates/sunrise-sim/src/mobs/equipment_slot.rs::mob_can_use_slot	saddle needs an alive tamed adult; horses, zombie horses, skeleton horses and llamas allow every slot
 AbstractHorse.equipBodyArmor	inline	crates/sunrise-gameplay/src/game/mobs/mounts.rs::Game::interact_mount	gap: minor: right click armours only a tamed Horse, a tamed zombie horse needs the inventory screen
 AbstractHorse.canDispenserEquipIntoSlot	port	crates/sunrise-gameplay/src/dispense_rules.rs::mob_can_dispenser_equip	body and saddle of a tamed mount
 AbstractHorse.modifyTemper	inline	crates/sunrise-gameplay/src/game/mobs/mounts.rs::Game::feed_mount	temper raised by the food, clamped to the maximum; a buck adds 5 in equine.rs RunAroundLikeCrazy::tick
@@ -33,7 +33,7 @@ AbstractHorse.positionRider	port	crates/sunrise-gameplay-common/src/game/mobs/mo
 AbstractHorse.generateMaxHealth	port	crates/sunrise-sim/src/mobs/finalize.rs::Ctx::horse_health
 AbstractHorse.generateJumpStrength	port	crates/sunrise-sim/src/mobs/finalize.rs::Ctx::horse_jump
 AbstractHorse.generateSpeed	port	crates/sunrise-sim/src/mobs/finalize.rs::Ctx::horse_speed
-AbstractHorse.getSlot	missing		minor: /item cannot reach the mount slots horse.0 to horse.14
+AbstractHorse.getSlot	port	crates/sunrise-gameplay/src/game/administration/commands/items.rs::Game::entity_slot	horse.0 to horse.14, up to the chest's size
 AbstractHorse.getControllingPassenger	port	crates/sunrise-sim/src/mobs/equine.rs::controlled	a horse is controlled only while saddled, a tamed skeleton horse included (SkeletonHorse does not override isSaddled)
 AbstractHorse.getDismountLocationInDirection	inline	crates/sunrise-gameplay/src/game/mobs/mounts.rs::Game::dismount_mount	gap: minor: no climb up to 0.75 above the mount and no pose boxes, only block checks beside the mount
 AbstractHorse.getDismountLocationForPassenger	port	crates/sunrise-gameplay/src/game/mobs/mounts.rs::Game::dismount_mount	gap: minor: tries both sides by the mount's yaw then on top, not by the rider's main arm

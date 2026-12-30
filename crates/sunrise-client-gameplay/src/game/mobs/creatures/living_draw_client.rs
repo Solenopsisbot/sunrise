@@ -75,6 +75,41 @@ impl LivingVisibility {
     fn outline_only(self) -> bool {
         self.invisible && !self.seen_invisible && !self.illusioner_mirrors
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_cpu_body(
+        self,
+        mob: &Mob,
+        base: &sunrise_sim::store::base::EntityBase,
+        old: sunrise_sim::mobs::OldLiving,
+        synced: MobSyncedRef<'_>,
+        alpha: f32,
+        camera: glam::DVec3,
+        lookup: sunrise_client::mobs::render::Atlas<'_>,
+        packed: u32,
+        data: &dyn sunrise_client::mobs::render::RenderDataSource,
+        armor: &[sunrise_client::mobs::render::WornLayer<'_>],
+        frame_draw: &mut FrameDraw<'_>,
+        out: &mut Vec<Vertex>,
+    ) {
+        if self.seen_invisible {
+            sunrise_client::mobs::render::render_seen_invisible(
+                mob, base, old, synced, alpha, camera, lookup, packed, data, armor, frame_draw, out,
+            );
+        } else if self.layers_only {
+            sunrise_client::mobs::render::render_layers(
+                mob, base, old, synced, alpha, camera, lookup, packed, data, armor, frame_draw, out,
+            );
+        } else if self.outline_only() {
+            sunrise_client::mobs::render::render_invisible_outline(
+                mob, base, old, synced, alpha, camera, lookup, packed, data, armor, frame_draw, out,
+            );
+        } else {
+            sunrise_client::mobs::render::render_with_frame(
+                mob, base, old, synced, alpha, camera, lookup, packed, data, armor, frame_draw, out,
+            );
+        }
+    }
 }
 
 impl crate::game::ClientGame<'_> {
@@ -337,52 +372,20 @@ impl crate::game::ClientGame<'_> {
             );
             skinned = Some((mark, skin.bounds));
         } else if !modded {
-            if vis.seen_invisible {
-                sunrise_client::mobs::render::render_seen_invisible(
-                    mob,
-                    base,
-                    old,
-                    synced,
-                    alpha as f32,
-                    camera,
-                    &lookup,
-                    packed,
-                    &data,
-                    &armor,
-                    &mut frame_draw,
-                    out,
-                );
-            } else if vis.layers_only {
-                sunrise_client::mobs::render::render_layers(
-                    mob,
-                    base,
-                    old,
-                    synced,
-                    alpha as f32,
-                    camera,
-                    &lookup,
-                    packed,
-                    &data,
-                    &armor,
-                    &mut frame_draw,
-                    out,
-                );
-            } else {
-                sunrise_client::mobs::render::render_with_frame(
-                    mob,
-                    base,
-                    old,
-                    synced,
-                    alpha as f32,
-                    camera,
-                    &lookup,
-                    packed,
-                    &data,
-                    &armor,
-                    &mut frame_draw,
-                    out,
-                );
-            }
+            vis.render_cpu_body(
+                mob,
+                base,
+                old,
+                synced,
+                alpha as f32,
+                camera,
+                &lookup,
+                packed,
+                &data,
+                &armor,
+                &mut frame_draw,
+                out,
+            );
         }
         let model = frame_draw.model();
         // HDR output: mobs that are light shine by their kind, as blocks do (entity.wgsl
@@ -874,5 +877,110 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Issue #8799: `LivingEntityRenderer.getRenderType` gives an invisible glowing mob
+    /// `RenderTypes.outline`, so its silhouette is emitted for the outline pass while its regular
+    /// body vertices are discarded.
+    #[test]
+    fn invisible_glowing_mob_emits_outline_without_body_vertices() {
+        let models = synthetic_models("minecraft:zombie", 4.0);
+        let data = ClientMobData::default();
+        let render_data = ClientMobRender {
+            models: &models,
+            data: &data,
+        };
+        let lookup = |_: &str| Some([0.0, 0.0, 1.0, 1.0]);
+        let camera = glam::DVec3::new(0.0, 64.0, 6.0);
+        let mob = synthetic_mob("minecraft:zombie", Species::Zombie, Anim::Zombie);
+        let pos = Vec3::new(0.0, 64.0, 0.0);
+        let old = sunrise_sim::mobs::OldLiving {
+            pos,
+            yaw: 0.0,
+            pitch: 0.0,
+            head_yaw: 0.0,
+            body_yaw: 0.0,
+        };
+        let base = sunrise_sim::store::base::EntityBase::new(
+            mod_api::EntityId::new(11).unwrap(),
+            mob.kind.type_key,
+            [0, 0, 0, 11],
+            pos,
+            sunrise_sim::store::base::DEFAULT_MAX_AIR,
+        );
+
+        let run_case = |invisible: bool, outline: Option<u32>, seen_invisible: bool| {
+            let mut synced = MobSyncedWork::for_mob(&mob, None);
+            synced.set_invisible(invisible);
+            let vis = LivingVisibility::of(&mob, synced.read(), false, outline, seen_invisible);
+            let mut body_out = Vec::new();
+            let mut outline_out = Vec::new();
+            if vis.skips(outline) {
+                return (body_out, outline_out);
+            }
+            let entity_start = body_out.len();
+            let mut frame_draw = FrameDraw::new(true);
+            vis.render_cpu_body(
+                &mob,
+                &base,
+                old,
+                synced.read(),
+                0.0,
+                camera,
+                &lookup,
+                0x00F0_00F0,
+                &render_data,
+                &[],
+                &mut frame_draw,
+                &mut body_out,
+            );
+            if let Some(rgb) = outline {
+                let color = sunrise_client::mobs::render::abgr(rgb);
+                outline_out.extend(body_out[entity_start..].iter().map(|v| Vertex {
+                    color,
+                    normal: [0; 4],
+                    ..*v
+                }));
+                if vis.outline_only() {
+                    body_out.truncate(entity_start);
+                }
+            }
+            (body_out, outline_out)
+        };
+
+        // Invisible + glowing (or outline-marked via `entity_outline` hook):
+        // regular body vertices are dropped, while outline vertices are emitted.
+        let (inv_glow_body, inv_glow_outline) = run_case(true, Some(0x00FF_0000), false);
+        assert!(
+            inv_glow_body.is_empty(),
+            "invisible glowing mob must not emit regular body vertices"
+        );
+        assert!(
+            !inv_glow_outline.is_empty(),
+            "invisible glowing mob must emit outline vertices"
+        );
+        assert!(
+            inv_glow_outline
+                .iter()
+                .all(|v| v.color == sunrise_client::mobs::render::abgr(0x00FF_0000)),
+            "outline vertices must carry the requested outline colour"
+        );
+
+        // Invisible + NOT glowing: neither body nor outline vertices are emitted.
+        let (inv_plain_body, inv_plain_outline) = run_case(true, None, false);
+        assert!(inv_plain_body.is_empty());
+        assert!(inv_plain_outline.is_empty());
+
+        // Visible + glowing: both regular body and outline vertices are emitted.
+        let (vis_glow_body, vis_glow_outline) = run_case(false, Some(0x0000_FF00), false);
+        assert!(!vis_glow_body.is_empty());
+        assert_eq!(vis_glow_outline.len(), vis_glow_body.len());
+
+        // Invisible + glowing + seen_invisible (spectator / friendly team):
+        // translucent body vertices (alpha 0x26) AND outline vertices are emitted.
+        let (seen_body, seen_outline) = run_case(true, Some(0x0000_00FF), true);
+        assert!(!seen_body.is_empty());
+        assert!(seen_body.iter().all(|v| v.color >> 24 == 0x26));
+        assert_eq!(seen_outline.len(), seen_body.len());
     }
 }

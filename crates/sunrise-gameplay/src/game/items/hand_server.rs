@@ -37,6 +37,21 @@ impl ServerGame<'_> {
     pub(in crate::game) fn note_predicted_swing(&mut self) {
         self.server.predicted_swings += 1;
     }
+    /// `swing_arm_predicted` with the item's own interact animation.
+    pub(in crate::game::server_side) fn swing_arm_predicted_as(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        animation: SwingAnimation,
+    ) {
+        if self.side_fake_action_unswung() {
+            return;
+        }
+        let before = lp.common.pl.swings_started;
+        self.swing_hand(lp, self.hand, animation);
+        if lp.common.pl.swings_started != before {
+            self.note_predicted_swing();
+        }
+    }
     /// A vanilla use the client predicts for its main hand only.
     pub(in crate::game::server_side) fn swing_arm_predicted_main(
         &mut self,

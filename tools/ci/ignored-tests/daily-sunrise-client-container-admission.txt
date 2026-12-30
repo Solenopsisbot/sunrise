@@ -2,6 +2,7 @@ sunrise-client cut_layout::game::server_side::machines::can_place_item_tests::ad
 sunrise-client cut_layout::game::server_side::machines::can_place_item_tests::default_items_insert_checks_admission_and_overrides_the_declared_rule lib daily resources
 sunrise-client cut_layout::game::server_side::machines::can_place_item_tests::dropper_skips_a_refused_slot lib daily resources
 sunrise-client cut_layout::game::server_side::machines::can_place_item_tests::hopper_skips_a_refused_slot_and_preserves_the_stack_if_all_refuse lib daily resources
+sunrise-client cut_layout::game::server_side::machines::can_place_item_tests::loot_replace_block_past_a_mod_containers_slots_fails lib daily resources
 sunrise-client cut_layout::game::server_side::machines::can_place_item_tests::loot_replace_block_uses_the_container_rule_for_each_slot lib daily resources
 sunrise-client cut_layout::game::server_side::machines::can_place_item_tests::no_answer_falls_back_to_the_declared_insert_rule lib daily resources
 sunrise-client cut_layout::game::server_side::machines::can_place_item_tests::refusing_a_capability_insert_does_not_journal_the_slot lib daily resources

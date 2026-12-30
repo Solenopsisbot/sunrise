@@ -61,7 +61,7 @@ impl LevelAccess for Level {
         *answer = self.placement_answer.map(Some);
     }
     fn before_update_shape(
-        &self,
+        &mut self,
         _: &mut Ticks,
         _: BlockPos,
         state: BlockStateId,

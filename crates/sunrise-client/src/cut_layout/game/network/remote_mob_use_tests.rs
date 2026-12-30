@@ -36,13 +36,13 @@ fn remote_mob_takes_only_adult_piglin_currency_with_free_offhand() {
                 lp.common.lv.bodies.mobs.get_mut(key).unwrap().extra.age = 0;
                 lp.common.pl.inventory[lp.common.pl.selected] =
                     Some(ItemStack::new("minecraft:gold_ingot", 1));
-                assert!(g.remote_mob_takes(lp, key, Hand::Main));
+                assert!(g.remote_mob_takes(lp, key, Hand::Main).is_some());
                 lp.common.lv.bodies.mobs.get_mut(key).unwrap().extra.age = -24000;
-                assert!(!g.remote_mob_takes(lp, key, Hand::Main));
+                assert!(g.remote_mob_takes(lp, key, Hand::Main).is_none());
                 lp.common.lv.bodies.mobs.get_mut(key).unwrap().extra.age = 0;
                 lp.common.pl.inventory[lp.common.pl.selected] =
                     Some(ItemStack::new("minecraft:golden_apple", 1));
-                assert!(!g.remote_mob_takes(lp, key, Hand::Main));
+                assert!(g.remote_mob_takes(lp, key, Hand::Main).is_none());
                 g.remote_use_item(lp, Hand::Main);
                 assert!(lp.common.pl.using.is_some());
                 lp.common.pl.inventory[lp.common.pl.selected] =
@@ -58,7 +58,7 @@ fn remote_mob_takes_only_adult_piglin_currency_with_free_offhand() {
                         sunrise_items::equipment::OFFHAND,
                         Some(ItemStack::new("minecraft:gold_ingot", 1)),
                     );
-                assert!(!g.remote_mob_takes(lp, key, Hand::Main));
+                assert!(g.remote_mob_takes(lp, key, Hand::Main).is_none());
             });
         })
     });
@@ -103,8 +103,8 @@ fn remote_wolf_and_cat_collar_prediction_passes_to_offhand() {
                 lp.common.pl.inventory[lp.common.pl.selected] =
                     Some(ItemStack::new("minecraft:blue_dye", 1));
                 lp.common.pl.offhand = Some(ItemStack::new("minecraft:green_dye", 1));
-                assert!(!g.remote_mob_takes(lp, key, Hand::Main));
-                assert!(g.remote_mob_takes(lp, key, Hand::Off));
+                assert!(g.remote_mob_takes(lp, key, Hand::Main).is_none());
+                assert!(g.remote_mob_takes(lp, key, Hand::Off).is_some());
 
                 // Tagged dye with !minecraft:dye also passes on wolf.
                 let mut stripped = ItemStack::new("minecraft:red_dye", 1);
@@ -112,13 +112,13 @@ fn remote_wolf_and_cat_collar_prediction_passes_to_offhand() {
                     .data_mut()
                     .set_other("!minecraft:dye", Some(Tag::Compound(Default::default())));
                 lp.common.pl.inventory[lp.common.pl.selected] = Some(stripped);
-                assert!(!g.remote_mob_takes(lp, key, Hand::Main));
+                assert!(g.remote_mob_takes(lp, key, Hand::Main).is_none());
 
                 // Non-owner holding differing dye passes.
                 lp.common.lv.bodies.mobs.get_mut(key).unwrap().extra.owner = Some([0, 0, 0, 99]);
                 lp.common.pl.inventory[lp.common.pl.selected] =
                     Some(ItemStack::new("minecraft:green_dye", 1));
-                assert!(!g.remote_mob_takes(lp, key, Hand::Main));
+                assert!(g.remote_mob_takes(lp, key, Hand::Main).is_none());
             });
         });
     });

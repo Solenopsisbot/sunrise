@@ -634,6 +634,44 @@ mod tests {
         });
     }
 
+    /// `ServerExplosion.hurtEntities` hurts the entities `getEntities` found before the first hit:
+    /// what a player it kills drops survives it, and an item that lay there does not (#8437).
+    #[test]
+    #[ignore = "daily"]
+    fn what_a_player_killed_by_a_blast_drops_survives_that_blast() {
+        with_two_guests(|game| {
+            game.with_turn(|game, lp| {
+                fresh_body(game, lp, 13);
+                game.as_player(lp, 13, |_, lp| {
+                    lp.common.pl.inventory[0] = Some(ItemStack::new("minecraft:diamond", 10));
+                    let body = lp.common.pl.player.as_mut().unwrap();
+                    body.set_health(1.0, false).unwrap();
+                })
+                .unwrap();
+                let lying = ItemStack::new("minecraft:stick", 1);
+                game.spawn_item(lp, lying, [3.0, 64.0, 5.0], [0.0; 3], 10);
+                game.server_explode(
+                    lp,
+                    [3.0, 64.0, 6.5],
+                    2.0,
+                    sunrise_gameplay::game::server_side::explosion::BlockInteraction::Keep,
+                    false,
+                )
+                .unwrap();
+                assert!(health(game, 13) <= 0.0, "the blast kills the player");
+                let left: Vec<_> = lp
+                    .common
+                    .lv
+                    .bodies
+                    .items
+                    .iter()
+                    .map(|(_, item)| (item.stack.item.to_string(), item.stack.count))
+                    .collect();
+                assert_eq!(left, [("minecraft:diamond".to_string(), 10)]);
+            });
+        });
+    }
+
     /// A mod's row that changes `canHarmPlayer`'s answer changes it at every site: with the
     /// answer replaced on this thread (`rule_replacements::HARM`), two players on a server with
     /// `pvp` off hurt each other everywhere, and with `pvp` on and no teams nowhere.

@@ -1,12 +1,16 @@
 //! `/item` (ItemCommands) and `if items`/`if slots`: addressing the item
 //! slots of the player, mobs, armor stands, item frames and containers.
 use super::{Arg, Context, R, Target, err};
+use mod_api::SlotSourceContainer;
 use sunrise_command::{CommandError, args::ItemInput};
 use sunrise_core::nbt::Tag;
 use sunrise_game_data::text::Text;
+use sunrise_gameplay_common::mount_rules::mount_columns;
 use sunrise_items::items::ItemStack;
 use sunrise_level::containers::BlockEntity;
+use sunrise_sim::mobs::{carrier, equine};
 use sunrise_sim::scoreboard_cmd::Holder;
+use sunrise_world::loot::pool::slot_range_ids;
 
 pub(in crate::game) mod contents;
 pub(in crate::game) mod slot_sources;
@@ -39,19 +43,17 @@ pub(in crate::game) fn mob_slot(name: &str) -> Option<usize> {
     })
 }
 
-/// The player's slot names and the inventory index each addresses.
-pub(in crate::game) fn player_slot_names() -> Vec<(String, usize)> {
-    let mut v = Vec::new();
-    for i in 0..36 {
-        v.push((format!("container.{i}"), i));
-    }
-    for i in 0..9 {
-        v.push((format!("hotbar.{i}"), i));
-    }
-    for i in 0..27 {
-        v.push((format!("inventory.{i}"), 9 + i));
-    }
-    v
+/// The highest slot number an entity can have: `horse.14`.
+pub(in crate::game) const LAST_SLOT_ID: i32 = 514;
+
+/// `LivingEntity.getEquipmentSlot`: the `EquipmentSlot` ordinal of a slot number.
+fn equipment_index(id: i32) -> Option<usize> {
+    let ordinal = match id {
+        98..=103 => id - 98,
+        105 | 106 => id - 99,
+        _ => return None,
+    };
+    usize::try_from(ordinal).ok()
 }
 /// `name` against a group: `container.*` matches every `container.N`.
 pub(in crate::game) fn matches_name(pattern: &str, name: &str) -> bool {
@@ -59,6 +61,21 @@ pub(in crate::game) fn matches_name(pattern: &str, name: &str) -> bool {
         Some(prefix) => name.starts_with(&format!("{prefix}.")),
         None => pattern == name,
     }
+}
+
+/// A command's integer result with `more` added; a total no `int` holds fails the command.
+fn add_to_count(count: i32, more: impl TryInto<i32>) -> R<i32> {
+    more.try_into()
+        .ok()
+        .and_then(|more| count.checked_add(more))
+        .ok_or_else(|| err("command.failed", &[]))
+}
+
+fn slot_source_type_error(kind: &str) -> CommandError {
+    err(
+        "argument.resource_or_id.failed_to_parse",
+        &[&format!("unknown slot source type {kind}")],
+    )
 }
 
 impl crate::game::ServerGame<'_> {
@@ -91,149 +108,300 @@ impl crate::game::ServerGame<'_> {
         owner: &Owner,
         name: &str,
     ) -> Vec<Slot> {
-        if let Owner::Entity(Target::Guest(conn)) = *owner {
-            let slots = self.for_player(lp, Target::Guest(conn), |g, lp| {
-                g.slots_named(lp, &Owner::Entity(Target::Player), name)
-            });
+        match owner {
+            Owner::Block(p) => {
+                let size = self.block_container_size(lp, *p).unwrap_or(0);
+                (0..size)
+                    .filter(|i| matches_name(name, &format!("container.{i}")))
+                    .map(|i| Slot::Block(*p, i))
+                    .collect()
+            }
+            Owner::Entity(target) => {
+                let ids = slot_range_ids(name).unwrap_or_default();
+                self.entity_slots(lp, *target, &ids)
+            }
+        }
+    }
+    /// `SlotProvider.getSlotsFromRange` on an entity: a number it has no slot for is left out.
+    pub(in crate::game) fn entity_slots(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        target: Target,
+        ids: &[i32],
+    ) -> Vec<Slot> {
+        if let Target::Guest(conn) = target {
+            let slots =
+                self.for_player(lp, target, |g, lp| g.entity_slots(lp, Target::Player, ids));
             return slots
                 .unwrap_or_default()
                 .into_iter()
                 .map(|s| Slot::Guest(conn, Box::new(s)))
                 .collect();
         }
-        let mut out = Vec::new();
-        let mut add = |s: Slot| out.push(s);
-        match owner {
-            Owner::Block(p) => {
-                let size = self.block_container_size(lp, *p).unwrap_or(0);
-                for i in 0..size {
-                    if matches_name(name, &format!("container.{i}")) {
-                        add(Slot::Block(*p, i));
-                    }
+        ids.iter()
+            .filter_map(|id| Self::entity_slot(lp, target, *id))
+            .collect()
+    }
+    /// `Entity.getSlot`.
+    fn entity_slot(
+        lp: &crate::game::server_side::ServerTurn,
+        target: Target,
+        id: i32,
+    ) -> Option<Slot> {
+        // Slot `id` as an index into the `size` slots numbered from `first`.
+        let index = |first: i32, size: usize| {
+            usize::try_from(id - first)
+                .ok()
+                .filter(|index| *index < size)
+        };
+        match target {
+            Target::Player => match id {
+                0..=35 => Some(Slot::Inv(index(0, 36)?)),
+                98 => Some(Slot::MainHand),
+                99 => Some(Slot::Offhand),
+                // `armor` counts from the head down.
+                100..=103 => Some(Slot::Armor(3 - index(100, 4)?)),
+                105 | 106 => Some(Slot::Equipment(equipment_index(id)?)),
+                200..=226 => Some(Slot::Ender(index(200, 27)?)),
+                499 => Some(Slot::Cursor),
+                500..=503 => Some(Slot::Craft(index(500, 4)?)),
+                _ => None,
+            },
+            Target::Mob(mob) => {
+                if let Some(slot) = equipment_index(id) {
+                    return Some(Slot::Mob(mob, sunrise_items::equipment::SLOT_NAMES[slot]));
                 }
-            }
-            Owner::Entity(Target::Player) => {
-                for (n, i) in player_slot_names() {
-                    if matches_name(name, &n) {
-                        add(Slot::Inv(i));
-                    }
+                let row = crate::game::server_side::native_mob_refs::mob_read_row(lp, mob)?;
+                let species = row.mob.species();
+                if id == 499 {
+                    return equine::is_chested(species).then_some(Slot::MountChest(mob));
                 }
-                for (i, n) in ["armor.head", "armor.chest", "armor.legs", "armor.feet"]
-                    .into_iter()
-                    .enumerate()
-                {
-                    if matches_name(name, n) {
-                        add(Slot::Armor(i));
-                    }
-                }
-                if matches_name(name, "weapon") || matches_name(name, "weapon.mainhand") {
-                    add(Slot::MainHand);
-                }
-                if matches_name(name, "weapon.offhand") {
-                    add(Slot::Offhand);
-                }
-                for (i, n) in [
-                    (sunrise_items::equipment::BODY, "armor.body"),
-                    (sunrise_items::equipment::SADDLE, "saddle"),
-                ] {
-                    if matches_name(name, n) {
-                        add(Slot::Equipment(i));
-                    }
-                }
-                for i in 0..27 {
-                    if matches_name(name, &format!("enderchest.{i}")) {
-                        add(Slot::Ender(i));
-                    }
-                }
-            }
-            Owner::Entity(Target::Mob(id)) => {
-                for (n, key) in [
-                    ("weapon", "mainhand"),
-                    ("weapon.mainhand", "mainhand"),
-                    ("weapon.offhand", "offhand"),
-                    ("armor.head", "head"),
-                    ("armor.chest", "chest"),
-                    ("armor.legs", "legs"),
-                    ("armor.feet", "feet"),
-                    ("armor.body", "body"),
-                    ("saddle", "saddle"),
-                ] {
-                    if matches_name(name, n) {
-                        add(Slot::Mob(*id, key));
-                    }
-                }
+                let chest = mount_columns(row.mob, row.synced) * 3;
+                index(300, carrier::inventory_slots(species))
+                    .map(|i| Slot::Carrier(mob, i))
+                    .or_else(|| index(500, chest).map(|i| Slot::Mount(mob, i)))
             }
             // A stand and the dragon hold the shared `Equipment`: every slot.
-            Owner::Entity(target @ (Target::Stand(id) | Target::Dragon(id))) => {
-                for (i, key) in sunrise_items::equipment::SLOT_NAMES.iter().enumerate() {
-                    let aliases: &[&str] = match *key {
-                        "mainhand" => &["weapon", "weapon.mainhand"],
-                        "offhand" => &["weapon.offhand"],
-                        "feet" => &["armor.feet"],
-                        "legs" => &["armor.legs"],
-                        "chest" => &["armor.chest"],
-                        "head" => &["armor.head"],
-                        "body" => &["armor.body"],
-                        _ => &["saddle"],
-                    };
-                    if aliases.iter().any(|a| matches_name(name, a)) {
-                        add(if matches!(target, Target::Dragon(_)) {
-                            Slot::Dragon(*id, i)
-                        } else {
-                            Slot::Stand(*id, i)
-                        });
-                    }
-                }
-            }
-            Owner::Entity(Target::Frame(id)) => {
-                if matches_name(name, "container.0") || matches_name(name, "contents") {
-                    add(Slot::Frame(*id));
-                }
-            }
-            // `ItemEntity.getSlot(0)`: `contents`, `container.0` and `hotbar.0`
-            // are all slot 0 (`SlotRanges`), and it holds the stack.
-            Owner::Entity(Target::Item(id)) => {
-                if matches_name(name, "contents")
-                    || matches_name(name, "container.0")
-                    || matches_name(name, "hotbar.0")
-                {
-                    add(Slot::Item(*id));
-                }
-            }
+            Target::Stand(stand) => Some(Slot::Stand(stand, equipment_index(id)?)),
+            Target::Dragon(dragon) => Some(Slot::Dragon(dragon, equipment_index(id)?)),
+            Target::Frame(frame) => (id == 0).then_some(Slot::Frame(frame)),
+            Target::Item(item) => (id == 0).then_some(Slot::Item(item)),
             // `getChestVehicleSlot` takes any index below `getContainerSize`.
-            Owner::Entity(Target::Cart(id)) => {
-                let size = super::body_by_id(&lp.common.lv.store, &lp.common.lv.bodies.carts, *id)
+            Target::Cart(cart) => {
+                let size = super::body_by_id(&lp.common.lv.store, &lp.common.lv.bodies.carts, cart)
                     .map_or(0, |c| c.kind.slots());
-                for i in 0..size {
-                    if matches_name(name, &format!("container.{i}")) {
-                        add(Slot::Cart(*id, i));
-                    }
-                }
+                index(0, size).map(|i| Slot::Vehicle(cart, i))
             }
-            Owner::Entity(_) => {}
+            // Empty on a boat without a chest.
+            Target::Boat(boat) => {
+                let size = super::body_by_id(&lp.common.lv.store, &lp.common.lv.bodies.boats, boat)
+                    .map_or(0, |b| b.items.len());
+                index(0, size).map(|i| Slot::Vehicle(boat, i))
+            }
+            _ => None,
         }
-        out
     }
-    /// `ItemCommands.getSlotsFromProvider`: evaluate inline sources against
-    /// the accessor's live owner. Named ranges retain their existing adapter.
-    pub(in crate::game::server_side) fn command_slots(
+    fn require_source_container(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        owner: &Owner,
+    ) -> R<()> {
+        match owner {
+            Owner::Block(p) if self.block_container_size(lp, *p).is_none() => Err(err(
+                "commands.item.source.not_a_container",
+                &[&p[0], &p[1], &p[2]],
+            )),
+            _ => Ok(()),
+        }
+    }
+    /// `ItemCommands.getSlotsFromProvider`: the stacks a command slot source addresses on the
+    /// accessor's live owner, including registered mod copies.
+    pub(in crate::game::server_side) fn command_slot_stacks(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         owner: &Owner,
         raw: &str,
-    ) -> R<Vec<Slot>> {
-        if let Owner::Block(p) = owner
-            && self.block_container_size(lp, *p).is_none()
-        {
-            return Err(err(
-                "commands.item.source.not_a_container",
-                &[&p[0], &p[1], &p[2]],
-            ));
+    ) -> R<Vec<Option<ItemStack>>> {
+        self.require_source_container(lp, owner)?;
+        match self.resolved_slot_source(raw)? {
+            Some(source) => self.inline_slot_stacks(lp, owner, &source),
+            None => {
+                let slots = self.slots_named(lp, owner, raw);
+                Ok(self.slot_stacks(lp, slots))
+            }
         }
-        Ok(match self.resolved_slot_source(raw)? {
-            Some(source) => self.inline_slots(lp, owner, &source),
-            None => self.slots_named(lp, owner, raw),
-        })
+    }
+    /// `SlotCollection.size`: how many slots a command source addresses. Plain slots are not read,
+    /// so an unopened container keeps its loot table.
+    fn command_slot_count(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        owner: &Owner,
+        raw: &str,
+    ) -> R<usize> {
+        self.require_source_container(lp, owner)?;
+        match self.resolved_slot_source(raw)? {
+            Some(source) => self.inline_slot_count(lp, owner, &source),
+            None => Ok(self.slots_named(lp, owner, raw).len()),
+        }
+    }
+    fn inline_slot_count(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        owner: &Owner,
+        source: &serde_json::Value,
+    ) -> R<usize> {
+        if !slot_sources::has_registered_type(source) {
+            return Ok(self.inline_slots(lp, owner, source).len());
+        }
+        let kind = slot_sources::source_kind(source);
+        let terms = match kind.as_str() {
+            "group" => source["terms"].as_array(),
+            _ => source.as_array(),
+        };
+        if let Some(terms) = terms {
+            let mut count = 0;
+            for term in terms {
+                count += self.inline_slot_count(lp, owner, term)?;
+            }
+            return Ok(count);
+        }
+        if kind == "limit_slots" {
+            let count = self.inline_slot_count(lp, owner, &source["slot_source"])?;
+            return Ok(count.min(slot_sources::limit(source)));
+        }
+        Ok(self.inline_slot_stacks(lp, owner, source)?.len())
+    }
+    fn slot_stacks(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        slots: Vec<Slot>,
+    ) -> Vec<Option<ItemStack>> {
+        slots
+            .into_iter()
+            .map(|slot| self.slot_get(lp, &slot))
+            .collect()
+    }
+    /// Recurse an expanded slot source into stack copies.
+    fn inline_slot_stacks(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        owner: &Owner,
+        source: &serde_json::Value,
+    ) -> R<Vec<Option<ItemStack>>> {
+        if !slot_sources::has_registered_type(source) {
+            let slots = self.inline_slots(lp, owner, source);
+            return Ok(self.slot_stacks(lp, slots));
+        }
+        if let Some(terms) = source.as_array() {
+            let mut out = Vec::new();
+            for term in terms {
+                out.extend(self.inline_slot_stacks(lp, owner, term)?);
+            }
+            return Ok(out);
+        }
+        match slot_sources::source_kind(source).as_str() {
+            "group" => {
+                let mut out = Vec::new();
+                if let Some(terms) = source["terms"].as_array() {
+                    for term in terms {
+                        out.extend(self.inline_slot_stacks(lp, owner, term)?);
+                    }
+                }
+                Ok(out)
+            }
+            "contents" => {
+                let Some(component) = source["component"].as_str().and_then(Component::named)
+                else {
+                    return Ok(Vec::new());
+                };
+                let parents = self.inline_slot_stacks(lp, owner, &source["slot_source"])?;
+                let mut out = Vec::new();
+                for parent in parents.into_iter().flatten() {
+                    out.extend(component.items(self.res.items(), &parent));
+                }
+                Ok(out)
+            }
+            "limit_slots" => {
+                let mut stacks = self.inline_slot_stacks(lp, owner, &source["slot_source"])?;
+                stacks.truncate(slot_sources::limit(source));
+                Ok(stacks)
+            }
+            "filtered" => {
+                let stacks = self.inline_slot_stacks(lp, owner, &source["slot_source"])?;
+                let air = ItemStack::new("minecraft:air", 0);
+                Ok(stacks
+                    .into_iter()
+                    .filter(|slot| {
+                        self.loot_item_filter(
+                            lp,
+                            &source["item_filter"],
+                            slot.as_ref().unwrap_or(&air),
+                        )
+                    })
+                    .collect())
+            }
+            _ => self.registered_slot_stacks(lp, owner, source),
+        }
+    }
+    fn registered_slot_stacks(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        owner: &Owner,
+        source: &serde_json::Value,
+    ) -> R<Vec<Option<ItemStack>>> {
+        let kind = slot_sources::source_type_id(source);
+        let entity = self
+            .source_entity(lp)
+            .map(|entity| self.target_type(lp, entity))
+            .filter(|kind| !kind.is_empty());
+        let [x, y, z] = self.source_position(lp);
+        let target;
+        let container = match owner {
+            Owner::Block(position) => SlotSourceContainer::block(*position),
+            Owner::Entity(entity) => {
+                target = self.slot_container_entity(lp, *entity)?;
+                SlotSourceContainer::entity(&target.0, target.1)
+            }
+        };
+        match sunrise_gameplay_common::game::loot_types::resolve_registered_slot_source(
+            &kind,
+            source,
+            entity.as_deref(),
+            (x, y, z),
+            container,
+        ) {
+            Ok(Some(copies)) => copies
+                .into_iter()
+                .map(|slot| {
+                    let Some(copy) = slot else {
+                        return Ok(None);
+                    };
+                    sunrise_items::loot_caps::slot_from_copy(&copy, self.res.items()).map_err(
+                        |error| {
+                            err(
+                                "argument.resource_or_id.failed_to_parse",
+                                &[&error.to_string()],
+                            )
+                        },
+                    )
+                })
+                .collect(),
+            Ok(None) => Err(slot_source_type_error(&kind)),
+            Err(error) => Err(err("argument.resource_or_id.failed_to_parse", &[&error])),
+        }
+    }
+    /// The type and position of an entity a command targets, for a slot source's CONTAINER.
+    fn slot_container_entity(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        target: Target,
+    ) -> R<(String, (f64, f64, f64))> {
+        let kind = self.target_type(lp, target);
+        match self.target_position(lp, target) {
+            Some([x, y, z]) if !kind.is_empty() => Ok((kind, (x, y, z))),
+            _ => Err(err("argument.entity.notfound.entity", &[])),
+        }
     }
     /// `SlotCollection.itemCopies` / `size`: transforms apply to the
     /// collection, before a command's item predicate or item modifier.
@@ -249,11 +417,7 @@ impl crate::game::ServerGame<'_> {
                 .flat_map(|s| self.inline_slots(lp, owner, s))
                 .collect();
         }
-        match source["type"]
-            .as_str()
-            .unwrap_or_default()
-            .trim_start_matches("minecraft:")
-        {
+        match slot_sources::source_kind(source).as_str() {
             "group" => source["terms"].as_array().map_or_else(Vec::new, |terms| {
                 terms
                     .iter()
@@ -322,7 +486,7 @@ impl crate::game::ServerGame<'_> {
         }
         if let Some(source) = self.resolved_slot_source(raw)? {
             let mut out = Vec::new();
-            self.slot_candidates(lp, owner, &source, &[], usize::MAX, &mut out);
+            self.slot_candidates(lp, owner, &source, &[], usize::MAX, &mut out)?;
             Ok(out)
         } else {
             Ok(self
@@ -346,28 +510,24 @@ impl crate::game::ServerGame<'_> {
         filters: &[serde_json::Value],
         limit: usize,
         out: &mut Vec<SlotCandidate>,
-    ) {
+    ) -> R<()> {
         if let Some(terms) = source.as_array() {
             for term in terms {
-                self.slot_candidates(lp, owner, term, filters, limit, out);
+                self.slot_candidates(lp, owner, term, filters, limit, out)?;
             }
-            return;
+            return Ok(());
         }
-        match source["type"]
-            .as_str()
-            .unwrap_or_default()
-            .trim_start_matches("minecraft:")
-        {
+        match slot_sources::source_kind(source).as_str() {
             "group" => {
                 if let Some(terms) = source["terms"].as_array() {
                     for term in terms {
-                        self.slot_candidates(lp, owner, term, filters, limit, out);
+                        self.slot_candidates(lp, owner, term, filters, limit, out)?;
                     }
                 }
             }
             "slot_range" => {
                 let Some(owner) = self.slot_source_owner(lp, owner, source) else {
-                    return;
+                    return Ok(());
                 };
                 for slot in
                     self.slots_named(lp, &owner, source["slots"].as_str().unwrap_or_default())
@@ -380,6 +540,7 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             "contents" => {
+                self.refuse_copy_only_slot_source(&source["slot_source"])?;
                 if let Some(component) = source["component"].as_str().and_then(Component::named) {
                     for parent in self.inline_slots(lp, owner, &source["slot_source"]) {
                         out.push(SlotCandidate {
@@ -393,7 +554,7 @@ impl crate::game::ServerGame<'_> {
             "filtered" => {
                 let mut filters = filters.to_vec();
                 filters.push(source["item_filter"].clone());
-                self.slot_candidates(lp, owner, &source["slot_source"], &filters, limit, out);
+                self.slot_candidates(lp, owner, &source["slot_source"], &filters, limit, out)?;
             }
             "limit_slots" => self.slot_candidates(
                 lp,
@@ -402,8 +563,40 @@ impl crate::game::ServerGame<'_> {
                 filters,
                 limit.min(slot_sources::limit(source)),
                 out,
-            ),
-            _ => {}
+            )?,
+            "empty" => {}
+            _ => {
+                return Err(slot_source_type_error(&slot_sources::source_type_id(
+                    source,
+                )));
+            }
+        }
+        Ok(())
+    }
+    /// Registered mod sources answer stack copies, so `/item` cannot write them.
+    fn refuse_copy_only_slot_source(&self, source: &serde_json::Value) -> R<()> {
+        if let Some(terms) = source.as_array() {
+            for term in terms {
+                self.refuse_copy_only_slot_source(term)?;
+            }
+            return Ok(());
+        }
+        match slot_sources::source_kind(source).as_str() {
+            "group" => {
+                if let Some(terms) = source["terms"].as_array() {
+                    for term in terms {
+                        self.refuse_copy_only_slot_source(term)?;
+                    }
+                }
+                Ok(())
+            }
+            "contents" | "filtered" | "limit_slots" => {
+                self.refuse_copy_only_slot_source(&source["slot_source"])
+            }
+            "slot_range" | "empty" => Ok(()),
+            _ => Err(slot_source_type_error(&slot_sources::source_type_id(
+                source,
+            ))),
         }
     }
     /// `SlotSelector.TrackingSelector.trySelectSlot`: count only slots that
@@ -436,6 +629,10 @@ impl crate::game::ServerGame<'_> {
         let Slot::Block(p, i) = s else {
             return true;
         };
+        // `Container.canPlaceItem`: a pot takes anything.
+        if self.is_decorated_pot(lp, *p) {
+            return true;
+        }
         let air = ItemStack {
             item: "minecraft:air".into(),
             count: 0,
@@ -444,20 +641,28 @@ impl crate::game::ServerGame<'_> {
         };
         self.block_can_place(lp, *p, *i, stack.unwrap_or(&air))
     }
+    /// `BlockItemAccessor.getContainer`: the size of the `Container` at `p`, `None` for a block
+    /// entity that is none, such as a mod's whose slots are for its item handler only.
     pub(in crate::game::server_side) fn block_container_size(
         &self,
         lp: &crate::game::server_side::ServerTurn,
         p: [i32; 3],
     ) -> Option<usize> {
-        let size = match lp.common.lv.world.block_entities.get(&(p[0], p[1], p[2]))? {
-            BlockEntity::Mod(_) => lp
-                .common
-                .lv
-                .world
+        let world = &lp.common.lv.world;
+        let state = world.block(p[0], p[1], p[2]);
+        let Some(entity) = world.block_entities.get(&(p[0], p[1], p[2])) else {
+            return self.is_decorated_pot(lp, p).then_some(1);
+        };
+        let size = match entity {
+            BlockEntity::Mod(_) => world
                 .block_entities
-                .mod_container(lp.common.lv.world.block(p[0], p[1], p[2]).0)
+                .mod_container(state.0)
+                .filter(|c| !c.handler_only)
                 .map_or(0, |c| c.slots),
-            entity => entity.slots().len(),
+            entity => {
+                let name = &self.common.res.facts().get(state).name;
+                entity.container_slots(name).len()
+            }
         };
         (size > 0).then_some(size)
     }
@@ -601,12 +806,13 @@ impl crate::game::ServerGame<'_> {
             Some(Err(e)) => return Err(CommandError::new(Text::literal(e))),
             None => (0, None),
         };
-        let stack = ItemStack {
+        let mut stack = ItemStack {
             item: id.as_str().into(),
             count,
             damage,
             extra,
         };
+        stack.settle(self.items());
         // ItemInput.createItemStack: a count above the stack's max (its
         // max_stack_size component, else the item's) is refused.
         let max_stack = self.stack_max_size(&stack);
@@ -686,13 +892,13 @@ impl crate::game::ServerGame<'_> {
             &Patch::new(patch),
         ))
     }
-    pub(in crate::game) fn parse_inline_item_modifier(raw: &str) -> R<serde_json::Value> {
+    pub(in crate::game) fn parse_inline_item_modifier(raw: &str) -> R<(serde_json::Value, Tag)> {
         let (tag, _) =
             sunrise_core::nbt::parse_snbt(raw).map_err(|e| err("argument.nbt.invalid", &[&e]))?;
-        let value = sunrise_game_data::scoreboard::tag_to_json(&tag);
+        let value = sunrise_game_data::scoreboard::codec_tag_to_json(&tag);
         sunrise_world::loot::validate_item_modifier(&value)
             .map_err(|e| err("argument.nbt.invalid", &[&e]))?;
-        Ok(value)
+        Ok((value, tag))
     }
     /// `if items` and `if slots`: how many items match / how many slots.
     pub(in crate::game::server_side) fn condition_items(
@@ -705,31 +911,20 @@ impl crate::game::ServerGame<'_> {
             return Ok((false, 0));
         };
         let predicate = match c.get("item_predicate") {
-            Some(Arg::Item(p)) => Some(p.clone()),
+            Some(Arg::Item(p)) => Some((p.clone(), self.item_tests(p))),
             _ => None,
         };
-        let mut count = 0;
+        let mut count = 0_i32;
         for o in owners {
-            if let Owner::Block(p) = o
-                && self.block_container_size(lp, p).is_none()
-            {
-                return Err(err(
-                    "commands.item.source.not_a_container",
-                    &[&p[0], &p[1], &p[2]],
-                ));
-            }
-            let slots = self.command_slots(lp, &o, &slot_name)?;
-            if predicate.is_none() {
-                count += slots.len() as i32;
+            let Some((predicate, tests)) = &predicate else {
+                let slots = self.command_slot_count(lp, &o, &slot_name)?;
+                count = add_to_count(count, slots)?;
                 continue;
-            }
-            for s in slots {
-                if let Some(stack) = self.slot_get(lp, &s)
-                    && predicate
-                        .as_ref()
-                        .is_some_and(|p| self.stack_matches(p, &stack))
-                {
-                    count += stack.count as i32;
+            };
+            let stacks = self.command_slot_stacks(lp, &o, &slot_name)?;
+            for stack in stacks.into_iter().flatten() {
+                if self.stack_passes(predicate, tests, &stack) {
+                    count = add_to_count(count, stack.count)?;
                 }
             }
         }
@@ -981,7 +1176,7 @@ pub(in crate::game) mod transient_modifier_tests {
         let message = format!("{error:?}");
         assert!(message.contains("minecraft:creative_slot_lock"));
         assert!(message.contains("not a persistent component"));
-        let accepted = crate::game::ServerGame::parse_inline_item_modifier(
+        let (accepted, _) = crate::game::ServerGame::parse_inline_item_modifier(
             r#"[{type:"minecraft:copy_components",source:"block_entity",include:["minecraft:additional_trade_cost"]},{type:"minecraft:set_custom_data",tag:{components:{"minecraft:map_post_processing":"opaque"}}}]"#,
         ).unwrap();
         assert_eq!(accepted.as_array().unwrap().len(), 2);
@@ -996,10 +1191,53 @@ pub(in crate::game) mod transient_modifier_tests {
 pub(in crate::game) mod item_entity_contents_tests;
 
 #[cfg(test)]
+mod slot_id_tests {
+    use super::{LAST_SLOT_ID, equipment_index};
+    use sunrise_items::equipment::SLOT_NAMES;
+    use sunrise_world::loot::pool::slot_range_ids;
+
+    #[test]
+    fn equipment_slot_names_have_their_ordinals() {
+        for (name, slot) in [
+            ("weapon", "mainhand"),
+            ("weapon.mainhand", "mainhand"),
+            ("weapon.offhand", "offhand"),
+            ("armor.feet", "feet"),
+            ("armor.legs", "legs"),
+            ("armor.chest", "chest"),
+            ("armor.head", "head"),
+            ("armor.body", "body"),
+            ("saddle", "saddle"),
+        ] {
+            let ids = slot_range_ids(name).unwrap();
+            assert_eq!(SLOT_NAMES[equipment_index(ids[0]).unwrap()], slot, "{name}");
+        }
+        assert_eq!(equipment_index(97), None);
+        assert_eq!(equipment_index(104), None);
+        assert_eq!(equipment_index(107), None);
+    }
+
+    #[test]
+    fn no_slot_name_goes_past_the_last_slot_number() {
+        let last = sunrise_command::args::slot_ranges()
+            .iter()
+            .flat_map(|(name, _)| slot_range_ids(name).unwrap())
+            .max();
+        assert_eq!(last, Some(LAST_SLOT_ID));
+    }
+}
+
+#[cfg(test)]
 mod enchantment_predicate_tests;
 
 #[cfg(test)]
 mod equipment_slot_access_tests;
+
+#[cfg(test)]
+mod registered_component_predicate_tests;
+
+#[cfg(test)]
+mod vehicle_slot_tests;
 
 use sunrise_gameplay_common::game::tables::GameItems as _;
 

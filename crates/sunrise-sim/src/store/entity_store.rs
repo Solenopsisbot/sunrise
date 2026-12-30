@@ -83,6 +83,7 @@ use crate::{
             TrackOutput, TrackedRow, TrackerMapUndo, TrackerUndo, TrackingView, ViewerCaps,
         },
     },
+    minecart_types::{MinecartType, behavior_spec, minecart_type_by_key},
     turn_changes::{
         ChangeDomain, ChangeReason, ChangeSet, CheckedRevision, ConsumerId, RevisionStamp,
         Revisions, TurnChanges,
@@ -1124,15 +1125,9 @@ fn unregistered_layout_spec(body: Option<&FamilyBody>) -> &'static KindSpec {
     kind_spec(stand_in).expect("layout stand-in kinds are vanilla")
 }
 
-/// The spec whose layout carries `kind`'s synced slots; an unregistered kind borrows the vanilla kind laid out as its body's class.
+/// The spec whose layout carries `kind`'s synced slots: a mod type's is its template's, and one without a template borrows the vanilla kind laid out as its body's class.
 pub fn layout_kind_spec(kind: EntityTypeKey, body: Option<&FamilyBody>) -> &'static KindSpec {
-    kind_spec(kind).unwrap_or_else(|| {
-        if crate::projectiles::arrow_type_by_key(kind).is_some() {
-            kind_spec(vt::ARROW).expect("arrow is a vanilla kind")
-        } else {
-            unregistered_layout_spec(body)
-        }
-    })
+    behavior_spec(kind).unwrap_or_else(|| unregistered_layout_spec(body))
 }
 
 /// The synced slot `index` of `kind`, resolved through `layout_kind_spec`.
@@ -1180,10 +1175,12 @@ pub enum FamilyBody {
 }
 
 impl FamilyBody {
+    /// The body of `kind`, a mod type's being its template's.
     pub fn for_kind(kind: EntityTypeKey) -> Self {
-        let Some(spec) = kind_spec(kind) else {
+        let Some(spec) = behavior_spec(kind) else {
             return Self::Empty(EmptyBody::new());
         };
+        let kind = spec.kind;
         let has = |class| spec.has_class(class);
         if has(ClassId::EnderDragon) {
             Self::Dragon(DragonBody::new())
@@ -1251,15 +1248,28 @@ impl FamilyBody {
         }
     }
 
-    /// The body of `kind`: its vanilla family, or for a kind with no generated spec the family its flags select.
+    /// The body of `kind`: its vanilla family, its template's for a mod type, or with neither the family its flags select.
     pub fn for_entity(kind: EntityTypeKey, is_mob: bool, is_thrown_projectile: bool) -> Self {
         if kind_spec(kind).is_some() {
             Self::for_kind(kind)
-        } else if crate::projectiles::arrow_type_by_key(kind).is_some() {
-            Self::for_kind(vt::ARROW)
+        } else if let Some(cart) = minecart_type_by_key(kind) {
+            Self::for_minecart(cart)
+        } else if behavior_spec(kind).is_some() {
+            Self::for_kind(kind)
         } else {
             Self::for_unregistered(is_mob, is_thrown_projectile)
         }
+    }
+
+    /// The body of a mod minecart: its template's, with its own `getDefaultDisplayOffset`
+    /// where `defineSynchedData` puts it.
+    fn for_minecart(cart: &MinecartType) -> Self {
+        let template = vt::vanilla_key(cart.template).expect("templates are vanilla kinds");
+        let body = MinecartBody::for_kind(template);
+        Self::Minecart(Box::new(match cart.display_offset {
+            Some(offset) => body.with_default_display_offset(offset),
+            None => body,
+        }))
     }
 
     /// The body of a kind with no generated spec: a mob, a thrown item projectile, or a bare entity.
@@ -1843,7 +1853,7 @@ impl FamilyBody {
         )
     }
 
-    fn read_plain(&self, index: u8) -> Option<SyncedWireValue> {
+    pub(crate) fn read_plain(&self, index: u8) -> Option<SyncedWireValue> {
         family_extra!(self, b => b.read_plain(index),
             Self::Mob(b) => b.read_plain(index),
             Self::Dragon(b) => match index {
@@ -3297,6 +3307,25 @@ impl<O: Occupant> LiveActorMut<'_, O> {
             .record_base_snapshot(self.key, unsynced_base_snapshot(self.base));
     }
 
+    /// Writes the fields a physics body's turn moves under one snapshot.
+    pub fn write_body_turn(
+        &mut self,
+        velocity: Vec3,
+        fall_distance: f64,
+        fire_ticks: i32,
+        tick_count: u32,
+        on_ground: bool,
+        no_physics: bool,
+    ) {
+        self.capture_base();
+        self.base.velocity = velocity;
+        self.base.fall_distance = fall_distance;
+        self.base.fire_ticks = fire_ticks;
+        self.base.tick_count = tick_count;
+        self.base.flags.set(BaseFlags::ON_GROUND, on_ground);
+        self.base.flags.set(BaseFlags::NO_PHYSICS, no_physics);
+    }
+
     pub const fn key(&self) -> EntityKey {
         self.key
     }
@@ -3663,6 +3692,8 @@ struct LookupNode {
     prev: u32,
     next: u32,
     linked: bool,
+    /// When it was added, among the players too.
+    added: u64,
 }
 
 impl Default for LookupNode {
@@ -3672,16 +3703,20 @@ impl Default for LookupNode {
             prev: NOT_LINKED,
             next: NOT_LINKED,
             linked: false,
+            added: 0,
         }
     }
 }
 
-/// Intrusive doubly-linked list indexed by `EntityKey::slot()` preserving vanilla `EntityLookup` insertion order.
+/// Intrusive doubly-linked list indexed by `EntityKey::slot()` preserving vanilla `EntityLookup` insertion order, with the players of the same lookup beside it.
 #[derive(Clone, Debug)]
 struct LookupOrder {
     nodes: Vec<LookupNode>,
     head: u32,
     tail: u32,
+    /// The player bodies and when each was added, oldest first.
+    players: Vec<(u64, PlayerBody)>,
+    next_added: u64,
 }
 
 impl LookupOrder {
@@ -3690,7 +3725,41 @@ impl LookupOrder {
             nodes: Vec::new(),
             head: NOT_LINKED,
             tail: NOT_LINKED,
+            players: Vec::new(),
+            next_added: 0,
         }
+    }
+
+    fn next_added(&mut self) -> u64 {
+        let added = self.next_added;
+        self.next_added += 1;
+        added
+    }
+
+    fn push_player(&mut self, body: PlayerBody) {
+        let added = self.next_added();
+        self.players.push((added, body));
+    }
+
+    /// Takes `body` out; when it was added, for `restore_player`.
+    fn remove_player(&mut self, body: PlayerBody) -> Option<u64> {
+        let at = self.players.iter().position(|&(_, b)| b == body)?;
+        Some(self.players.remove(at).0)
+    }
+
+    fn player_added(&self, body: PlayerBody) -> Option<u64> {
+        let mut players = self.players.iter();
+        players.find(|&&(_, b)| b == body).map(|&(added, _)| added)
+    }
+
+    fn added(&self, key: EntityKey) -> Option<u64> {
+        let node = self.nodes.get(key.slot() as usize)?;
+        (node.linked && node.key == key).then_some(node.added)
+    }
+
+    fn restore_player(&mut self, body: PlayerBody, added: u64) {
+        let at = self.players.partition_point(|&(other, _)| other < added);
+        self.players.insert(at, (added, body));
     }
 
     fn push_back(&mut self, key: EntityKey) {
@@ -3702,11 +3771,13 @@ impl LookupOrder {
         }
         debug_assert!(!self.nodes[idx].linked);
         let prev = self.tail;
+        let added = self.next_added();
         self.nodes[idx] = LookupNode {
             key,
             prev,
             next: NOT_LINKED,
             linked: true,
+            added,
         };
         if prev != NOT_LINKED {
             self.nodes[prev as usize].next = slot;
@@ -4268,6 +4339,14 @@ impl<O: OccupantKey> EntityStore<O> {
             .filter_map(move |key| bases.get(key).filter(|b| !b.is_removed()).map(|b| (key, b)))
     }
 
+    /// When `at` joined the level, comparable across its entities and player bodies: vanilla `EntityLookup` holds both in this order.
+    pub fn lookup_added(&self, at: ServerOccupant) -> Option<u64> {
+        match at {
+            ServerOccupant::Entity(key) => self.lookup_order.added(key),
+            ServerOccupant::Player(body) => self.lookup_order.player_added(body),
+        }
+    }
+
     pub fn iter_live_keys(&self) -> impl Iterator<Item = EntityKey> + '_ {
         self.iter_live_bases().map(|(key, _)| key)
     }
@@ -4617,13 +4696,27 @@ impl<O: OccupantKey> EntityStore<O> {
                         player.cold.retained = before;
                     }
                 }
-                Inverse::PlayerBodyRegistered { body } => {
+                Inverse::PlayerBodyRegistered { at, body, seat } => {
+                    self.sections.undo_insert(at, seat);
+                    self.lookup_order.remove_player(body);
                     self.players.remove(body);
                 }
-                Inverse::PlayerBodyUnregistered { body, data } => {
+                Inverse::PlayerBodyUnregistered {
+                    at,
+                    body,
+                    data,
+                    seat,
+                    added,
+                } => {
                     self.players
                         .insert_new(body, *data)
                         .expect("unwound player body slot must be vacant");
+                    if let Some(added) = added {
+                        self.lookup_order.restore_player(body, added);
+                    }
+                    if let Some(seat) = seat {
+                        self.sections.undo_remove(at, seat);
+                    }
                 }
                 Inverse::PlayerDirectoryBound { row } => {
                     if self.directory.remove_exact(row) {
@@ -5460,11 +5553,8 @@ impl<'a> SyncedCols<'a> {
             if base.is_removed() {
                 return None;
             }
-            return Some(match kind_spec(base.kind) {
+            return Some(match behavior_spec(base.kind) {
                 Some(spec) => spec.has_class(class),
-                None if crate::projectiles::arrow_type_by_key(base.kind).is_some() => {
-                    kind_spec(vt::ARROW).is_some_and(|spec| spec.has_class(class))
-                }
                 None => class_lineage(unregistered_class(self.bodies.get(key)))
                     .any(|spec| spec.id == class),
             });
@@ -7834,24 +7924,26 @@ impl<'a> ServerEdit<'a> {
         Some(f(synced))
     }
 
-    /// Admits one unpublished player body; refuses duplicate identity and journals admission when scoped.
+    /// Admits one unpublished player body, last in the lookup and in the section it stands in; refuses duplicate identity and journals admission when scoped.
     pub fn register_player_body(
         &mut self,
         body: PlayerBody,
         state: PlayerSyncedBody,
     ) -> Result<(), PlayerBodyError> {
         self.core.store.journal.flush_pending_tag_undo();
+        let at = ServerOccupant::Player(body);
+        let section = section_for_position(state.position());
         self.core.store.players.insert_new(body, state)?;
-        self.core.store.observe(
-            ServerOccupant::Player(body),
-            ChangeDomain::StoreMembership,
-            ChangeReason::Insert,
-        );
+        self.core.store.lookup_order.push_player(body);
+        let seat = self.core.store.sections.insert(at, section);
+        self.core
+            .store
+            .observe(at, ChangeDomain::StoreMembership, ChangeReason::Insert);
         if self.core.store.journal.is_open() {
             self.core
                 .store
                 .journal
-                .push_inverse(Inverse::PlayerBodyRegistered { body });
+                .push_inverse(Inverse::PlayerBodyRegistered { at, body, seat });
         }
         Ok(())
     }
@@ -7947,11 +8039,13 @@ impl<'a> ServerEdit<'a> {
             .players
             .remove(body)
             .ok_or(PlayerBodyError::NotRegistered(body))?;
-        self.core.store.observe(
-            ServerOccupant::Player(body),
-            ChangeDomain::StoreMembership,
-            ChangeReason::Remove,
-        );
+        let at = ServerOccupant::Player(body);
+        let added = self.core.store.lookup_order.remove_player(body);
+        let store = &mut *self.core.store;
+        let seat = store.sections.remove(at, &store.barrier);
+        self.core
+            .store
+            .observe(at, ChangeDomain::StoreMembership, ChangeReason::Remove);
         let tracked_id = self
             .core
             .store
@@ -7969,8 +8063,11 @@ impl<'a> ServerEdit<'a> {
                 .store
                 .journal
                 .push_inverse(Inverse::PlayerBodyUnregistered {
+                    at,
                     body,
                     data: Box::new(removed),
+                    seat,
+                    added,
                 });
         }
         Ok(())
@@ -9639,6 +9736,86 @@ mod store_core_seam_tests {
                 occupant: ServerOccupant::Entity(pig),
             }))
         );
+    }
+
+    #[test]
+    fn players_share_the_lookup_and_section_order_and_an_abort_restores_both() {
+        use crate::store::{
+            base::DEFAULT_MAX_AIR,
+            level_lifetime::{LevelLives, LevelRegistryPin as _},
+        };
+
+        let mut lives = LevelLives::default();
+        let lifetime = lives.open(LevelKey::OVERWORLD);
+        let mut store = EntityStore::<ServerOccupant>::new(lifetime);
+        let mut directory = ServerDirectory::default();
+        let body = |index| PlayerBody {
+            key: PlayerKey::from_parts(index, std::num::NonZeroU32::MIN),
+            guard: BodyGuard::FIRST,
+        };
+        let (p1, p2) = (body(1), body(2));
+        let here = Vec3::new(4.0, 65.0, 6.0);
+        let there = Vec3::new(4.0, 85.0, 6.0);
+        let state = || PlayerSyncedBody::with_health(20.0).with_pose(here, 0.0, 0.0);
+        let make_base = |id: u32| {
+            EntityBase::new(
+                eid(id),
+                vt::PIG,
+                [0, 0, 0, id as i32],
+                here,
+                DEFAULT_MAX_AIR,
+            )
+        };
+        let bounds = Aabb::new(here, here);
+        let section = |store: &EntityStore<ServerOccupant>, at: Vec3| -> Vec<ServerOccupant> {
+            store
+                .sections()
+                .iter_section(section_for_position(at))
+                .collect()
+        };
+
+        let mut edit = store.edit_server_direct(&mut directory, lives.pin(lifetime).unwrap());
+        let pig = |edit: &mut ServerEdit<'_>, id| {
+            let key = edit.spawn(make_base(id), ColdBase::new(), bounds, true);
+            ServerOccupant::Entity(key.unwrap())
+        };
+        let a = pig(&mut edit, 1);
+        edit.register_player_body(p1, state()).unwrap();
+        let b = pig(&mut edit, 2);
+        edit.register_player_body(p2, state()).unwrap();
+        drop(edit);
+        let (p1_at, p2_at) = (ServerOccupant::Player(p1), ServerOccupant::Player(p2));
+        let lookup = |store: &EntityStore<ServerOccupant>, also: Option<ServerOccupant>| {
+            let mut listed: Vec<ServerOccupant> = [p2_at, b, p1_at, a]
+                .into_iter()
+                .chain(also)
+                .filter(|&at| store.lookup_added(at).is_some())
+                .collect();
+            listed.sort_by_key(|&at| store.lookup_added(at));
+            listed
+        };
+        let before = lookup(&store, None);
+        assert_eq!(before, [a, p1_at, b, p2_at]);
+        assert_eq!(section(&store, here), before);
+
+        let mut edit = store.edit_server(&mut directory, lives.pin(lifetime).unwrap());
+        edit.unregister_player_body(p1).unwrap();
+        edit.register_player_body(p1, state()).unwrap();
+        edit.move_occupant_section(p2_at, here, there);
+        edit.move_occupant_section(p2_at, there, here);
+        let c = pig(&mut edit, 3);
+        assert_eq!(lookup(edit.store(), Some(c)), [a, b, p2_at, p1_at, c]);
+        assert_eq!(section(edit.store(), here), [a, b, p1_at, p2_at, c]);
+        assert!(edit.abort());
+        assert_eq!(lookup(&store, Some(c)), before);
+        assert_eq!(section(&store, here), before);
+        assert!(section(&store, there).is_empty());
+
+        let mut edit = store.edit_server_direct(&mut directory, lives.pin(lifetime).unwrap());
+        edit.unregister_player_body(p1).unwrap();
+        drop(edit);
+        assert_eq!(lookup(&store, None), [a, b, p2_at]);
+        assert_eq!(section(&store, here), [a, b, p2_at]);
     }
 
     #[test]

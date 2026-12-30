@@ -519,7 +519,7 @@ fn fixture<R: RandomSource>(
                         .place(&mut world, &mut random, origin, blocks)
                         .map_err(|_| ()),
                     Feature::Placed(feature) => feature
-                        .place(&mut world, &mut random, origin, blocks)
+                        .place(&mut world, &mut random, origin, blocks, None)
                         .map_err(|_| ()),
                 };
                 match result {

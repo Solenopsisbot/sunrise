@@ -24,7 +24,7 @@ fn query(items: &Items, stack: &ItemStack, block: &str) -> String {
 
 /// The item table a server builds for its world items with `pack` enabled over the built-in
 /// one (`stage_world_tables`): the packs' content files (`DataStore`) over the resource root,
-/// through `Items::load_registry`.
+/// through `Items::with_pack_tags`.
 fn pack_items(
     root: &Path,
     pack: &Path,
@@ -42,10 +42,9 @@ fn pack_items(
         .collect();
     let (registry, _) = sunrise_world::level::data::load_registry_with_flags(root)?;
     let facts = sunrise_items::blocks::BlockFacts::load(root, &registry)?;
-    Items::load_registry(
+    Items::load(root, &registry, &facts, &PackOverlay::NONE, defaults)?.with_pack_tags(
         root,
         &registry,
-        &facts,
         &PackOverlay::new(&files),
         defaults,
         sunrise_items::items::LoadEntityTags::Prepared,
@@ -78,7 +77,7 @@ pub fn main() -> Result<()> {
         let restored = if stack.count == 0 || id == "minecraft:air" {
             stack.clone()
         } else {
-            item_nbt::item_from_nbt(&item_nbt::item_to_nbt(&stack, &items)).unwrap()
+            item_nbt::item_from_nbt_as_written(&item_nbt::item_to_nbt(&stack, &items)).unwrap()
         };
         writeln!(
             out,

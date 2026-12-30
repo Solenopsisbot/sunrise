@@ -49,6 +49,19 @@ pub trait PlayerInteractionBackend {
         face: BlockFace,
         stack: &ItemStack,
     ) -> Option<bool>;
+    /// Side: server.
+    /// `ServerLevel.mayInteract(player, pos)`: whether vanilla lets the player change the block at
+    /// `pos` in the level in place. False outside the world border, and false for a block under
+    /// spawn protection (`DedicatedServer.isUnderSpawnProtection`): on a dedicated server with
+    /// operators, a player who is not one may not change a block in the Overworld within the
+    /// `spawn-protection` radius of the world spawn (square: neither x nor z further than the
+    /// radius). An operator, a radius of 0 or less, a server with no operators and a single-player
+    /// or LAN world are never under it. The game's own block use, buckets, breaks and
+    /// extinguishing ask the same; [`player_place_block`](PlayerInteractionBackendMut::player_place_block)
+    /// and [`player_destroy_block`](PlayerInteractionBackendMut::player_destroy_block) don't, so a
+    /// mod that changes blocks for a player asks this first. Loads no chunks. None for a stale or
+    /// unavailable player, for one in another level than the one in place, and on a client.
+    fn player_may_interact(&self, player: PlayerRef, pos: [i32; 3]) -> Option<bool>;
     /// Side: both.
     /// `BlockState.getCloneItemStack(level, pos, include_data)` for `player`: the stack Pick
     /// Block gives for the block at `pos`, before block-entity data is copied onto it
@@ -181,8 +194,9 @@ pub trait PlayerInteractionBackendMut {
     /// the main-hand item, game mode, or game-master permissions refuse the break, and hard
     /// game-mode and game-master restrictions still prevent removal even if a
     /// `#[listener(receive_cancelled)]` listener clears the cancel. Unlike a dig packet
-    /// (`handleBlockBreakAction`), this does not check spawn protection, reach, or whether
-    /// normal mining could finish the block.
+    /// (`handleBlockBreakAction`), this does not check spawn protection or the world border (ask
+    /// [`player_may_interact`](PlayerInteractionBackend::player_may_interact) first), reach, or
+    /// whether normal mining could finish the block.
     /// The break runs the block's effects, `player_destroyed_block`, the loot rolled for the
     /// main-hand item and its enchantments, `block_drops` with this player as the breaker, item
     /// wear, the mined statistic and exhaustion. A vein miner can take the drops and experience
@@ -276,7 +290,9 @@ pub trait PlayerInteractionBackendMut {
     /// publishes their updates and placement effects at its root commit.
     /// Nothing else of vanilla's `BlockItem.place`
     /// or `useOn` runs: no check that the block may be placed there (survival, entity
-    /// obstruction, build permission, spawn protection), no `placed_block` advancement trigger or
+    /// obstruction, build permission, spawn protection and the world border: ask
+    /// [`player_may_interact`](PlayerInteractionBackend::player_may_interact) first), no
+    /// `placed_block` advancement trigger or
     /// statistic, generic item placement sound or game event, or item use or consumption.
     /// The block callback may produce its own effects.
     /// `setPlacedBy` is not given the player as placer. The state is written as given. Refuses, writing

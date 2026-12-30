@@ -26,7 +26,7 @@ fn a_mod_thrown_type_saves_its_id_and_item_and_loads_back() {
     assert!(saved_with_chunk(&p));
     let tag = throwable_to_nbt(&p, &base, None, None, &Default::default()).unwrap();
     assert_eq!(super::kind(&tag).as_deref(), Some("ruby:bolt"));
-    let item = tag.get("Item").and_then(item_from_nbt).unwrap();
+    let item = tag.get("Item").and_then(item_from_nbt_as_written).unwrap();
     assert_eq!(&*item.item, "ruby:gem");
     let back = throwable_from_nbt(&tag, None).unwrap();
     assert_eq!((&back.kind, loaded_motion(&tag)), (&p.kind, base.velocity));
@@ -54,7 +54,7 @@ fn a_registered_arrow_round_trips_without_changing_type_for_a_spectral_pickup_it
     let custom_key = register_test_arrow_types();
 
     let raw = summoned("ruby:dart", &[]);
-    let (mut projectile, _) = arrow_from_nbt(&raw, None, |_| None).unwrap();
+    let (mut projectile, _) = arrow_from_nbt(&raw, None, |_| None, &Default::default()).unwrap();
     assert!(matches!(
         projectile.kind,
         ProjectileKind::Arrow {
@@ -81,7 +81,7 @@ fn a_registered_arrow_round_trips_without_changing_type_for_a_spectral_pickup_it
         &Default::default(),
     )
     .unwrap();
-    let (restored, _) = arrow_from_nbt(&tag, None, |_| None).unwrap();
+    let (restored, _) = arrow_from_nbt(&tag, None, |_| None, &Default::default()).unwrap();
     assert_eq!(kind(&tag).as_deref(), Some("ruby:dart"));
     assert!(!restored.is_spectral_arrow());
     assert_eq!(
@@ -140,14 +140,20 @@ fn ammo_decides_the_arrow_identity_every_reader_sees() {
 fn summoned_projectiles_of_every_kind_load_and_honour_no_gravity() {
     use crate::entity_rules::EntityRules;
     let flag = ("NoGravity", Tag::Byte(1));
-    let arrow = arrow_from_nbt(&summoned("minecraft:spectral_arrow", &[]), None, |_| None)
-        .unwrap()
-        .0;
+    let arrow = arrow_from_nbt(
+        &summoned("minecraft:spectral_arrow", &[]),
+        None,
+        |_| None,
+        &Default::default(),
+    )
+    .unwrap()
+    .0;
     assert!(arrow.is_spectral_arrow() && !arrow.no_gravity);
     let held = arrow_from_nbt(
         &summoned("minecraft:spectral_arrow", std::slice::from_ref(&flag)),
         None,
         |_| None,
+        &Default::default(),
     )
     .unwrap()
     .0;
@@ -163,9 +169,14 @@ fn summoned_projectiles_of_every_kind_load_and_honour_no_gravity() {
     )
     .unwrap();
     assert_eq!(kind(&saved).as_deref(), Some("minecraft:spectral_arrow"));
-    let plain = arrow_from_nbt(&summoned("minecraft:arrow", &[]), None, |_| None)
-        .unwrap()
-        .0;
+    let plain = arrow_from_nbt(
+        &summoned("minecraft:arrow", &[]),
+        None,
+        |_| None,
+        &Default::default(),
+    )
+    .unwrap()
+    .0;
     let saved = arrow_to_nbt(
         &plain,
         &projectile_base(&plain, [1; 4]),
@@ -208,7 +219,10 @@ fn summoned_projectiles_of_every_kind_load_and_honour_no_gravity() {
     )
     .unwrap();
     assert_eq!(kind(&saved).as_deref(), Some("minecraft:experience_bottle"));
-    let item = saved.get("Item").and_then(item_from_nbt).unwrap();
+    let item = saved
+        .get("Item")
+        .and_then(item_from_nbt_as_written)
+        .unwrap();
     assert_eq!(&*item.item, "minecraft:experience_bottle");
 }
 

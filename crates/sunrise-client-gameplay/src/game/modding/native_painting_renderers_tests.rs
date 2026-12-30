@@ -443,8 +443,8 @@ fn a_registered_painting_draws_its_renderer_in_place_of_the_quads() {
             assert_eq!(state.age, 6.5);
             assert_eq!(state.yaw, 90.0);
             assert_eq!(state.pitch, 0.0);
-            assert_eq!(state.living, None);
-            let painting = state.painting.expect("painting state");
+            assert_eq!(state.living(), None);
+            let painting = state.painting().copied().expect("painting state");
             assert_eq!(painting.facing, Direction::West);
             assert_eq!((painting.width, painting.height), (WIDTH, HEIGHT));
         },

@@ -57,6 +57,8 @@ Content {
             title: "Empty",
             icon: "minecraft:paper",
             items: [],
+            order: None,
+            declared_by: None,
         },
     ],
     fluids: [],

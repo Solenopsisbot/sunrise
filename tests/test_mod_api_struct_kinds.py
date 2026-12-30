@@ -13,7 +13,7 @@ NEITHER_LIMIT = 141
 
 def kinds(source, file=""):
     """Name -> (non_exhaustive, derives_default, literal) for a fixture."""
-    return {name: rest for name, _, *rest in structs(source, file)}
+    return {name: rest[:3] for name, _, *rest in structs(source, file)}
 
 
 class StructKindFixtures(unittest.TestCase):
@@ -55,9 +55,18 @@ class StructKindFixtures(unittest.TestCase):
         self.assertEqual(found['A'][2], False)
         self.assertEqual(found['B'][2], False)
 
-    def test_tuple_and_unit_structs_are_not_counted_as_literals(self):
-        found = kinds('pub struct A(pub u8); pub struct B;')
-        self.assertEqual([found['A'][2], found['B'][2]], [False, False])
+    def test_tuple_and_unit_structs_have_public_positional_constructors(self):
+        found = {name: positional for name, _, _, _, _, positional in
+                 structs('pub struct A(pub u8); pub struct B; pub struct C(u8); '
+                         'pub struct D(pub(crate) u8); pub struct E(pub (u8));')}
+        self.assertEqual(found, {'A': True, 'B': True, 'C': False, 'D': False, 'E': True})
+        self.assertEqual([kinds('pub struct A(pub u8); pub struct B;')[name][2]
+                          for name in ('A', 'B')], [False, False])
+
+    def test_function_pointer_arrow_does_not_hide_private_tuple_field(self):
+        found = {name: positional for name, _, _, _, _, positional in
+                 structs('pub struct A(pub fn() -> u8, u8);')}
+        self.assertFalse(found['A'])
 
     def test_attributes_say_non_exhaustive_and_default(self):
         found = kinds('#[non_exhaustive]\n#[derive(Clone)] pub struct A { pub x: u8 }\n'
@@ -70,6 +79,11 @@ class StructKindFixtures(unittest.TestCase):
     def test_generic_and_lifetime_structs_are_read(self):
         found = kinds("pub struct A<'a, T: Into<u8>> where T: Clone { pub x: &'a T }")
         self.assertEqual(found['A'], [False, False, True])
+
+    def test_generic_tuple_struct_has_a_public_constructor(self):
+        found = {name: positional for name, _, _, _, _, positional in
+                 structs('pub struct A<T>(pub T) where T: Clone;')}
+        self.assertEqual(found, {'A': True})
 
     def test_built_mirrors_are_left_out(self):
         self.assertEqual(kinds('mod __private { pub(crate) mod built { pub struct A { pub x: u8 } } }'), {})
@@ -109,6 +123,12 @@ class StructKindFixtures(unittest.TestCase):
     def test_generic_constructor_is_found(self):
         _, constructors = defaults_and_constructors(
             'impl A { pub fn new<T: Fn()>(f: T) -> Self { todo!() } }')
+        self.assertEqual(constructors, {('', ('A',))})
+
+    def test_character_literal_braces_do_not_hide_later_constructors(self):
+        _, constructors = defaults_and_constructors(
+            "impl A { fn helper() { let brace = '}'; } "
+            "pub fn new() -> Self { todo!() } }")
         self.assertEqual(constructors, {('', ('A',))})
 
     def test_constructor_param_path_is_not_a_self_receiver(self):
@@ -200,8 +220,33 @@ class StructKindRepository(unittest.TestCase):
         self.assertLessEqual(
             counts['neither'], NEITHER_LIMIT,
             'a public mod API struct is built by literal but has neither Default nor a '
-            'constructor: add Default (kind 1, built by mods) or #[non_exhaustive] (kind 2, '
-            f'only received; see docs/modding). Neither kind now:\n{listed}')
+            'constructor: add Default/a constructor or make it #[non_exhaustive] so external '
+            f'mods cannot build a literal; see docs/modding. Neither kind now:\n{listed}')
+
+
+class StructKindCensusFixtures(unittest.TestCase):
+    def test_counts_all_public_construction_paths(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            src = root / 'crates/sunrise-mod-vocab/src'
+            src.mkdir(parents=True)
+            (src / 'lib.rs').write_text(
+                'pub struct Named { pub x: u8 } '
+                'pub struct Tuple(pub u8); pub struct Unit; '
+                'pub struct PrivateTuple(u8); '
+                '#[non_exhaustive] pub struct Receive { pub x: u8 } '
+                '#[non_exhaustive] pub struct DefaultReceive { pub x: u8 } '
+                'impl Default for DefaultReceive { fn default() -> Self { todo!() } } '
+                '#[non_exhaustive] pub struct ConstructedReceive { x: u8 } '
+                'impl ConstructedReceive { pub fn new() -> Self { todo!() } }',
+                encoding='utf-8')
+            counts, neither = census(root)
+            self.assertEqual(counts, {
+                'public': 7, 'non_exhaustive': 3, 'literal': 1,
+                'default': 1, 'constructor': 3, 'neither': 1,
+            })
+            self.assertEqual(neither, [
+                'crates/sunrise-mod-vocab/src/lib.rs:1: Named'])
 
 
 if __name__ == '__main__':

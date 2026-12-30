@@ -239,6 +239,9 @@ impl ClientSetupContext for crate::game::client_side::ClientAt<'_, '_> {
     fn observed_screen_id(&self) -> Option<ScreenId> {
         <Self as prelude::ScreensClientHost>::observed_screen_id(self)
     }
+    fn current_screen_instance(&self) -> Option<ScreenInstanceId> {
+        <Self as prelude::ScreensClientHost>::current_screen_instance(self)
+    }
     fn mod_screen(&self) -> Option<&str> {
         <Self as prelude::ScreensClientHost>::mod_screen(self)
     }

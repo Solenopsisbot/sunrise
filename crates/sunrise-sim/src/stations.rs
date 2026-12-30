@@ -102,19 +102,17 @@ impl StationData {
             crate::crafting::ResolvedSources::load_collecting(root, items, overlay, context)?;
         let recipes = crate::crafting::Recipes::from_resolved(root, items, overlay, &sources)?;
         Self::from_sources(
-            root,
             items,
-            overlay,
             crate::banner::Banners::load(root, defaults),
+            crate::merchant::Trades::load(root, overlay)?,
             (&sources, &recipes),
         )
     }
     /// The tables of one load whose recipes are `sources`.
     pub fn from_sources(
-        root: &Path,
         items: &Items,
-        overlay: &PackOverlay,
         banners: crate::banner::Banners,
+        trades: crate::merchant::Trades,
         (sources, recipes): (&crate::crafting::ResolvedSources, &crate::crafting::Recipes),
     ) -> crate::Result<Self> {
         Ok(Self {
@@ -129,7 +127,7 @@ impl StationData {
                 brewing.inputs.extend(added("brewing_input").cloned());
                 brewing
             },
-            trades: crate::merchant::Trades::load(root, overlay)?,
+            trades,
             professions: Arc::new(crate::mobs::villager::ResolvedProfessions::vanilla()),
             banners,
             recipe_index: crate::recipe_book::RecipeIndex::from_recipes(recipes),
@@ -874,6 +872,7 @@ pub struct StationRecipes {
     /// addition).
     smithing_additions: [FxHashSet<String>; 3], // LOOKUP
     item_limits: FxHashMap<Arc<str>, (u32, u32)>, // LOOKUP
+    stack_defaults: crate::items::StackDefaults,
 }
 impl StationRecipes {
     /// These tables with `stonecutting` in place of their own stonecutter list.
@@ -918,6 +917,7 @@ impl StationRecipes {
         Self {
             smithing,
             stonecutting,
+            stack_defaults: items.stack_defaults(),
             item_limits: items
                 .items
                 .iter()
@@ -1025,7 +1025,7 @@ impl StationRecipes {
                         && b.test_in(context, base)
                         && optional_matches(a, addition)
                     {
-                        let output = result.over(base, 0);
+                        let output = result.over(base, 0, &self.stack_defaults);
                         let (mut max_stack, mut max_damage) = self
                             .item_limits
                             .get(&output.item)
@@ -2245,12 +2245,12 @@ mod tests {
                 >= 10
         );
         // Trades: every profession level set yields offers.
+        let loot = crate::merchant::DetachedLoot::new(&items, &data.trades, [0.0; 3]).unwrap();
         let ctx = crate::merchant::TradeContext {
             items: &items,
             enchantments: e,
             variant: "minecraft:plains",
-            origin: [0.0; 3],
-            maps: None,
+            loot: &loot,
         };
         for p in crate::mobs::villager::profession_table()
             .entries()
@@ -2411,10 +2411,11 @@ mod tests {
     fn stonecutting_component_result_is_retained() {
         let items = Items::for_tests(Default::default());
         let json = serde_json::json!({"type":"minecraft:stonecutting","ingredient":"minecraft:stone","result":{"id":"minecraft:diamond","count":2,"components":{"minecraft:damage":7}}});
-        let rule =
-            ParsedStationRecipe::parse("test:cut".into(), &json, |v| Ingredient::parse(v, &items))
-                .unwrap()
-                .rule();
+        let rule = ParsedStationRecipe::parse("test:cut".into(), &json, &Default::default(), |v| {
+            Ingredient::parse(v, &items)
+        })
+        .unwrap()
+        .rule();
         let crate::crafting::RecipeRule::Stonecutting { result, .. } = rule else {
             panic!("wrong rule")
         };
@@ -2427,10 +2428,11 @@ mod tests {
     fn smithing_transform_omitted_slots_match_empty() {
         let items = Items::for_tests(Default::default());
         let json = serde_json::json!({"type":"minecraft:smithing_transform","base":"minecraft:stone","result":"minecraft:diamond"});
-        let parsed = ParsedStationRecipe::parse("test:smith".into(), &json, |v| {
-            Ingredient::parse(v, &items)
-        })
-        .unwrap();
+        let parsed =
+            ParsedStationRecipe::parse("test:smith".into(), &json, &Default::default(), |v| {
+                Ingredient::parse(v, &items)
+            })
+            .unwrap();
         assert!(matches!(
             parsed.rule(),
             crate::crafting::RecipeRule::SmithingTransform {
@@ -2466,7 +2468,7 @@ mod tests {
         let items = Items::for_tests(Default::default());
         let json = serde_json::json!({"type":"minecraft:smithing_transform","base":"minecraft:diamond_sword","result":{"id":"minecraft:netherite_sword","count":2}});
         let ParsedStationRecipe::Smithing(recipe) =
-            ParsedStationRecipe::parse("test:smith".into(), &json, |v| {
+            ParsedStationRecipe::parse("test:smith".into(), &json, &Default::default(), |v| {
                 Ingredient::parse(v, &items)
             })
             .unwrap()
@@ -2499,9 +2501,11 @@ mod tests {
         let items = Items::for_tests(Default::default());
         let json = serde_json::json!({"type":"minecraft:smithing_trim","template":"minecraft:stick","base":"minecraft:stone","addition":"minecraft:iron_ingot","pattern":{"asset_id":"example:wave","description":{"translate":"trim.example.wave"},"decal":true}});
         let rule =
-            ParsedStationRecipe::parse("test:trim".into(), &json, |v| Ingredient::parse(v, &items))
-                .unwrap()
-                .rule();
+            ParsedStationRecipe::parse("test:trim".into(), &json, &Default::default(), |v| {
+                Ingredient::parse(v, &items)
+            })
+            .unwrap()
+            .rule();
         let crate::crafting::RecipeRule::SmithingTrim {
             pattern:
                 crate::crafting::RecipeTrimPattern::Inline {

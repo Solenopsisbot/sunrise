@@ -1,0 +1,5 @@
+# HopperBlock.entityInside skips an item with noPhysics; suckInItems does not (prepared resources).
+sunrise-gameplay game::server_side::machines::hopper_item_catch_tests::an_item_free_in_the_bowl_is_caught_under_a_container lib daily resources
+sunrise-gameplay game::server_side::machines::hopper_item_catch_tests::an_item_is_not_caught_before_its_first_tick lib daily resources
+sunrise-gameplay game::server_side::machines::hopper_item_catch_tests::an_item_stuck_between_two_hoppers_is_not_caught lib daily resources
+sunrise-gameplay game::server_side::machines::hopper_item_catch_tests::an_open_hopper_sucks_in_an_item_stuck_in_its_rim lib daily resources

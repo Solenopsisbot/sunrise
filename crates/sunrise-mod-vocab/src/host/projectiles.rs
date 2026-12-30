@@ -45,8 +45,17 @@ pub trait ProjectilesServerHost {
     fn projectile(&self, entity: EntityRef) -> Option<ProjectileRef>;
     /// Side: server.
     /// Narrows an entity to a cast fishing hook. None for another kind, a
-    /// stale handle, a client, or a hook taken out for its tick.
+    /// stale handle, a client, a hook in another level, or a hook taken out for
+    /// its tick.
     fn fishing_hook(&self, entity: EntityRef) -> Option<FishingHookRef>;
+    /// Side: server. Casts `FishingHook(player, level, luck, lure)` (clamping negative `luck`/`lure` to 0, starting at eye height offset 0.3 horizontally along yaw with `FishingHook`'s three `triangle(0.5, 0.0103365)` velocity draws), joins it through `entity_join_level` (at commit in an open transaction), and installs it as `Player.fishing`; `None` on client, partial/unavailable hosts, exhausted ids, stale/dead/non-player owner, existing or extracted hook, or canceled/discarded join.
+    #[decline_unavailable]
+    fn spawn_fishing_hook(
+        &mut self,
+        player: PlayerRef,
+        luck: i32,
+        lure: i32,
+    ) -> Option<FishingHookRef>;
 }
 /// The handles' reads of the `projectiles` area, implemented by the game and reached through [`Backend`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
@@ -81,6 +90,8 @@ pub trait ProjectilesBackend {
     /// `FishingHook.isOpenWaterFishing`, which the `fishing` loot's
     /// `in_open_water` predicate reads. None for a stale handle.
     fn fishing_hook_open_water(&self, hook: FishingHookRef) -> Option<bool>;
+    /// Side: server. `Player.fishing`: the player's current live cast hook, or `None` when absent, discarded/pending-removed, stale, or on a client.
+    fn player_fishing_hook(&self, player: PlayerRef) -> Option<FishingHookRef>;
 }
 /// The handles' writes of the `projectiles` area, implemented by the game and reached through [`BackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
@@ -133,4 +144,6 @@ pub trait ProjectilesBackendMut {
     /// `AbstractArrow.setCritArrow`; clients see the flag at once through the
     /// entity data. False for a stale handle or a projectile that is not an arrow.
     fn projectile_set_critical(&mut self, projectile: ProjectileRef, critical: bool) -> bool;
+    /// Side: server. Reels the hook in with `rod` in the current level: checks `shouldStopFishing` (live non-spectator owner, held `FISHING_ROD_CAST`-capable rod, squared distance `<= 1024`; discards and returns `Some(0)` when ineligible), else pulls any hooked entity/item (`fishing_rod_hooked`) or rolls/spawns bite loot (`item_fished`), discards the hook (`entity_leave_level`), and returns raw signed `i32` rod damage (acts immediately, also inside an open transaction, and an abort does not undo it; wearing the rod by it applies non-zero negative deltas as negative damage changes clamped at zero); `None` for a stale handle, a hook in another level, a non-current hook, or a client.
+    fn fishing_hook_retrieve(&mut self, hook: FishingHookRef, rod: &ItemStack) -> Option<i32>;
 }

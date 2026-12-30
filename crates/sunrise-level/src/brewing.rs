@@ -10,6 +10,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::path::Path;
+use sunrise_world::item_defaults::stack_count_in_range;
 use sunrise_world::loot::PackOverlay;
 
 pub use sunrise_game_data::potions::{
@@ -358,15 +359,18 @@ impl BrewingRecipe {
             }
         }
         let output = &value["output"];
-        if !output["id"].is_string() {
+        let Some(item) = output["id"].as_str() else {
             return Err("output.id must be an item id");
-        }
+        };
+        let item = sunrise_world::datafix::dynamic::namespaced(item);
         if output.get("count").is_some_and(|value| {
             !value
-                .as_u64()
-                .is_some_and(|count| (1..=99).contains(&count))
+                .as_i64()
+                .is_some_and(|count| stack_count_in_range(&item, count))
         }) {
-            return Err("output.count must be an integer in 1..=99");
+            return Err(
+                "output.count must be an integer in 1..=99 or up to the item's raised size",
+            );
         }
         Ok(())
     }

@@ -202,6 +202,37 @@ pub struct ModContainer {
     /// level (`["Inventory", "Items"]`); empty keeps the top-level `Items`. The last key names
     /// the list and the earlier ones nested compounds, which keep their other fields.
     pub items_path: Vec<String>,
+    /// Whether the block entity's `setItem` leaves out `setChanged()`, as `HopperBlockEntity.setItem`
+    /// does and `BaseContainerBlockEntity.setItem` does not. `/item` and `/loot replace` then write
+    /// the slot without telling comparators, `contents_changed`, or chunk dirty tracking (so a chunk
+    /// with no other change is not marked unsaved, matching Java); a loot table the write rolls
+    /// first marks nothing either, and an open menu still shows the slot. The callers that call
+    /// `setChanged()` themselves are unchanged: `/loot insert`, hoppers, droppers and menus.
+    /// `false` announces every write.
+    pub silent_set_item: bool,
+    /// Whether the slots only back the menu, `ITEMS` and `STORAGE`: the block entity is no
+    /// `net.minecraft.world.Container`. What asks for that interface passes it over: `/item`,
+    /// `/loot` and `execute if items` answer that the block is not a container,
+    /// `LevelRandomHost::container_signal` reads 0, and removing the block scatters nothing
+    /// (`BlockEntity.preRemoveSideEffects`), so drop the contents from `pre_remove_side_effects`.
+    /// It has no loot table either: a `LootTable` field in its data is the mod's own.
+    /// Hoppers, droppers and crafters still reach the slots through the block's item handler.
+    /// `false` makes it a `Container`.
+    pub handler_only: bool,
+}
+impl ModContainer {
+    /// Sets [`silent_set_item`](Self::silent_set_item).
+    #[must_use]
+    pub fn with_silent_set_item(mut self, silent: bool) -> Self {
+        self.silent_set_item = silent;
+        self
+    }
+    /// Sets [`handler_only`](Self::handler_only).
+    #[must_use]
+    pub fn with_handler_only(mut self, handler_only: bool) -> Self {
+        self.handler_only = handler_only;
+        self
+    }
 }
 /// The fluid tanks of a mod block's block entity, in the container's shape:
 /// each tank's capacity in millibuckets, the tanks each face reaches, and

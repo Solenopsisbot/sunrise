@@ -3,7 +3,7 @@
 use super::*;
 use sunrise_core::fast_hash::FxHashSet;
 #[cfg(feature = "state-digest")]
-use sunrise_sim::store::classes_generated::kind_spec;
+use sunrise_gameplay_common::game::native_entity_refs_common::store_kind_id;
 use sunrise_sim::store::{
     base::{EntityBase, RemovalReason},
     column::SlotColumn,
@@ -21,7 +21,7 @@ enum Forget {
 
 #[cfg(feature = "state-digest")]
 fn kind_id(kind: mod_api::EntityTypeKey) -> &'static str {
-    kind_spec(kind).map_or("", |spec| spec.id)
+    store_kind_id(kind).unwrap_or_default()
 }
 
 fn leaving_keys<T>(

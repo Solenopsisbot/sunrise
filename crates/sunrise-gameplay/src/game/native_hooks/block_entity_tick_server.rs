@@ -4,10 +4,9 @@ use mod_api::{
     ResidentBlockEntity, ServerHost, TransactionContext, TransactionScopeError,
     TransactionUnavailable,
 };
-use std::collections::HashMap;
 use sunrise_core::nbt::{Compound, JavaString, Tag};
 use sunrise_gameplay_common::game::{
-    api_values::{TryIntoApi, TryIntoEngine},
+    api_values::{TryIntoApi, slot_write},
     transactions::OpenTransactions,
 };
 use sunrise_gameplay_common::hoppers::HopperState;
@@ -77,7 +76,7 @@ pub(in crate::game) struct ServerBlockEntityData<'a> {
     pub(in crate::game) journal: &'a mut OpenTransactions,
     pub(in crate::game) chunks: &'a ChunkMap,
     pub(in crate::game) names: &'a FxHashMap<Pos, Tag>, // LOOKUP
-    pub(in crate::game) hoppers: &'a HashMap<Pos, HopperState>,
+    pub(in crate::game) hoppers: &'a FxHashMap<Pos, HopperState>,
     pub(in crate::game) menu: Option<(&'a mut ModifiedChunks, &'a mut bool)>,
     pub(in crate::game) dirty: bool,
 }
@@ -219,14 +218,10 @@ impl ResidentBlockEntity for ServerBlockEntityData<'_> {
                 slots: slots as u32,
             });
         }
-        let stack = stack
-            .as_ref()
-            .map(|stack| stack.try_into_engine(self.items))
-            .transpose()?;
         let entity = self.entity();
-        if entity.items.get(index).and_then(Option::as_ref) == stack.as_ref()
-            && !entity.has_opaque_item_slot(index)
-        {
+        let held = entity.items.get(index).and_then(Option::as_ref);
+        let stack = slot_write(stack.as_ref(), held, self.items)?;
+        if held == stack.as_ref() && !entity.has_opaque_item_slot(index) {
             return Ok(false);
         }
         if let Some((_, changed)) = &mut self.menu {
@@ -377,7 +372,7 @@ impl crate::game::ServerGame<'_> {
     ) -> bool {
         use sunrise_level::block_entities::Ticking;
 
-        self.ensure_block_entity_tables(lp);
+        self.ensure_ticking_states(lp);
         let Some(BlockEntity::Mod(entity)) = lp.common.lv.world.block_entities.get(&pos) else {
             return false;
         };

@@ -101,7 +101,7 @@ pub fn area_effect_cloud_to_nbt(c: &Breath, uuid: [i32; 4], raw: Option<&Tag>) -
         map.remove(&"custom_particle".into());
         if let Some(particle) = &potion.custom_particle {
             let saved = match &particle.options.typed_particle {
-                Some((value, _)) => match mod_api::__private::encode_particle_map(value) {
+                Some(value) => match mod_api::__private::encode_particle_map(value) {
                     Ok(fields) => Some(Tag::Compound(fields)),
                     Err(error) => {
                         log::warn!(
@@ -135,8 +135,8 @@ pub fn area_effect_cloud_to_nbt(c: &Breath, uuid: [i32; 4], raw: Option<&Tag>) -
 /// Effect scratch state; thrown potions are `Family::Projectile` bodies in the level store.
 #[derive(Default)]
 pub struct PotionState {
-    /// Reused holder snapshot for the read-only mod effect tick event.
-    pub tick_keys: std::cell::RefCell<Vec<mod_api::EffectKey>>,
+    /// Reused holder snapshot for writable mod effect tick events.
+    pub tick_keys: Vec<mod_api::EffectKey>,
 }
 
 /// An entity a cloud has affected (`AreaEffectCloud.victims`).

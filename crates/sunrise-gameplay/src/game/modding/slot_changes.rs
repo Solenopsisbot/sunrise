@@ -28,10 +28,6 @@ use sunrise_sim::{
     menu::Menu,
 };
 
-/// Maximum stack size for container slots without an explicit per-slot owned limit
-/// (`Container.DEFAULT_MAX_STACK_SIZE`).
-const CONTAINER_MAX: u32 = 99;
-
 /// Open mod menu whose `menu_slot_changed` dispatch is currently on the call stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::game) enum SlotChangedTarget {
@@ -278,7 +274,8 @@ fn validate_slot_writes(
                 if !layout.results.contains(&slot) {
                     return Err(SlotWriteRefusal::NonResultBlockSlot);
                 }
-                block_limit.unwrap_or(CONTAINER_MAX)
+                // Without an override the stack's own maximum below is the slot's limit.
+                block_limit.unwrap_or(u32::MAX)
             }
         };
         let stack = match write.stack {
@@ -1340,6 +1337,7 @@ mod tests {
             drag: None,
             sent_data: Vec::new(),
             reported_unsent_data_len: None,
+            attachments: None,
             blockless_data: Vec::new(),
             mod_type: Some(layout),
             craft: None,

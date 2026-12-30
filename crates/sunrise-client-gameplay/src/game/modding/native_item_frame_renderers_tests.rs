@@ -377,8 +377,8 @@ fn assert_frame_state(state: EntityRenderState, id: u32, glow: bool, age: f32, h
     assert_eq!(state.age, age);
     assert_eq!(state.yaw, 0.0);
     assert_eq!(state.pitch, 0.0);
-    assert_eq!(state.living, None);
-    let frame = state.item_frame.expect("item frame state");
+    assert_eq!(state.living(), None);
+    let frame = state.item_frame().copied().expect("item frame state");
     assert_eq!(frame.facing, Direction::South);
     assert_eq!(frame.glow, glow);
     assert!(!frame.invisible);

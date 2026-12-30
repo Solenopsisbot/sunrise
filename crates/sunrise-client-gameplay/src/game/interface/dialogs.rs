@@ -340,6 +340,7 @@ impl ClientGame<'_> {
                     Some(Field::Multi(Box::new(edit)))
                 }
                 Control::Text {
+                    label,
                     width,
                     initial,
                     max_length,
@@ -349,6 +350,8 @@ impl ClientGame<'_> {
                     edit.max_length = (*max_length).max(1) as usize;
                     edit.set_value(initial);
                     edit.focused = false;
+                    // Its label names it, for the narrator and for mods reading the children.
+                    edit.message = label.plain();
                     Some(Field::Line(edit))
                 }
                 _ => None,
@@ -866,18 +869,10 @@ impl ClientGame<'_> {
                 }
                 Part::Field { input, rect } => {
                     let focused = open.focus == Some(input);
-                    // The edit box is named after its input's label.
-                    let label = match &open.dialog.inputs[input].control {
-                        Control::Text { label, .. } if widgets::narrating() => label.plain(),
-                        _ => String::new(),
-                    };
                     match open.fields.get_mut(input) {
                         Some(Some(Field::Line(edit))) => {
                             [edit.x, edit.y, edit.width, edit.height] = rect;
                             edit.focused = focused;
-                            if widgets::narrating() {
-                                edit.message = label;
-                            }
                             widgets::with_native_action((3 << 32) | (input as u64), || {
                                 edit.draw(batch, atlas, None);
                             });
@@ -890,6 +885,10 @@ impl ClientGame<'_> {
                             });
                             // MultiLineEditBox.updateWidgetNarration: as an EditBox.
                             widgets::narratable(|| {
+                                let label = match &open.dialog.inputs[input].control {
+                                    Control::Text { label, .. } => label.plain(),
+                                    _ => String::new(),
+                                };
                                 widgets::Narratable::edit_box(label, edit.value(), rect)
                                     .focused(focused)
                             });
@@ -1069,7 +1068,9 @@ impl ClientGame<'_> {
                     else {
                         continue;
                     };
-                    let Some(stack) = sunrise_items::item_nbt::item_from_nbt(item) else {
+                    let Some(stack) =
+                        sunrise_items::item_nbt::item_from_nbt(item, self.common.res.items())
+                    else {
                         continue;
                     };
                     // ItemDisplayWidget: the item at its corner, then its decorations.
@@ -1435,6 +1436,46 @@ impl ClientGame<'_> {
             return true;
         }
         false
+    }
+
+    /// Write a whole value into a dialog text input by its bound native action tag
+    /// (`EditBox.setValue` / `MultiLineEditBox.setValue`), for `ScreenWidgets::set_text_value`.
+    /// Focus, selection state of other inputs, and submitted values stay untouched until an
+    /// action refreshes them from the fields. A multiline value that would overflow the line
+    /// limit is refused whole.
+    pub(in crate::game) fn set_dialog_text_value(&mut self, tag: u64, value: &str) -> bool {
+        if tag >> 32 != 3
+            || self.client.dialogs.0.warning
+            || self.client.dialogs.0.waiting.is_some()
+        {
+            return false;
+        }
+        let input = (tag & 0xFFFF_FFFF) as usize;
+        let Some(mut open) = self.client.dialogs.0.open.take() else {
+            return false;
+        };
+        let done = match open.fields.get_mut(input) {
+            Some(Some(Field::Line(edit))) => {
+                if edit.editable {
+                    edit.set_value(value);
+                    true
+                } else {
+                    false
+                }
+            }
+            Some(Some(Field::Multi(edit))) => {
+                let max = match open.dialog.inputs.get(input).map(|i| &i.control) {
+                    Some(Control::Text { max_length, .. }) => (*max_length).max(0) as usize,
+                    _ => usize::MAX,
+                };
+                let expected = ui::utf16_prefix(value, max);
+                edit.set_value(&self.client.gui.atlas.font, &expected);
+                edit.value() == expected
+            }
+            _ => false,
+        };
+        self.client.dialogs.0.open = Some(open);
+        done
     }
 
     /// Directly activate the selected Dialog child by its bound native action tag without

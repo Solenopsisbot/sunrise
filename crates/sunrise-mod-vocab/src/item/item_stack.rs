@@ -611,7 +611,8 @@ pub enum StackWriteError {
         /// Effective maximum, including component overrides.
         maximum: u32,
     },
-    /// A maximum is malformed or out of range (`max_stack_size` outside `1..=99`, `max_damage` outside `1..=i32::MAX`).
+    /// A maximum is malformed or out of range (`max_stack_size` outside `1..=99`, or above the item's default when a mod
+    /// raised it past 99; `max_damage` outside `1..=i32::MAX`).
     InvalidMaximum,
     /// An engine result contained a zero-count stack instead of an empty slot.
     EmptyEngineStack,

@@ -35,6 +35,46 @@ pub(in crate::game) struct GuestLectern {
 }
 
 impl ServerGame<'_> {
+    /// Whether a beacon's lock keeps the guest out; it tells them so.
+    fn beacon_refused(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        conn: u32,
+        pos: [i32; 3],
+    ) -> bool {
+        let key = pos.into();
+        let players = ServerPlayersRef::new(&self.server.players, &lp.common.pl, &lp.pl);
+        let Some((uuid, name, spectator, hand)) = self.server.lan.as_ref().and_then(|host| {
+            let guest = host.hub.guest(conn)?;
+            let player = players.view(guest.player)?;
+            let hand = player.items.inventory.get(player.selected);
+            let spectator = players.mode_view(guest.player)?.spectator();
+            let hand = hand.cloned().flatten();
+            Some((guest.uuid, guest.name.clone(), spectator, hand))
+        }) else {
+            return false;
+        };
+        // Asked in the guest's own turn, also of a beacon without a lock: a mod may keep it shut.
+        let answer = self.as_player(lp, conn, |game, lp| {
+            let asked = lp.common.lv.world.block(pos[0], pos[1], pos[2]);
+            let mut locked = game.container_locked_for(lp, key, spectator, hand.as_ref());
+            game.native_block_lock_check(lp, uuid, &name, pos, &mut locked);
+            let there = lp.common.lv.world.block(pos[0], pos[1], pos[2]) == asked;
+            (locked, there)
+        });
+        let Some((locked, true)) = answer else {
+            return true;
+        };
+        if locked {
+            let custom = self.common.block_name_plain(&lp.common, key);
+            let title =
+                sunrise_level::containers::display_name(custom.as_deref(), "container.beacon");
+            let at = pos.map(|v| f64::from(v) + 0.5);
+            self.guest_refuse_locked(lp, conn, &title, at);
+        }
+        locked
+    }
+
     /// A workstation a guest's use opened (`ServerPlayer.openMenu`); false
     /// when guests can't use that one yet.
     pub fn lan_open_station(
@@ -55,6 +95,9 @@ impl ServerGame<'_> {
                 .as_ref()
                 .is_some_and(|host| host.hub.native_reload_pending)
         {
+            return true;
+        }
+        if kind == Kind::Beacon && self.beacon_refused(lp, conn, station.pos) {
             return true;
         }
         // The mods may stop the menu; the click is spent.

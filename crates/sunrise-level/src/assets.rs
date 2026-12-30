@@ -2,7 +2,7 @@
 use crate::Result;
 use serde_json::Value;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::Path,
     sync::{
@@ -121,6 +121,8 @@ pub struct Assets {
     pub registry: &'static BlockRegistry,
     pub properties: Properties,
     pub material_states: [BlockStateId; 6],
+    /// Resolved block names by tag. Tags with missing required entries are omitted.
+    pub block_tags: BTreeMap<String, Vec<String>>, // LOOKUP
     /// Block names in `#minecraft:blocks_fluid_flow` (fluid flow vectors).
     pub blocks_fluid_flow: BTreeSet<String>, // LOOKUP
 }
@@ -152,7 +154,7 @@ impl Assets {
         let built =
             definitions.bind(|name, _| registry.default_state(name).map(|_| name.to_owned()));
         // TagLoader.build reports and omits only the tag that could not bind.
-        for (tag, entries) in built.missing {
+        for (tag, entries) in &built.missing {
             log::warn!(
                 "block tag {tag} has missing required entries: {}",
                 entries
@@ -162,7 +164,8 @@ impl Assets {
                     .join(", ")
             );
         }
-        let members = |tag: &str| built.tags.get(tag).into_iter().flatten();
+        let block_tags = built.tags;
+        let members = |tag: &str| block_tags.get(tag).into_iter().flatten();
         // LOOKUP
         let motion: BTreeSet<_> = members("minecraft:blocks_motion_in_heightmap")
             .map(String::as_str)
@@ -205,6 +208,7 @@ impl Assets {
             registry,
             properties,
             material_states,
+            block_tags,
             blocks_fluid_flow,
         })
     }

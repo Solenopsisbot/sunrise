@@ -17,6 +17,9 @@ pub(crate) fn data_files(root: &Path, kind: &str, overlay: &PackOverlay) -> Hash
             value.map(|v| (id, v))
         })
         .collect();
+    for id in overlay.hidden(kind) {
+        files.remove(id);
+    }
     for (id, versions) in overlay.kind(kind) {
         if let Ok(value) = serde_json::from_slice::<Value>(PackOverlay::top(versions)) {
             files.insert(id.to_owned(), value);

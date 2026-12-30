@@ -93,7 +93,7 @@ impl crate::game::ClientGame<'_> {
     }
     /// `Minecraft.pauseIfInactive`: a window without focus for more than 500 ms
     /// pauses the game. An open screen (books, signs, the pack prompt, a server
-    /// dialog) stays instead of pausing (`Gui.setPauseScreen`).
+    /// dialog, the loading screen) stays instead of pausing (`Gui.setPauseScreen`).
     pub(in crate::game::client_side) fn pause_if_inactive(
         &mut self,
         lp: &mut crate::game::ClientTurn,
@@ -111,6 +111,12 @@ impl crate::game::ClientGame<'_> {
             && self.client.sign_edit.is_none()
             && self.client.server_packs.0.prompt.is_none()
             && !self.dialog_open()
+            // LevelLoadingScreen: a paused server sends no chunks, so it would never close.
+            && !self
+                .client
+                .remote
+                .as_ref()
+                .is_some_and(|r| r.level_load.is_active())
         {
             self.client.pause_focus = None;
             self.set_screen(lp, Screen::Paused);
@@ -640,6 +646,36 @@ use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
 #[cfg(test)]
 mod tests {
     use super::top_screen_pauses;
+    use crate::game::{client_side::Screen, native_entity_refs::tests::with_client_game};
+    use std::time::{Duration, Instant};
+    use sunrise_client_render::level_loading::Reason;
+    use sunrise_core::geometry::Vec3;
+    use sunrise_sim::motion::PlayerMotion;
+
+    /// `Gui.setPauseScreen` leaves an open `LevelLoadingScreen` alone.
+    #[test]
+    #[ignore = "daily"]
+    fn losing_focus_pauses_only_once_the_level_has_loaded() {
+        with_client_game(|game| {
+            game.with_here(|game, lp| {
+                let (client, _server) = sunrise_protocol::connection::Pipe::pair();
+                game.connect_local(lp, client, "focus-pause").unwrap();
+                lp.common
+                    .pl
+                    .player
+                    .set_live(PlayerMotion::new(game.motion, Vec3::new(8.5, 64.0, 8.5)));
+                game.client.screen = Screen::Playing;
+                game.client.focus_lost = Instant::now().checked_sub(Duration::from_secs(1));
+                let load = &mut game.client.remote.as_mut().unwrap().level_load;
+                load.start_client_load(0, Reason::Other);
+                game.pause_if_inactive(lp);
+                assert!(game.client.screen == Screen::Playing);
+                game.client.remote.as_mut().unwrap().level_load.finish();
+                game.pause_if_inactive(lp);
+                assert!(game.client.screen == Screen::Paused);
+            });
+        });
+    }
 
     /// `Minecraft.pause` asks the screen Minecraft set, and each of a dialog,
     /// a book and the win screen is a screen of its own that replaces what

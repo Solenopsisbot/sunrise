@@ -8,10 +8,11 @@ pub mod display;
 pub mod enchant;
 pub mod item;
 
+use super::LootStackAccess;
 use super::access::{LootError, LootItems, LootRegistries, LootSession, RegisteredCall};
 use super::bind::LootGeneration;
 use super::eval::{apply_function_in, registered_failure};
-use super::item_predicates;
+use super::item_predicates::{ItemPredicate, PredicateWorld};
 use super::schema::FunctionBody;
 use super::visit::VisitStack;
 use crate::rows::RowRegistry;
@@ -120,29 +121,58 @@ pub(super) fn route<'i, I: LootItems + 'i, S: LootSession<'i, I>>(
     }
 }
 
-/// `FilteredFunction`'s `item_filter`, with tag membership answered by the registry rows, else by the items' tags.
+/// The item test over a candidate; its components are only built for a predicate that tests them.
 pub(super) fn filter_holds<I: LootItems>(
-    filter: &serde_json::Value,
+    filter: &ItemPredicate,
     stack: &mut I::Candidate,
     items: &I,
 ) -> Result<bool, LootError> {
     let view = items.edit(stack).as_view();
-    item_predicates::matches(
-        filter,
-        view,
-        &|s| items.stack_components(s),
-        &|id, patch| stored_components(items, id, patch),
-        |registry, tag, id| contains_tag(items, registry, tag, id),
-    )
+    stack_holds(filter, view, items)
 }
 
-/// A stored stack's components over `items`' prototype of its item.
-pub(super) fn stored_components<I: LootItems>(
+/// The item test over any stack of a roll.
+pub(super) fn stack_holds<I: LootItems>(
+    filter: &ItemPredicate,
+    stack: &dyn LootStackAccess,
     items: &I,
-    id: &str,
-    patch: &[(String, Option<Tag>)],
-) -> Compound {
-    super::copy::stack_components(items.item_prototype(id), patch)
+) -> Result<bool, LootError> {
+    let world = ItemsWorld(items);
+    if !filter.holds_kind(stack.item_id(), super::pool::stack_count(stack), &world) {
+        return Ok(false);
+    }
+    let matchers = filter.matchers();
+    if matchers.is_empty() {
+        return Ok(true);
+    }
+    if super::pool::stack_is_empty(stack) {
+        return Ok(matchers.holds(&Compound::new(), &world));
+    }
+    let mut components = items.stack_components_named(stack, matchers.names())?;
+    // A filled map that is not numbered yet.
+    if stack.map() && components.get_str(MAP_ID).is_none() {
+        components.insert(MAP_ID.into(), Tag::Int(-1));
+    }
+    Ok(matchers.holds(&components, &world))
+}
+
+const MAP_ID: &str = "minecraft:map_id";
+
+/// The tags, prototypes and potions an item predicate asks of a roll's items.
+pub(super) struct ItemsWorld<'a, I>(pub(super) &'a I);
+
+impl<I: LootItems> PredicateWorld for ItemsWorld<'_, I> {
+    fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
+        contains_tag(self.0, registry, tag, id)
+    }
+
+    fn stored(&self, id: &str, patch: &[(String, Option<Tag>)]) -> Compound {
+        super::copy::stack_components(self.0.item_prototype(id), patch)
+    }
+
+    fn potion_effects(&self, potion: &str) -> Vec<(String, i32, i32)> {
+        self.0.potion_effects(potion)
+    }
 }
 
 /// Whether `id` is in `tag` of `registry`: the row tables where the registry has rows, else `LootItems::in_tag`.

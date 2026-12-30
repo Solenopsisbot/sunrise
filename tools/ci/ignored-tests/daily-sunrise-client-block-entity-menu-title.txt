@@ -1,0 +1,2 @@
+sunrise-client cut_layout::game::client_side::mod_menu_decisions_tests::block_menu_title::a_locked_mod_block_entity_is_named_by_its_own_title lib daily child-process
+sunrise-client cut_layout::game::client_side::mod_menu_decisions_tests::block_menu_title::a_mod_block_entity_names_its_own_menu_on_every_open lib daily child-process

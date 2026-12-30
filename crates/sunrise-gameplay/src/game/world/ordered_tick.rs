@@ -43,7 +43,6 @@ pub(in crate::game) struct WalkMobWorldInputs {
     pub goal_host: bool,
     pub asks_animal_tame: bool,
     pub asks_living_destroy_block: bool,
-    pub asks_baby_spawn: bool,
     pub host_player: Option<sunrise_sim::mobs::PlayerView>,
     pub host_identity: Option<([i32; 4], u32)>,
     pub default_difficulty: sunrise_sim::mobs::spawning::LocalDifficulty,
@@ -422,8 +421,10 @@ impl crate::game::ServerGame<'_> {
             return Ok(());
         }
         let result = body(self, lp);
-        if let Some(vehicle) = frame.parent
+        // `rideTick` asks `getVehicle` after the tick: a hook or the tick itself may have changed it.
+        if frame.parent.is_some()
             && !occupant_removed(lp, at)
+            && let Some(vehicle) = lp.common.lv.store.riding().vehicle_of(at)
         {
             self.ride_tick_leave(lp, vehicle, at);
         }
@@ -456,6 +457,7 @@ impl crate::game::ServerGame<'_> {
     /// `rideTick`'s end: the vehicle positions the passenger it just ticked.
     fn ride_tick_leave(&mut self, lp: Lp<'_>, vehicle: ServerOccupant, at: ServerOccupant) {
         self.position_passenger(lp, vehicle, at);
+        self.turn_boat_mob(lp, vehicle, at);
     }
 
     /// `Entity.baseTick` for an entity and a player; the store detaches riders and each family's body runs the other parts.

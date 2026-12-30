@@ -131,6 +131,7 @@ impl Pending {
         self.record_source(
             pos,
             source_snapshot(saved, name, world.block_lock(key), state),
+            &world.item_catalog,
         );
     }
     pub fn record_saved(
@@ -138,10 +139,16 @@ impl Pending {
         pos: [i32; 3],
         tag: &sunrise_core::nbt::Tag,
         state: BlockStateId,
+        items: &sunrise_items::items::Items,
     ) {
-        self.record_source(pos, source_snapshot(tag.clone(), None, None, state));
+        self.record_source(pos, source_snapshot(tag.clone(), None, None, state), items);
     }
-    pub fn record_source(&mut self, pos: [i32; 3], source: sunrise_world::loot::copy::BlockSource) {
+    pub fn record_source(
+        &mut self,
+        pos: [i32; 3],
+        source: sunrise_world::loot::copy::BlockSource,
+        items: &sunrise_items::items::Items,
+    ) {
         let source = std::sync::Arc::new(source);
         self.sources.insert(pos, source.clone());
         let tag = &source.nbt;
@@ -156,7 +163,7 @@ impl Pending {
                 damage: 0,
                 extra: None,
             }),
-            Some(t) => sunrise_sim::save::item_from_nbt(t),
+            Some(t) => sunrise_sim::save::item_from_nbt(t, items),
             None => None,
         };
         self.pot.insert(
@@ -298,6 +305,15 @@ impl<'a> BlockDropEntity<'a> {
             Self::Resident(generation, data)
         } else {
             data.map_or(Self::None, Self::Saved)
+        }
+    }
+
+    /// The saved data a drop or experience hook is lent: only when it gets no resident handle.
+    pub fn lent_data(self, resident: bool) -> Option<&'a Compound> {
+        match self {
+            Self::Saved(data) => Some(data),
+            Self::Resident(_, data) if !resident => data,
+            Self::None | Self::Resident(..) => None,
         }
     }
 }
@@ -1029,9 +1045,10 @@ impl GameLevel<'_> {
             self.pending.record_from(self.world, at, saved, state);
             None
         } else if let Some(tag) = saved_entity(self.world, at) {
-            self.pending.record_saved(at, &tag, state);
+            self.pending
+                .record_saved(at, &tag, state, &self.world.item_catalog);
             if self.native_authoritative
-                && mod_api::__private::listened(mod_api::HookId::BlockDrops)
+                && crate::game::native_hooks::exp_drop::wants_drop_data(state)
             {
                 packed_block_entity_payload(tag)
             } else {
@@ -1086,7 +1103,7 @@ impl GameLevel<'_> {
             self.award_orbs(centre, dropped.experience);
         }
     }
-    /// Sample before applying the tool's enchantments, which spawners ignore.
+    /// Sample block break experience from the block's `exp_drop` part or vanilla before tool enchantments (which spawners ignore).
     pub fn block_break_experience(
         &mut self,
         pos: BlockPos,
@@ -1096,9 +1113,32 @@ impl GameLevel<'_> {
         block_entity: BlockDropEntity<'_>,
     ) -> u32 {
         let name = self.facts.get(state).name.clone();
-        let Some(amount) = self
-            .part_break_experience(pos, state, breaker, tool, block_entity)
-            .or_else(|| removal::break_experience(self.world.random.get_mut(), &name))
+        // Lend the actual stream only after item offsets have been drawn.
+        let answer = if self.part_break_experience_listens(state) {
+            let mut loan =
+                sunrise_level::world::loan::RandomLoan::lend_from(&mut self.world.random)
+                    .expect("break experience owns the level random");
+            let answer = self.part_break_experience(
+                pos,
+                state,
+                breaker,
+                tool,
+                block_entity,
+                &mut crate::game::api_values::LiveLevelRandom(&mut loan.random),
+            );
+            loan.settle_into(&mut self.world.random)
+                .unwrap_or_else(|err| {
+                    panic!(
+                        "break experience random settlement failed: {:?}",
+                        err.reason
+                    )
+                });
+            answer
+        } else {
+            None
+        };
+        let Some(amount) =
+            answer.or_else(|| removal::break_experience(self.world.random.get_mut(), &name))
         else {
             return 0;
         };
@@ -1187,11 +1227,7 @@ impl GameLevel<'_> {
             });
             let (block_entity_ref, breaker_entity) =
                 self.drop_event_refs(pos, breaker, block_entity);
-            let block_entity_data = match block_entity {
-                BlockDropEntity::Saved(data) => Some(data),
-                BlockDropEntity::Resident(_, data) if block_entity_ref.is_none() => data,
-                BlockDropEntity::None | BlockDropEntity::Resident(..) => None,
-            };
+            let block_entity_data = block_entity.lent_data(block_entity_ref.is_some());
             let project_tool = |metadata| {
                 tool.and_then(|stack| crate::game::api_values::project_stack(stack, metadata).ok())
             };
@@ -1271,7 +1307,11 @@ impl GameLevel<'_> {
         mut from: RemovalRow<'_>,
     ) -> RemovingBlockEntity {
         let key = (pos.x, pos.y, pos.z);
+        let container = self.world.block_entities.mod_container(old.0).cloned();
+        // Slots that are only an item handler are no `Container`: they have no loot table to roll.
+        let handler_only = container.as_ref().is_some_and(|c| c.handler_only);
         match &mut from {
+            _ if handler_only => {}
             RemovalRow::Placed => {
                 self.unpack_loot(super::container_loot_level::LootTarget::Block(key), None);
             }
@@ -1358,14 +1398,19 @@ impl GameLevel<'_> {
         }
         let entity = from.row(&self.world.block_entities, key);
         let name = self.facts.get(old).name.clone();
-        // BaseContainerBlockEntity.preRemoveSideEffects: Containers.dropContents
-        // visits every declared slot, even if its empty storage hasn't been materialized.
+        // BlockEntity.preRemoveSideEffects: Containers.dropContents of a `Container` visits every
+        // declared slot, even if its empty storage hasn't been materialized. Slots that are only
+        // an item handler are the mod's to drop.
         let kind = if let Some(BlockEntity::Mod(m)) = entity
-            && let Some(container) = self.world.block_entities.mod_container(old.0)
+            && let Some(container) = &container
         {
-            PreRemove::Contents {
-                slots: container.slots.max(m.items.len()),
-                furnace: false,
+            if handler_only {
+                PreRemove::Nothing
+            } else {
+                PreRemove::Contents {
+                    slots: container.slots.max(m.items.len()),
+                    furnace: false,
+                }
             }
         } else {
             removal::pre_remove(&name)
@@ -1516,8 +1561,8 @@ impl GameLevel<'_> {
         self.positions.hoppers.remove(&key);
         self.world.block_names.remove(&key);
         self.world.forget_block_entity_source(key);
-        // BlockEntity.setRemoved: a jukebox always reports its song stopping,
-        // a beacon plays its deactivation.
+        // BlockEntity.setRemoved: notify mod parts before jukebox/beacon template effects.
+        self.drain_retired_mod_block_entities();
         match kind {
             PreRemove::Jukebox => self.jukebox_stopped(pos, old),
             PreRemove::Beacon => self.events.push(LevelEvent::Sound {
@@ -1625,22 +1670,25 @@ impl GameLevel<'_> {
         tag: sunrise_core::nbt::Tag,
     ) {
         let name = self.facts.get(old).name.clone();
+        let catalog = self.world.item_catalog.clone();
         let items = match removal::pre_remove(&name) {
             PreRemove::Contents { slots, .. } if &*name == "minecraft:decorated_pot" => {
                 // Containers.dropContents reads getTheItem, which unpacks the loot table.
                 let mut tag = tag;
                 self.unpack_saved_pot_loot(&mut tag);
                 let mut items = vec![None; slots];
-                items[0] = tag.get("item").and_then(sunrise_sim::save::item_from_nbt);
+                items[0] = tag
+                    .get("item")
+                    .and_then(|tag| sunrise_sim::save::item_from_nbt(tag, &catalog));
                 items
             }
             PreRemove::Contents { slots, .. } => {
-                sunrise_sim::save::decode_items(tag.get("Items"), slots)
+                sunrise_sim::save::decode_items(tag.get("Items"), slots, &catalog)
             }
-            PreRemove::Campfire => sunrise_sim::save::decode_items(tag.get("Items"), 4),
+            PreRemove::Campfire => sunrise_sim::save::decode_items(tag.get("Items"), 4, &catalog),
             PreRemove::CreakingHeart => {
                 if let Some((_, BlockEntity::CreakingHeart(h))) =
-                    sunrise_sim::save::decode_block_entity(&tag)
+                    sunrise_sim::save::decode_block_entity(&tag, &catalog)
                     && let Some(creaking) = h.creaking
                 {
                     self.events
@@ -1651,7 +1699,7 @@ impl GameLevel<'_> {
             PreRemove::SculkShrieker => {
                 if self.is_shrieking_shrieker(old)
                     && let Some((_, BlockEntity::Sculk(e))) =
-                        sunrise_sim::save::decode_block_entity(&tag)
+                        sunrise_sim::save::decode_block_entity(&tag, &catalog)
                     && e.kind == sunrise_level::sculk::SculkKind::Shrieker
                 {
                     self.events.push(LevelEvent::SculkShriekerRemoved {
@@ -1827,7 +1875,8 @@ mod tests {
         let mut world = sunrise_level::world::World::new(BlockStateId(0), 0);
         world.chunks.insert((0, 0), Arc::new(chunk));
         let view = |key: (i32, i32, i32), tag: &Tag, block: &str| {
-            let (_, entity) = sunrise_sim::save::decode_block_entity(tag).unwrap();
+            let (_, entity) =
+                sunrise_sim::save::decode_block_entity(tag, &Default::default()).unwrap();
             let current =
                 sunrise_sim::save::block_entity_encode::encode(key, &entity, block, &items);
             live_full_metadata(&world, key, &entity, block, &items, current)

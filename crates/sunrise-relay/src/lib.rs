@@ -1040,6 +1040,59 @@ mod tests {
         for (variable, value) in actual {
             assert_eq!(documented(variable), value, "{variable}");
         }
+
+        let normalized_docs = docs.split_whitespace().collect::<Vec<_>>().join(" ");
+        let assert_documented = |sentence: &str| {
+            assert!(
+                normalized_docs.contains(sentence),
+                "missing relay default limit documentation: {sentence}"
+            );
+        };
+        let rates = Rates::default();
+        assert_documented(&format!(
+            "Fixed limits: per client address (IPv6 by /64), {} host registrations a minute (burst {}), {} joins a minute (burst {}), {} unknown short codes in {} minutes block joins for {} minutes, and {} unknown short codes a minute for one short code from every client together (burst {})",
+            rates.register_per_min,
+            rates.register_burst,
+            rates.join_per_min,
+            rates.join_burst,
+            rates.unknown_limit,
+            rates.unknown_window.as_secs() / 60,
+            rates.block.as_secs() / 60,
+            rates.nameplate_unknown_per_min,
+            rates.nameplate_unknown_burst,
+        ));
+        assert_documented(&format!(
+            "each IPv4 /24 or IPv6 /48 also has its own budget, {} a minute (burst {}), checked first",
+            rates.site_unknown_per_min, rates.site_unknown_burst,
+        ));
+        assert_documented(&format!(
+            "unknown short codes a minute for one short code, from every client together (burst {}, `RELAY_NAMEPLATE_UNKNOWN_BURST`)",
+            rates.nameplate_unknown_burst,
+        ));
+        assert_documented(&format!(
+            "a relayed stream idle for {} s is closed",
+            config.idle.as_secs(),
+        ));
+        assert_documented(&format!(
+            "the first line must be complete within {} s",
+            config.first_line.as_secs(),
+        ));
+        assert_documented(&format!(
+            "hosts answer pings within {} s",
+            config.host_timeout.as_secs(),
+        ));
+        assert_documented(&format!(
+            "| relay ↔ host | `{{\"op\":\"ping\"}}` / `{{\"op\":\"pong\"}}` | every {} s |",
+            config.ping_every.as_secs(),
+        ));
+        assert_documented(&format!(
+            "within {} seconds); a connection starting with `GET `",
+            config.first_line.as_secs(),
+        ));
+        assert_documented(&format!(
+            "`ended` (kept {} minutes after a host leaves)",
+            config.ended_kept.as_secs() / 60,
+        ));
     }
 
     #[test]

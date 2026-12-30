@@ -4,15 +4,15 @@
 use crate::native_load_context::LoadContext;
 use serde_json::{Map, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs, io,
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, OnceLock, Weak,
+        Arc, Condvar, Mutex, OnceLock, RwLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
-use sunrise_core::fast_hash::FxHashMap;
+use sunrise_core::{fast_hash::FxHashMap, nbt::Compound};
 mod component_text;
 pub use component_text::{strip_transient_component_map_tag, strip_transient_component_tag};
 pub use component_text::{
@@ -317,9 +317,33 @@ pub const MAX_STACK_SIZE: i64 = i32::MAX as i64;
 
 const STACK_SIZE: &str = "minecraft:max_stack_size";
 
+/// `Item.ABSOLUTE_MAX_STACK_SIZE`: vanilla's ceiling on a stack's count and size.
+pub const VANILLA_STACK_CEILING: i32 = 99;
+
+/// Default sizes native mods raised past [`VANILLA_STACK_CEILING`]. The mods are fixed for the
+/// process and answer every load alike, so a load only adds entries.
+static RAISED_STACK_SIZES: RwLock<BTreeMap<String, i32>> = RwLock::new(BTreeMap::new()); // LOOKUP
+
+/// The highest count and stack size a codec takes for `item` (a namespaced id): vanilla's 99, or
+/// the default a native mod raised past it.
+pub fn stack_ceiling(item: &str) -> i32 {
+    RAISED_STACK_SIZES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(item)
+        .copied()
+        .unwrap_or(VANILLA_STACK_CEILING)
+}
+
+/// `ItemStack.CODEC`'s count range for `item`: `1..=99`, or up to its raised default.
+pub fn stack_count_in_range(item: &str, count: i64) -> bool {
+    (1..=i64::from(VANILLA_STACK_CEILING)).contains(&count)
+        || count > 0 && count <= i64::from(stack_ceiling(item))
+}
+
 /// The integer components a data pack's codec bounds: `ExtraCodecs.intRange(1, 99)`, then `POSITIVE_INT` and `NON_NEGATIVE_INT`.
 const PACK_BOUNDED_INTS: [(&str, i32, i32); 3] = [
-    (STACK_SIZE, 1, 99),
+    (STACK_SIZE, 1, VANILLA_STACK_CEILING),
     ("minecraft:max_damage", 1, i32::MAX),
     ("minecraft:damage", 0, i32::MAX),
 ];
@@ -437,6 +461,9 @@ impl ItemData {
 pub struct ItemDefaults {
     entries: BTreeMap<String, Value>, // LOOKUP
     generation: u64,
+    /// The entries as NBT, built once for every reader of this snapshot
+    /// (`loot::copy::component_defaults`).
+    pub(crate) compounds: OnceLock<Arc<HashMap<String, Compound>>>,
 }
 
 impl ItemDefaults {
@@ -451,6 +478,7 @@ impl ItemDefaults {
         Ok(Self {
             entries,
             generation: next_generation(),
+            compounds: OnceLock::new(),
         })
     }
 
@@ -478,6 +506,12 @@ impl ItemDefaults {
                 None => {}
                 Some(size) => match native_stack_size(&size) {
                     Some(size) => {
+                        if size > i64::from(VANILLA_STACK_CEILING) {
+                            RAISED_STACK_SIZES
+                                .write()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(item.clone(), size as i32);
+                        }
                         components.insert(STACK_SIZE.into(), size.into());
                     }
                     None => match pack {
@@ -492,6 +526,7 @@ impl ItemDefaults {
             }
         }
         self.generation = next_generation();
+        self.compounds = OnceLock::new();
     }
 }
 
@@ -542,6 +577,15 @@ mod tests {
             2
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn readers_of_one_snapshot_share_its_component_compounds() {
+        let defaults =
+            super::ItemDefaults::decode(br#"{"a:b":{"minecraft:max_stack_size":16}}"#).unwrap();
+        let first = crate::loot::copy::component_defaults(&defaults).unwrap();
+        let second = crate::loot::copy::component_defaults(&defaults).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
     }
 
     /// A data pack's bounded numbers are refused outside their codec ranges rather than clamped,
@@ -617,5 +661,40 @@ mod tests {
                 None
             ]
         );
+        assert_eq!(
+            ["a:raised", "a:zero", "a:huge", "a:string", "a:removed"].map(super::stack_ceiling),
+            [500, 99, i32::MAX, 99, 99]
+        );
+        for (item, count, taken) in [
+            ("a:raised", 500, true),
+            ("a:raised", 501, false),
+            ("a:raised", 0, false),
+            ("a:zero", 99, true),
+            ("a:zero", 100, false),
+            ("minecraft:stone", 100, false),
+        ] {
+            assert_eq!(
+                super::stack_count_in_range(item, count),
+                taken,
+                "{item} {count}"
+            );
+        }
+        let source = |item: &str, count: i32, size: i32| {
+            use sunrise_core::nbt::Tag;
+            crate::component_value::source::template_from_tag(&Tag::compound([
+                ("id", Tag::String(item.into())),
+                ("count", Tag::Int(count)),
+                (
+                    "components",
+                    Tag::compound([("minecraft:max_stack_size", Tag::Int(size))]),
+                ),
+            ]))
+            .is_ok()
+        };
+        assert!(source("a:raised", 500, 400));
+        assert!(!source("a:raised", 501, 400));
+        assert!(!source("a:raised", 500, 501));
+        assert!(!source("minecraft:stone", 100, 99));
+        assert!(!source("minecraft:stone", 99, 100));
     }
 }

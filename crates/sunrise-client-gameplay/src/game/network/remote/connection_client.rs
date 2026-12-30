@@ -9,7 +9,7 @@
 //! itself never opens one.
 use super::*;
 use sunrise_client_lib::{multiplayer, title::Mode};
-use sunrise_hooks::connection::{By, Ended, Left, Retry, Server};
+use sunrise_hooks::connection::{By, Ended, Left, Retry, Server, classify_key, classify_text};
 
 /// Refusal returned when staging a configuration publication fails before commit.
 pub(in crate::game) enum ConfigurationRefusal {
@@ -167,6 +167,15 @@ impl crate::game::ClientGame<'_> {
         if !std::mem::take(&mut self.client.connection_open) {
             return;
         }
+        let kind = disconnect_kind(key, reason, by);
+        let due = self.reconnect_due(kind);
+        self.client.pending_disconnect = Some(crate::game::client_side::PendingDisconnect {
+            server: self.client.last_connection.clone(),
+            kind,
+            transfer: self.client.connection_transfer,
+            due,
+        });
+        self.client.disconnect_owner = None;
         sunrise_hooks::engine::ended(&Ended::new(reason, key, by));
         self.client.pending_retry = sunrise_hooks::engine::retry();
         if self.client.pending_retry.is_none() {
@@ -179,6 +188,7 @@ impl crate::game::ClientGame<'_> {
         if !self.client.connection_open {
             return;
         }
+        self.client.reconnect_attempts.2 = Some(std::time::Instant::now());
         sunrise_hooks::engine::joined();
     }
     /// The open network connection closes without being lost (`Hooks::left`). Nothing when
@@ -187,6 +197,10 @@ impl crate::game::ClientGame<'_> {
         if !std::mem::take(&mut self.client.connection_open) {
             return;
         }
+        // Leaving shows no Disconnected screen, so no owner binds and any stale one dies.
+        self.client.pending_disconnect = None;
+        self.client.disconnect_owner = None;
+        self.client.connection_transfer = false;
         self.client.last_connection = None;
         sunrise_hooks::engine::left(how);
     }
@@ -194,6 +208,9 @@ impl crate::game::ClientGame<'_> {
     /// still open closes first, as the player leaving it.
     pub fn connection_starts(&mut self, address: &str, name: &str, lan: bool) {
         self.connection_left(Left::Disconnected);
+        self.client.pending_disconnect = None;
+        self.client.disconnect_owner = None;
+        self.client.connection_transfer = false;
         self.client.pending_retry = None;
         self.client.retry_due = None;
         let server = Server::new(address, name, lan);
@@ -210,6 +227,23 @@ impl crate::game::ClientGame<'_> {
         &mut self,
         lp: &mut crate::game::ClientTurn,
     ) -> Result<()> {
+        // Zero work unsubscribed: no owner or nothing queued returns before any clone.
+        let queued = self
+            .client
+            .disconnect_owner
+            .as_ref()
+            .is_some_and(|owner| owner.queued.get());
+        if queued {
+            let owner = self.client.disconnect_owner.as_ref().unwrap();
+            owner.queued.set(false);
+            if let (Some(slot), Some(server)) =
+                (retry_slot(&mut self.client.title.0), owner.server.clone())
+                && slot.is_none()
+            {
+                *slot = Some(String::new());
+                self.client.retry_due = Some(server);
+            }
+        }
         if retry_slot(&mut self.client.title.0).is_none_or(|slot| slot.is_none()) {
             self.client.retry_due = None;
             return Ok(());
@@ -287,39 +321,58 @@ impl crate::game::ClientGame<'_> {
             .as_ref()
             .is_some_and(|server| server.lan)
     }
-    /// Bind synced `minecraft:enchantment` `RegistryData` entries against the server-synchronized
-    /// registries and tags (never the client's local pack selection), preserving custom holder-set
-    /// re-binding when `UpdateTags` updates membership.
+    /// Build the client enchantment table in the server's registry order, using local definitions
+    /// only for known-pack entries without data. Bind holder sets against server-synchronized
+    /// registries and tags, including when `UpdateTags` updates membership.
     pub(in crate::game) fn bind_remote_enchantments(
         &self,
         registries: &Dynamic,
         builtin: Option<&sunrise_protocol::registry::Builtin>,
     ) -> Result<Option<Arc<sunrise_items::enchant::Enchantments>>> {
-        let mut entries: Vec<(&str, serde_json::Value)> = registries
-            .registries
-            .get("minecraft:enchantment")
-            .into_iter()
-            .flatten()
-            .filter_map(|(name, data)| {
-                Some((
-                    name.as_str(),
-                    sunrise_game_data::scoreboard::tag_to_json(data.as_ref()?),
-                ))
+        let Some(registry_entries) = registries.registries.get("minecraft:enchantment") else {
+            return Ok(None);
+        };
+        let mut entries: Vec<(String, Option<serde_json::Value>)> = registry_entries
+            .iter()
+            .map(|(name, data)| {
+                (
+                    name.clone(),
+                    data.as_ref()
+                        .map(sunrise_game_data::scoreboard::tag_to_json),
+                )
             })
             .collect();
+        let enchantment_tags: std::collections::HashMap<String, Vec<String>> = registries
+            .tags
+            .get("minecraft:enchantment")
+            .map(|tags| {
+                tags.iter()
+                    .map(|(tag, members)| {
+                        let resolved = members
+                            .iter()
+                            .filter_map(|&id| {
+                                usize::try_from(id)
+                                    .ok()
+                                    .and_then(|idx| registry_entries.get(idx))
+                                    .map(|(name, _)| name.clone())
+                            })
+                            .collect();
+                        (tag.clone(), resolved)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         if entries
             .iter()
-            .any(|(_, value)| sunrise_items::enchant::HolderSetBinding::needed(value))
+            .filter_map(|(_, value)| value.as_ref())
+            .any(sunrise_items::enchant::HolderSetBinding::needed)
         {
             let items: Vec<String> = builtin
                 .and_then(|b| b.get("minecraft:item"))
                 .map(|ids| ids.names.clone())
                 .unwrap_or_default();
-            let enchantments: Vec<String> = registries
-                .registries
-                .get("minecraft:enchantment")
-                .into_iter()
-                .flatten()
+            let enchantments: Vec<String> = registry_entries
+                .iter()
                 .map(|(name, _)| name.clone())
                 .collect();
             let item_tags: std::collections::HashMap<String, Vec<String>> = builtin
@@ -337,46 +390,28 @@ impl crate::game::ClientGame<'_> {
                         .collect()
                 })
                 .unwrap_or_default();
-            let enchantment_tags: std::collections::HashMap<String, Vec<String>> = registries
-                .tags
-                .get("minecraft:enchantment")
-                .zip(registries.registries.get("minecraft:enchantment"))
-                .map(|(tags, list)| {
-                    tags.iter()
-                        .map(|(tag, members)| {
-                            let resolved = members
-                                .iter()
-                                .filter_map(|&id| {
-                                    usize::try_from(id)
-                                        .ok()
-                                        .and_then(|idx| list.get(idx))
-                                        .map(|(name, _)| name.clone())
-                                })
-                                .collect();
-                            (tag.clone(), resolved)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
             let binding = sunrise_items::enchant::HolderSetBinding::from_synced(
                 items,
                 enchantments,
                 item_tags,
-                enchantment_tags,
+                enchantment_tags.clone(),
             );
             for (id, value) in &mut entries {
-                if sunrise_items::enchant::HolderSetBinding::needed(value) {
+                if let Some(value) = value
+                    && sunrise_items::enchant::HolderSetBinding::needed(value)
+                {
                     binding
                         .bind(id, value)
                         .map_err(|error| format!("refused enchantment registry: {error}"))?;
                 }
             }
         }
-        self.stations()
+        let table = self
+            .stations()
             .enchantments
-            .with_entries(entries.iter().map(|(n, v)| (*n, v)))
-            .map_err(|error| format!("refused enchantment registry: {error}").into())
-            .map(|table| table.map(Arc::new))
+            .with_synced_registry(entries, enchantment_tags.into_iter().collect::<Vec<_>>())
+            .map_err(|error| format!("refused enchantment registry: {error}"))?;
+        Ok(Some(Arc::new(table)))
     }
 
     pub fn set_registries(
@@ -610,3 +645,134 @@ use sunrise_gameplay_common::game::tables::GameItems as _;
 use sunrise_gameplay_common::game::tables::WorldTablesExt as _;
 
 use sunrise_gameplay_common::game::native_hooks::build_creative_mode_tab_contents::GameHooks as _;
+
+/// The shared Extras backoff delays in seconds, capped at five attempts.
+pub(in crate::game) const RECONNECT_DELAYS: [u64; 5] = [5, 10, 20, 40, 60];
+/// Staying connected this long counts the next drop as fresh, as Extras does.
+const RECONNECT_STABLE: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl crate::game::ClientGame<'_> {
+    /// When a mod reconnect may queue for this disconnect, under the shared policy.
+    fn reconnect_due(&mut self, kind: mod_api::ClientDisconnectKind) -> Option<std::time::Instant> {
+        use mod_api::ClientDisconnectKind as Kind;
+        if !matches!(kind, Kind::ServerClosed | Kind::NetworkError)
+            || self.client.connection_transfer
+        {
+            return None;
+        }
+        let address = self.client.last_connection.as_ref()?.address.clone();
+        let (tracked, attempts, joined) = &mut self.client.reconnect_attempts;
+        if tracked.as_deref() != Some(address.as_str()) {
+            *tracked = Some(address);
+            *attempts = 0;
+        }
+        if joined
+            .take()
+            .is_some_and(|t| t.elapsed() >= RECONNECT_STABLE)
+        {
+            *attempts = 0;
+        }
+        let delay = RECONNECT_DELAYS.get(*attempts)?;
+        *attempts += 1;
+        Some(std::time::Instant::now() + std::time::Duration::from_secs(*delay))
+    }
+}
+
+/// Why a connection ended, aligned with the retry policy classification.
+fn disconnect_kind(key: Option<&str>, reason: &str, by: By) -> mod_api::ClientDisconnectKind {
+    use mod_api::ClientDisconnectKind as Kind;
+    match key.and_then(classify_key) {
+        Some(kind) if kind.may_retry() => return Kind::ServerClosed,
+        Some(_) => return Kind::Kicked,
+        None => {}
+    }
+    match (by, classify_text(reason)) {
+        (By::Connection | By::Server, Some(kind)) if !kind.may_retry() => Kind::Kicked,
+        (By::Connection, _) => Kind::NetworkError,
+        (By::Server, Some(_)) => Kind::ServerClosed,
+        _ => Kind::Other,
+    }
+}
+
+#[cfg(test)]
+mod disconnect_kind_tests {
+    use super::{By, disconnect_kind};
+    use mod_api::ClientDisconnectKind as Kind;
+
+    #[test]
+    fn a_refusal_in_plain_words_is_kicked_whoever_reports_it() {
+        for reason in [
+            "You logged in from another location",
+            "This server is in online mode.",
+            "Sign in with your Microsoft account",
+            "Invalid server address",
+            "Failed to log in: Invalid session (Try restarting your game)",
+            "Multiplayer is disabled.",
+            "Failed to verify username!",
+        ] {
+            for by in [By::Connection, By::Server] {
+                assert_eq!(disconnect_kind(None, reason, by), Kind::Kicked, "{reason}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_shared_rule_decides_the_kind() {
+        use sunrise_hooks::connection::END_RULES;
+        for rule in END_RULES {
+            let (keyed, lost) = if rule.kind.may_retry() {
+                (Kind::ServerClosed, Kind::NetworkError)
+            } else {
+                (Kind::Kicked, Kind::Kicked)
+            };
+            if let Some(key) = rule.key {
+                for by in [By::Connection, By::Server, By::Client] {
+                    assert_eq!(disconnect_kind(Some(key), "x", by), keyed, "{key}");
+                }
+            }
+            if let Some(phrase) = rule.phrase {
+                assert_eq!(disconnect_kind(None, phrase, By::Server), keyed, "{phrase}");
+                assert_eq!(
+                    disconnect_kind(None, phrase, By::Connection),
+                    lost,
+                    "{phrase}"
+                );
+                assert_eq!(disconnect_kind(None, phrase, By::Client), Kind::Other);
+            }
+        }
+    }
+
+    #[test]
+    fn disconnect_kind_classifies() {
+        assert_eq!(
+            disconnect_kind(Some("multiplayer.disconnect.kicked"), "x", By::Server),
+            Kind::Kicked
+        );
+        assert_eq!(
+            disconnect_kind(None, "You are banned", By::Server),
+            Kind::Kicked
+        );
+        assert_eq!(
+            disconnect_kind(
+                Some("multiplayer.disconnect.server_shutdown"),
+                "x",
+                By::Server
+            ),
+            Kind::ServerClosed
+        );
+        assert_eq!(
+            disconnect_kind(Some("multiplayer.disconnect.server_full"), "x", By::Server),
+            Kind::ServerClosed
+        );
+        assert_eq!(
+            disconnect_kind(None, "The server is full!", By::Server),
+            Kind::ServerClosed
+        );
+        assert_eq!(disconnect_kind(None, "Go away", By::Server), Kind::Other);
+        assert_eq!(
+            disconnect_kind(None, "timed out", By::Connection),
+            Kind::NetworkError
+        );
+        assert_eq!(disconnect_kind(None, "declined", By::Client), Kind::Other);
+    }
+}

@@ -2,8 +2,14 @@
 
 use crate::callback_owner::{CallbackOwner, CallbackValue};
 use crate::world::particle_types::TypedParticleOptions;
-use crate::{BlockState, LightLayer, ParticleBlend, ParticleKey, ParticleType, RandomSource};
-use std::{collections::HashMap, marker::PhantomData, sync::Arc};
+use crate::{
+    BlockState, ItemStack, LightLayer, ParticleBlend, ParticleKey, ParticleType, RandomSource,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    marker::PhantomData,
+    sync::Arc,
+};
 
 const CALLBACK: &str = "particle provider";
 
@@ -273,6 +279,11 @@ pub trait ParticleProviders {
     // hidden: erased registration seam called by the typed register_sprite_set method.
     #[doc(hidden)]
     fn add_sprite_set(&mut self, key: ParticleKey, factory: Arc<ParticleProviderFactory>);
+
+    /// Internal erased registration. Mods call [`Self::register_special_item`] on the trait object.
+    // hidden: erased registration seam called by the typed register_special_item method.
+    #[doc(hidden)]
+    fn add_special_item(&mut self, key: ParticleKey);
 }
 
 impl dyn ParticleProviders + '_ {
@@ -284,6 +295,11 @@ impl dyn ParticleProviders + '_ {
         factory: impl Fn(ParticleSpriteSet) -> P + Send + Sync + 'static,
     ) {
         self.add_sprite_set(ty.key(), particle_provider_factory(ty, factory));
+    }
+
+    /// Bind `ty` to vanilla's untinted item-fragment provider (`BreakingItemParticle.Provider`), replacing any earlier provider for `ty`.
+    pub fn register_special_item(&mut self, ty: ParticleType<ItemStack>) {
+        self.add_special_item(ty.key());
     }
 }
 
@@ -392,7 +408,40 @@ pub fn particle_provider_factory<T: 'static, P: ParticleProvider<T>>(
 #[derive(Default)]
 // exhaustive: its field is private; the game builds it
 pub struct ParticleProviderRegistry {
-    providers: crate::runtime::RegistrationMap<Arc<ParticleProviderFactory>, u32>,
+    bindings: crate::runtime::RegistrationMap<Binding, u32>,
+}
+
+/// A particle type's single provider binding; later registrations replace earlier ones.
+enum Binding {
+    /// A factory a sprite-set load binds ([`ParticleProviders::register_sprite_set`]).
+    SpriteSet(Arc<ParticleProviderFactory>),
+    /// Vanilla's item-fragment provider ([`ParticleProviders::register_special_item`]).
+    ItemFragment,
+}
+
+/// Client startup particle provider table: sprite-set factories and item-fragment types.
+// exhaustive: built only by ParticleProviderRegistry::into_providers.
+#[derive(Default)]
+pub struct ParticleProviderTable {
+    providers: HashMap<ParticleKey, Arc<ParticleProviderFactory>>,
+    item_fragments: HashSet<ParticleKey>,
+}
+
+impl ParticleProviderTable {
+    /// Each type's sprite-set factory, the last successful registration for a type winning.
+    pub fn providers(&self) -> &HashMap<ParticleKey, Arc<ParticleProviderFactory>> {
+        &self.providers
+    }
+
+    /// The types bound to vanilla's item-fragment provider.
+    pub fn item_fragments(&self) -> &HashSet<ParticleKey> {
+        &self.item_fragments
+    }
+
+    /// Whether `key` is bound to vanilla's item-fragment provider.
+    pub fn is_item_fragment(&self, key: ParticleKey) -> bool {
+        self.item_fragments.contains(&key)
+    }
 }
 
 const REGISTRATION: (crate::generated::HookId, &str) = (
@@ -401,18 +450,27 @@ const REGISTRATION: (crate::generated::HookId, &str) = (
 );
 
 #[derive(Default)]
-struct ProviderEdits(crate::runtime::RegistrationEdits<Arc<ParticleProviderFactory>, u32>);
+struct ProviderEdits(crate::runtime::RegistrationEdits<Binding, u32>);
 
 impl ParticleProviders for ProviderEdits {
     fn add_sprite_set(&mut self, key: ParticleKey, provider: Arc<ParticleProviderFactory>) {
-        self.0.insert(key.0, provider);
+        self.0.insert(key.0, Binding::SpriteSet(provider));
+    }
+
+    fn add_special_item(&mut self, key: ParticleKey) {
+        self.0.insert(key.0, Binding::ItemFragment);
     }
 }
 
 impl ParticleProviders for ParticleProviderRegistry {
     fn add_sprite_set(&mut self, key: ParticleKey, provider: Arc<ParticleProviderFactory>) {
-        self.providers
-            .finish(REGISTRATION, true, [(key.0, provider)]);
+        self.bindings
+            .finish(REGISTRATION, true, [(key.0, Binding::SpriteSet(provider))]);
+    }
+
+    fn add_special_item(&mut self, key: ParticleKey) {
+        self.bindings
+            .finish(REGISTRATION, true, [(key.0, Binding::ItemFragment)]);
     }
 }
 
@@ -426,17 +484,24 @@ impl ParticleProviderRegistry {
     ) {
         let mut edits = ProviderEdits::default();
         let publish = listen(&mut edits);
-        self.providers
+        self.bindings
             .finish(REGISTRATION, publish, edits.0.ordered());
     }
 
-    /// Each type's factory, the last successful registration for a type winning.
-    pub fn into_providers(self) -> HashMap<ParticleKey, Arc<ParticleProviderFactory>> {
-        self.providers
-            .into_values()
-            .into_iter()
-            .map(|(slot, provider)| (ParticleKey(slot), provider))
-            .collect()
+    /// Finished table of sprite-set factories and item-fragment types, last registration winning.
+    pub fn into_providers(self) -> ParticleProviderTable {
+        let mut table = ParticleProviderTable::default();
+        for (slot, binding) in self.bindings.into_values() {
+            match binding {
+                Binding::SpriteSet(factory) => {
+                    table.providers.insert(ParticleKey(slot), factory);
+                }
+                Binding::ItemFragment => {
+                    table.item_fragments.insert(ParticleKey(slot));
+                }
+            }
+        }
+        table
     }
 }
 
@@ -481,10 +546,39 @@ mod tests {
             false
         });
         assert!(observed.lock().unwrap().is_empty());
-        let factories = registry.into_providers();
+        let table = registry.into_providers();
+        let factories = table.providers();
         assert_eq!(factories.len(), 2);
         let _a = factories[&a.key()].bind(8).unwrap();
         let _b = factories[&b.key()].bind(9).unwrap();
         assert_eq!(*observed.lock().unwrap(), [(3, 8), (2, 9)]);
+        assert!(table.item_fragments().is_empty());
+    }
+
+    /// Later sprite-set or item-fragment registrations replace earlier ones; refused listeners bind nothing.
+    #[test]
+    fn a_type_takes_either_a_sprite_set_or_the_item_fragment_provider() {
+        let mut registry = ParticleProviderRegistry::default();
+        let fragment = ParticleType::new(ParticleKey(2));
+        let sprite = ParticleType::new(ParticleKey(3));
+        let replaced = ParticleType::new(ParticleKey(4));
+        let event = &mut registry as &mut dyn ParticleProviders;
+        event.register_special_item(ParticleType::<ItemStack>::new(replaced.key()));
+        event.register_sprite_set(replaced, |_| Provider);
+        event.register_sprite_set(sprite, |_| Provider);
+        event.register_special_item(ParticleType::<ItemStack>::new(sprite.key()));
+        event.register_special_item(ParticleType::<ItemStack>::new(fragment.key()));
+        registry.register_listener(&mut |event| {
+            event.register_special_item(ParticleType::<ItemStack>::new(replaced.key()));
+            event.register_sprite_set(fragment, |_| Provider);
+            false
+        });
+        let table = registry.into_providers();
+        assert!(table.is_item_fragment(sprite.key()));
+        assert!(table.is_item_fragment(fragment.key()));
+        assert!(!table.is_item_fragment(replaced.key()));
+        assert!(table.providers().contains_key(&replaced.key()));
+        assert_eq!(table.providers().len(), 1);
+        assert_eq!(table.item_fragments().len(), 2);
     }
 }

@@ -18,8 +18,8 @@ use {
     sunrise_game_data::scoreboard::Scoreboard, sunrise_game_data::scoreboard::literal,
     sunrise_game_data::text::Text, sunrise_level::profile_lookup::TabPlayer,
     sunrise_sim::lan::guest::Guest, sunrise_sim::lan::playerdata::ints_uuid,
-    sunrise_sim::save::uuid_from_text, sunrise_sim::save::uuid_text, sunrise_sim::scoreboard_cmd,
-    sunrise_sim::scoreboard_cmd::Env, sunrise_sim::scoreboard_cmd::Holder,
+    sunrise_sim::save::uuid_text, sunrise_sim::scoreboard_cmd, sunrise_sim::scoreboard_cmd::Env,
+    sunrise_sim::scoreboard_cmd::Holder,
 };
 
 pub(in crate::game::server_side) fn in_range(v: i32, (lo, hi): IntRange) -> bool {
@@ -232,15 +232,17 @@ impl crate::game::ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
         t: Target,
     ) -> Option<Holder> {
-        let name = self.holder_name(lp, t)?;
-        let shown = feedback_name(self.target_name(lp, t), &name);
-        Some(Holder {
-            display: Some(literal(&shown.plain())),
-            text: shown,
-            name,
-        })
+        self.in_target_level(lp, t, |g, lp| {
+            let name = g.holder_name(lp, t)?;
+            let shown = feedback_name(g.target_name(lp, t), &name);
+            Some(Holder {
+                display: Some(literal(&shown.plain())),
+                text: shown,
+                name,
+            })
+        })?
     }
-    /// The entity with the given scoreboard name.
+    /// The player with the given scoreboard name.
     pub(in crate::game::server_side) fn target_of_holder(
         &self,
         lp: &crate::game::server_side::ServerTurn,
@@ -256,8 +258,7 @@ impl crate::game::ServerGame<'_> {
         {
             return Some(Target::Guest(g.conn));
         }
-        let uuid = uuid_from_text(name).filter(|_| name.len() == 36)?;
-        self.target_with_uuid(lp, uuid)
+        None
     }
     /// The saved compound read by commands and native entity handles.
     pub(in crate::game) fn saved_entity_compound<'a>(
@@ -832,7 +833,7 @@ impl crate::game::ServerGame<'_> {
         let names: Vec<String> = self
             .select(lp, &sel)
             .into_iter()
-            .map(|t| self.target_name(lp, t).plain())
+            .map(|t| self.target_name_in_own_level(lp, t).plain())
             .collect();
         names.join(", ")
     }
@@ -965,41 +966,29 @@ impl Env for GameEnv<'_, '_> {
             .collect()
     }
     fn named(&mut self, name: &str) -> Holder {
-        if name.eq_ignore_ascii_case(self.g.acting_player_name(&*self.lp))
-            && self.lp.common.pl.player.is_some()
-        {
-            return self
-                .g
-                .holder_for(self.lp, Target::Player)
-                .unwrap_or_else(|| Holder::named(name));
+        self.all_named(name).swap_remove(0)
+    }
+    fn all_named(&mut self, name: &str) -> Vec<Holder> {
+        let found = match sunrise_core::text::parse_java_uuid(name) {
+            Some(uuid) => self.g.targets_in_all_levels(self.lp, uuid),
+            None => Vec::from_iter(self.g.target_of_holder(self.lp, name)),
+        };
+        let mut holders: Vec<_> = found
+            .into_iter()
+            .filter_map(|t| self.g.holder_for(self.lp, t))
+            .collect();
+        if holders.is_empty() {
+            holders.push(Holder::named(name));
         }
-        match self.g.target_of_holder(self.lp, name) {
-            Some(t) => self
-                .g
-                .holder_for(self.lp, t)
-                .unwrap_or_else(|| Holder::named(name)),
-            None => Holder::named(name),
-        }
+        holders
     }
     fn source(&mut self) -> Option<(Holder, bool)> {
         let entity = match &self.g.server.command_source {
             Some(s) => s.entity,
             None => Some(Target::Player),
         }?;
-        let name = match entity {
-            Target::Player => self.g.acting_player_name(&*self.lp).to_owned(),
-            Target::Mob(id) | Target::Item(id) => uuid_text(self.g.uuid_for(self.lp, id)),
-            _ => return None,
-        };
-        let text = feedback_name(self.g.target_name(self.lp, entity), &name);
-        Some((
-            Holder {
-                display: Some(literal(&text.plain())),
-                text,
-                name,
-            },
-            entity == Target::Player,
-        ))
+        let holder = self.g.holder_for(self.lp, entity)?;
+        Some((holder, entity == Target::Player))
     }
     fn resolve(&mut self, c: Comp) -> Comp {
         self.g.resolve_component(&mut *self.lp, c)

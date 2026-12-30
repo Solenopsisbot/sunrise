@@ -1,0 +1,1 @@
+sunrise-client-gameplay game::client_side::loading_screen_tests::a_lightmap_the_device_refuses_loads_the_start_again_without_the_packs lib daily gpu # Prepared resources, X11 and Vulkan; one isolated child process.

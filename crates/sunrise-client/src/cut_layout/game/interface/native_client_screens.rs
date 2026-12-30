@@ -504,7 +504,7 @@ pub(crate) mod client_screen_tests {
                     .lv
                     .world
                     .block_entities
-                    .insert(at, BlockEntity::Sign(SignData::default()));
+                    .insert(at, BlockEntity::Sign(Box::default()));
                 game.remote_open_sign_editor(
                     lp,
                     play::OpenSignEditor {
@@ -560,7 +560,7 @@ pub(crate) mod client_screen_tests {
                     .lv
                     .world
                     .block_entities
-                    .insert(at, BlockEntity::Sign(sign));
+                    .insert(at, BlockEntity::Sign(Box::new(sign)));
                 game.remote_open_sign_editor(
                     lp,
                     play::OpenSignEditor {

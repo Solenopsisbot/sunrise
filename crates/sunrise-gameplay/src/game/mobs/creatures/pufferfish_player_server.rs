@@ -27,10 +27,9 @@ impl crate::game::ServerGame<'_> {
             .bodies
             .mobs
             .iter()
+            .filter(|(_, mob)| mob.species() == Species::Pufferfish)
             .filter_map(|(key, _)| mob_read(&lv.bodies.mobs, &lv.store, key))
-            .filter(|r| {
-                r.mob.species() == Species::Pufferfish && r.synced.alive() && r.mob.extra.size > 0
-            })
+            .filter(|r| r.synced.alive() && r.mob.extra.size > 0)
             .map(|r| (r.mob, r.base, r.synced))
             .peekable();
         if fish.peek().is_none() {

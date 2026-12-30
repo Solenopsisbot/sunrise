@@ -110,7 +110,7 @@ impl ParticleOptions {
                     return None;
                 }
                 let count = item.get("count").map_or(Some(1), integer)?;
-                if !(1..=99).contains(&count) {
+                if !crate::item_defaults::stack_count_in_range(&name, count.into()) {
                     return None;
                 }
                 let mut fields = vec![

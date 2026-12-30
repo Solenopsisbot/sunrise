@@ -260,6 +260,7 @@ fn assemble(
         registry,
         properties: Properties::for_tests(properties),
         material_states: [BlockStateId(0); 6],
+        block_tags: Default::default(),
         blocks_fluid_flow: Default::default(),
     };
     let states = info.len();

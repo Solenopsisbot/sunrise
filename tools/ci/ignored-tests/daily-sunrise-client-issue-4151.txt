@@ -1,0 +1,3 @@
+# PACKAGE TEST TARGET daily REASON; exact logical libtest identities, sorted.
+# Entity display name command fixture needs prepared resources.
+sunrise-client cut_layout::game::server_side::commands::mob_display_name_tests::a_summoned_boats_name_shows_the_entity_on_hover lib daily resources

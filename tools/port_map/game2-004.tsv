@@ -27,7 +27,7 @@ Piglin.addAdditionalSaveData	port	crates/sunrise-sim/src/entity_nbt/mob_write.rs
 AbstractPiglin.customServerAiStep	port	crates/sunrise-sim/src/mobs/piglin.rs::zombification_tick	counts and converts where the dimension type's piglins_zombify attribute is true, for piglins and brutes without immunity, inside server_ai_step
 AbstractPiglin.finishConversion	port	crates/sunrise-sim/src/mobs/piglin.rs::zombification_tick	spawns the zombified piglin with nausea and removes the old one
 Piglin.readAdditionalSaveData	port	crates/sunrise-sim/src/mobs/piglin.rs::read_guarded_anger	baby and inventory are read in entity_nbt::mob_from_nbt; the brain's minecraft:angry_at UUID and TTL come back through read_guarded_anger; CannotHunt is read in entity_nbt::mob_from_nbt's piglin branch
-Piglin.getSlot	missing		item commands stop at the open container: a piglin's own inventory slots (300 and up) are not addressable
+Piglin.getSlot	port	crates/sunrise-gameplay/src/game/administration/commands/items.rs::Game::entity_slot	its eight inventory slots, 300 to 307
 Piglin.defineSynchedData	skip:java		synched-data registration; Sunrise keeps baby, crossbow and dancing state in Mob fields
 Piglin.createAttributes	skip:data		attribute defaults (health 16, speed 0.35, attack 5) live in data tables
 Piglin.checkPiglinSpawnRules	port	crates/sunrise-sim/src/mobs/spawn_rules.rs::check_spawn_rules	not spawning on a nether wart block

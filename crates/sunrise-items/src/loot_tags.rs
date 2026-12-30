@@ -1,5 +1,5 @@
 //! Borrow the item engine's authoritative merged tags during custom loot evaluation.
-use crate::items::{Items, TagRegistry};
+use crate::items::{Items, PredicateNames, TagRegistry};
 use sunrise_world::loot::ItemTagNames;
 
 impl sunrise_world::loot::LootTags for Items {
@@ -51,6 +51,10 @@ impl sunrise_world::loot::LootTags for Items {
             "block" => self.block_tags.get(tag).is_some_and(|m| m.contains(id)),
             "fluid" => self.fluid_tags.get(tag).is_some_and(|m| m.contains(id)),
             "entity_type" => self.entity_type_tags.contains(tag, id),
+            registry if PredicateNames::REGISTRIES.contains(&registry) => self
+                .predicate_names
+                .as_ref()
+                .is_some_and(|names| names.in_tag(registry, tag, id)),
             _ => self
                 .members(registry, tag)
                 .is_some_and(|members| members.iter().any(|member| member == id)),

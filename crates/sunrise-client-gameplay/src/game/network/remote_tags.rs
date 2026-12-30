@@ -789,6 +789,7 @@ mod update_tags_rebind_tests {
             registry,
             properties: old.properties.clone(),
             material_states: old.material_states,
+            block_tags: old.block_tags.clone(),
             blocks_fluid_flow: old.blocks_fluid_flow.clone(),
         };
         game.common.pack.assets = Arc::new(assets);

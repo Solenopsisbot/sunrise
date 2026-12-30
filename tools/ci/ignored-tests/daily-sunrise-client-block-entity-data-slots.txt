@@ -1,0 +1,2 @@
+# A data write keeps the menu data slots (#8405).
+sunrise-client cut_layout::game::quiet_write_tests::a_data_write_keeps_the_menu_data_slots lib daily child-process

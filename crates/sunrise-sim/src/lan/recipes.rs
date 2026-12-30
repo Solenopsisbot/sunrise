@@ -1095,7 +1095,7 @@ mod content_tests {
                 panic!("expected decoded banner recipe");
             };
             assert_eq!(
-                banner.order,
+                *banner.order,
                 ["minecraft:emerald", "minecraft:lapis_lazuli"]
             );
             let context = load(EngineDataLoadOrigin::ServerDataLoad)

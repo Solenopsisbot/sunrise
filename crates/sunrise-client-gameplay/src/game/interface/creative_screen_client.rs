@@ -1,6 +1,21 @@
 use super::*;
 use sunrise_items::creative_catalog::{item_group_key, mod_item_group_key};
 
+fn creative_scrollbar_cursor(
+    over: bool,
+    can_scroll: bool,
+    scrolling: bool,
+) -> Option<sunrise_client::widgets::Cursor> {
+    use sunrise_client::widgets::Cursor;
+    over.then_some(if !can_scroll {
+        Cursor::NotAllowed
+    } else if scrolling {
+        Cursor::ResizeNs
+    } else {
+        Cursor::PointingHand
+    })
+}
+
 impl crate::game::ClientGame<'_> {
     pub(in crate::game) fn creative_origin(batch: &HudBatch) -> (f32, f32) {
         Self::creative_origin_in(batch.size())
@@ -26,16 +41,11 @@ impl crate::game::ClientGame<'_> {
                 if right {
                     return false;
                 }
-                let step: i64 = if tag == 1 { -1 } else { 1 };
-                let page = self.client.creative_screen.0.page as i64 + step;
-                if (0..self.client.creative_screen.0.pages() as i64).contains(&page) {
+                let turned = self.turn_creative_page(if tag == 1 { -1 } else { 1 });
+                if turned {
                     self.play_audio_button_click(lp);
-                    self.client.creative_screen.0.set_page(page as u32);
-                    self.refresh_saved_hotbars();
-                    true
-                } else {
-                    false
                 }
+                turned
             }
             3 => {
                 if right || !self.client.creative_screen.0.tab().search {
@@ -51,6 +61,15 @@ impl crate::game::ClientGame<'_> {
             }
             _ => false,
         }
+    }
+
+    /// Turns the tabs' page back (-1) or on (1), if there is one there. Whether it did.
+    pub(in crate::game::client_side) fn turn_creative_page(&mut self, step: i32) -> bool {
+        let turned = self.client.creative_screen.0.turn_page(step);
+        if turned {
+            self.refresh_saved_hotbars();
+        }
+        turned
     }
 
     pub(in crate::game) fn click_creative(
@@ -73,19 +92,14 @@ impl crate::game::ClientGame<'_> {
         let frame = self.gui_frame_for(size);
         let (ox, oy) = Self::creative_origin_in(frame.size());
         let (cx, cy) = self.client.cursor;
-        // NeoForge's page buttons, when mods add tabs.
         if !sunrise_client::widgets::is_blocking_engine_widget_click()
-            && let Some(step) =
-                Self::creative_page_button(ox, oy, (cx, cy), self.client.creative_screen.0.pages())
+            && self.client.creative_screen.0.has_page_arrows()
+            && let Some(step) = creative_page_arrow((ox, oy), (cx, cy))
         {
-            // Page buttons are outside the inventory panel; their release must
-            // not throw a carried stack, including when the button is disabled.
+            // The arrow took the press, so its release is not the container's.
             self.client.inv_clicks.skip_release();
-            let page = self.client.creative_screen.0.page as i64 + step;
-            if (0..self.client.creative_screen.0.pages() as i64).contains(&page) {
+            if !right && self.turn_creative_page(step) {
                 self.play_audio_button_click(lp);
-                self.client.creative_screen.0.set_page(page as u32);
-                self.refresh_saved_hotbars();
             }
             return true;
         }
@@ -174,29 +188,6 @@ impl crate::game::ClientGame<'_> {
     }
     pub fn creative_inventory_open(&self) -> bool {
         self.client.screen == Screen::Creative && self.client.creative_screen.0.tab().inventory
-    }
-    /// NeoForge's creative page buttons, 20 square, 50 above the screen at
-    /// its left and right edges: -1 or 1 for the one at `cursor`, when there
-    /// is more than one page.
-    pub(in crate::game::client_side) fn creative_page_button(
-        ox: f32,
-        oy: f32,
-        cursor: (f32, f32),
-        pages: u32,
-    ) -> Option<i64> {
-        if pages <= 1 {
-            return None;
-        }
-        let y = oy - 50.0;
-        let inside =
-            |x: f32| cursor.0 >= x && cursor.0 < x + 20.0 && cursor.1 >= y && cursor.1 < y + 20.0;
-        if inside(ox) {
-            Some(-1)
-        } else if inside(ox + Creative::WIDTH - 20.0) {
-            Some(1)
-        } else {
-            None
-        }
     }
     /// A click on the search tab's box (`EditBox.onClick`).
     pub(in crate::game::client_side) fn creative_search_click(&mut self, ox: f32, oy: f32) -> bool {
@@ -514,9 +505,27 @@ impl crate::game::ClientGame<'_> {
                 15.0,
                 u32::MAX,
             );
+            let creative = &self.client.creative_screen.0;
+            let local_cursor = (self.client.cursor.0 - ox, self.client.cursor.1 - oy);
+            if let Some(cursor) = creative_scrollbar_cursor(
+                creative.inside_scrollbar(local_cursor.0, local_cursor.1),
+                shown.can_scroll(),
+                creative.scrolling,
+            ) {
+                sunrise_client::widgets::request_cursor(cursor);
+            }
         }
         let effect_tip = self.draw_inventory_effects(lp, batch, (ox, oy), Creative::WIDTH as i32);
-        self.draw_creative_pages(batch, ox, oy);
+        let arrows = self.client.creative_screen.0.has_page_arrows();
+        if arrows {
+            draw_creative_page_arrows(
+                batch,
+                &self.client.gui.atlas,
+                (ox, oy),
+                self.client.cursor,
+                &self.client.creative_screen.0,
+            );
+        }
         let browser_tip = self.draw_mod_browser(lp, batch);
         self.draw_screen_phase(
             lp,
@@ -593,42 +602,15 @@ impl crate::game::ClientGame<'_> {
                 self.client.cursor.1,
             );
         }
+        if arrows && creative_page_arrow((ox, oy), self.client.cursor).is_some() {
+            let (x, y) = self.client.cursor;
+            let page = creative_page_tooltip(&self.client.creative_screen.0);
+            self.draw_tooltip_lines(lp, batch, &[(page, u32::MAX)], x, y);
+        }
         if let Some(tooltip) = browser_tip {
             self.draw_mod_browser_tooltip(lp, batch, tooltip);
         }
         true
-    }
-    /// The page buttons and "page / pages" between them.
-    pub(in crate::game::client_side) fn draw_creative_pages(
-        &self,
-        batch: &mut HudBatch,
-        ox: f32,
-        oy: f32,
-    ) {
-        let pages = self.client.creative_screen.0.pages();
-        if pages <= 1 {
-            return;
-        }
-        let atlas = &self.client.gui.atlas;
-        draw_creative_page_buttons(
-            batch,
-            atlas,
-            ox,
-            oy,
-            self.client.cursor,
-            self.client.creative_screen.0.page,
-            pages,
-        );
-        let text = format!("{} / {}", self.client.creative_screen.0.page + 1, pages);
-        let w = HudBatch::text_width(atlas, &text);
-        batch.text(
-            atlas,
-            &text,
-            ox + (Creative::WIDTH - w) / 2.0,
-            oy - 44.0,
-            u32::MAX,
-            true,
-        );
     }
     /// Vanilla tooltip: dark box with a purple gradient border, laid out and
     /// drawn like an item tooltip (4 px of padding on every side).
@@ -650,32 +632,68 @@ impl crate::game::ClientGame<'_> {
     }
 }
 
-fn draw_creative_page_buttons(
+/// The page arrows' rectangles, back then on: Fabric's, in the window's top right corner.
+fn creative_page_arrows((ox, oy): (f32, f32)) -> [(i32, [f32; 4]); 2] {
+    [(-1, 171.0), (1, 181.0)].map(|(step, x)| (step, [ox + x, oy + 4.0, 10.0, 12.0]))
+}
+
+/// The step of the page arrow at `cursor`.
+fn creative_page_arrow(origin: (f32, f32), cursor: (f32, f32)) -> Option<i32> {
+    creative_page_arrows(origin)
+        .into_iter()
+        .find(|(_, [x, y, w, h])| {
+            (*x..x + w).contains(&cursor.0) && (*y..y + h).contains(&cursor.1)
+        })
+        .map(|(step, _)| step)
+}
+
+/// Fabric's tooltip over either arrow, "Page 1/2".
+fn creative_page_tooltip(creative: &Creative) -> sunrise_game_data::text::Text {
+    sunrise_game_data::text::Text::tr(
+        "fabric.gui.creativeTabPage",
+        &[&(creative.page + 1), &creative.pages()],
+    )
+}
+
+fn draw_creative_page_arrows(
     batch: &mut HudBatch,
     atlas: &sunrise_client::hud::HudAtlas,
-    ox: f32,
-    oy: f32,
+    origin: (f32, f32),
     cursor: (f32, f32),
-    current_page: u32,
-    pages: u32,
+    creative: &Creative,
 ) {
-    let y = oy - 50.0;
-    for (x, label, step) in [(ox, "<", -1), (ox + Creative::WIDTH - 20.0, ">", 1)] {
-        let hover =
-            crate::game::ClientGame::creative_page_button(ox, oy, cursor, pages) == Some(step);
-        let page = current_page as i64 + step;
-        let active = (0..pages as i64).contains(&page);
-        sunrise_client::widgets::with_native_action(if step < 0 { 1 } else { 2 }, || {
-            sunrise_client::ui::button(
+    use mod_api::client::widgets::ButtonSprites;
+    use sunrise_client::ui::{ButtonStyle, ButtonVisualState, button_decorated};
+    let hovered = creative_page_arrow(origin, cursor);
+    for (step, rect) in creative_page_arrows(origin) {
+        let (tag, label, name, active) = if step < 0 {
+            (1, "<", "previous", creative.page > 0)
+        } else {
+            (2, ">", "next", creative.page + 1 < creative.pages())
+        };
+        let normal = format!("sunrise:gui/creative_page_{name}");
+        let mut sprites = ButtonSprites::new(normal.clone());
+        sprites.highlighted = Some(format!("{normal}_highlighted"));
+        sprites.disabled = Some(format!("{normal}_disabled"));
+        let label = sunrise_game_data::text::Text::literal(label);
+        sunrise_client::widgets::with_native_action(tag, || {
+            button_decorated(
                 batch,
                 atlas,
-                x,
-                y,
-                20.0,
-                20.0,
-                &sunrise_game_data::text::Text::literal(label),
-                active,
-                hover,
+                rect,
+                &label,
+                ButtonVisualState {
+                    active,
+                    hovered: hovered == Some(step),
+                    focused: false,
+                },
+                // The art is the arrow: the label is only narrated.
+                ButtonStyle {
+                    sprites: Some(&sprites),
+                    label_text_color: Some(0),
+                    ..ButtonStyle::default()
+                },
+                |rect| sunrise_client::widgets::Narratable::button(label.plain(), rect, active),
             );
         });
     }
@@ -684,98 +702,243 @@ fn draw_creative_page_buttons(
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 
 #[cfg(test)]
-mod page_button_tests {
+mod page_arrow_tests {
     use super::*;
     use sunrise_client::{
         hud::{GuiSprite, HudAtlas, Rect},
         widgets::{self, Cursor, ScreenInfo},
     };
+    use sunrise_game_data::lang::{Language, scoped};
+
+    /// Two pages, `page` shown.
+    fn creative(page: u32) -> Creative {
+        let tab = |id: &str, page: u32| {
+            serde_json::json!({"id": id, "type": "CATEGORY", "row": "TOP", "column": 0,
+                "page": page, "title": "", "build": []})
+        };
+        let mut creative = Creative::from_json(&serde_json::json!({
+            "schema": 4, "item_features": {}, "potion_features": {},
+            "tabs": [tab("test:a", 0), tab("test:b", 1)],
+        }))
+        .unwrap();
+        creative.set_page(page);
+        creative
+    }
 
     #[test]
-    fn creative_page_buttons_record_highlight_and_narrate() {
-        let mut atlas =
-            HudAtlas::build(&sunrise_assets::resource_source::ResourceSource::directory(
-                "/nonexistent/sunrise-test-assets".into(),
-            ))
+    fn creative_scrollbar_cursor_tracks_hover_and_drag() {
+        assert_eq!(
+            creative_scrollbar_cursor(true, true, false),
+            Some(Cursor::PointingHand)
+        );
+        assert_eq!(
+            creative_scrollbar_cursor(true, true, true),
+            Some(Cursor::ResizeNs)
+        );
+        assert_eq!(creative_scrollbar_cursor(false, true, false), None);
+        assert_eq!(
+            creative_scrollbar_cursor(true, false, false),
+            Some(Cursor::NotAllowed)
+        );
+        assert_eq!(creative_scrollbar_cursor(false, false, false), None);
+    }
+
+    #[test]
+    fn page_arrows_sit_inside_the_window() {
+        let origin = (100.0, 50.0);
+        assert_eq!(
+            creative_page_arrows(origin),
+            [
+                (-1, [271.0, 54.0, 10.0, 12.0]),
+                (1, [281.0, 54.0, 10.0, 12.0])
+            ]
+        );
+        for (cursor, step) in [
+            ((271.0, 54.0), Some(-1)),
+            ((280.9, 65.9), Some(-1)),
+            ((281.0, 54.0), Some(1)),
+            ((290.9, 65.9), Some(1)),
+            ((270.9, 60.0), None),
+            ((291.0, 60.0), None),
+            ((275.0, 53.9), None),
+            ((275.0, 66.0), None),
+        ] {
+            assert_eq!(creative_page_arrow(origin, cursor), step, "{cursor:?}");
+        }
+    }
+
+    /// The arrow named `name` of `atlas`.
+    fn arrow_rect(atlas: &HudAtlas, name: &str) -> Rect {
+        let id = format!("sunrise:gui/creative_page_{name}");
+        let Some(GuiSprite::Present { rect, .. }) = atlas.gui_lookup(&id) else {
+            panic!("no {id}")
+        };
+        assert_eq!((rect.w, rect.h), (10, 12), "{id}");
+        rect
+    }
+
+    /// The `w x h` texels of `atlas` that `rect` covers.
+    fn texels(atlas: &HudAtlas, rect: Rect, (w, h): (u32, u32)) -> Vec<[u8; 4]> {
+        let texel = |u: f32, v: f32| {
+            let (x, y) = (u * atlas.width as f32, v * atlas.height as f32);
+            (x.round() as u32, y.round() as u32)
+        };
+        let (x0, y0) = texel(rect.u0, rect.v0);
+        assert_eq!(texel(rect.u1, rect.v1), (x0 + w, y0 + h));
+        (0..w * h)
+            .map(|i| {
+                let at = ((y0 + i / w) * atlas.width + x0 + i % w) as usize * 4;
+                atlas.pixels[at..at + 4].try_into().unwrap()
+            })
+            .collect()
+    }
+
+    /// The texel at `x, y` of the test sheet: its own coordinates.
+    fn sheet_texel(x: u32, y: u32) -> [u8; 4] {
+        [x as u8, y as u8, ((x >> 8) | (y >> 8) << 4) as u8, 255]
+    }
+
+    const FABRIC_SHEET: &str = "assets/fabric/textures/gui/creative_buttons.png";
+
+    /// An atlas of resources whose only texture is `path`, `side` texels square.
+    fn atlas_with(path: &str, side: u32) -> HudAtlas {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut encoder = png::Encoder::new(std::fs::File::create(file).unwrap(), side, side);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let pixels: Vec<u8> = (0..side * side)
+            .flat_map(|i| sheet_texel(i % side, i / side))
+            .collect();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&pixels)
             .unwrap();
-        for (n, name) in [
-            "widget/button",
-            "widget/button_highlighted",
-            "widget/button_disabled",
+        let source =
+            sunrise_assets::resource_source::ResourceSource::directory(dir.path().to_path_buf());
+        HudAtlas::build(&source).unwrap()
+    }
+
+    #[test]
+    fn page_arrows_are_fabrics_sheet_cells_when_the_resources_have_it() {
+        let cells = [
+            ("previous", (0, 0)),
+            ("next", (10, 0)),
+            ("previous_highlighted", (20, 0)),
+            ("next_highlighted", (30, 0)),
+            ("previous_disabled", (0, 12)),
+            ("next_disabled", (10, 12)),
+        ];
+        // A higher-resolution pack's sheet is cut at the same places.
+        for scale in [1, 2, 4] {
+            let atlas = atlas_with(FABRIC_SHEET, 256 * scale);
+            for (name, (u, v)) in cells {
+                let (w, h) = (10 * scale, 12 * scale);
+                let cell: Vec<_> = (0..w * h)
+                    .map(|i| sheet_texel(u * scale + i % w, v * scale + i / w))
+                    .collect();
+                let drawn = texels(&atlas, arrow_rect(&atlas, name), (w, h));
+                assert!(drawn == cell, "{name} at {scale}x");
+            }
+        }
+        // Another texture of the namespace is not the sheet: Sunrise's own arrows.
+        let own = atlas_with("assets/fabric/textures/gui/other_buttons.png", 256);
+        for (name, _) in cells {
+            let (.., art) = sunrise_client_render::creative_page_sprites::images()
+                .find(|(id, ..)| *id == format!("sunrise:gui/creative_page_{name}"))
+                .unwrap();
+            let drawn = texels(&own, arrow_rect(&own, name), (10, 12));
+            assert_eq!(drawn.as_flattened(), art, "{name}");
+        }
+    }
+
+    #[test]
+    fn page_arrows_draw_their_state_and_narrate() {
+        let own = HudAtlas::build(&sunrise_assets::resource_source::ResourceSource::directory(
+            "/nonexistent/sunrise-test-assets".into(),
+        ))
+        .unwrap();
+        for atlas in [own, atlas_with(FABRIC_SHEET, 256)] {
+            page_arrows_draw_from(&atlas);
+        }
+    }
+
+    fn page_arrows_draw_from(atlas: &HudAtlas) {
+        let sprite = |name: &str| {
+            let rect = arrow_rect(atlas, name);
+            [[rect.u0, rect.v0], [rect.u1, rect.v1]]
+        };
+        let origin = (100.0, 100.0);
+        let (previous, next, outside) = ((275.0, 110.0), (285.0, 110.0), (0.0, 0.0));
+        let saved = widgets::take();
+        widgets::set_narrating(true);
+        widgets::end_frame(720);
+        for (frame, (page, at, sprites, cursor)) in [
+            (0, outside, ["previous_disabled", "next"], Cursor::Arrow),
+            (
+                0,
+                next,
+                ["previous_disabled", "next_highlighted"],
+                Cursor::PointingHand,
+            ),
+            (
+                0,
+                previous,
+                ["previous_disabled", "next"],
+                Cursor::NotAllowed,
+            ),
+            (1, outside, ["previous", "next_disabled"], Cursor::Arrow),
+            (
+                1,
+                previous,
+                ["previous_highlighted", "next_disabled"],
+                Cursor::PointingHand,
+            ),
+            (1, next, ["previous", "next_disabled"], Cursor::NotAllowed),
         ]
         .into_iter()
         .enumerate()
         {
-            atlas.gui.insert(
-                name.into(),
-                GuiSprite::Present {
-                    rect: Rect {
-                        u0: n as f32 / 4.0,
-                        v0: 0.0,
-                        u1: (n as f32 + 0.5) / 4.0,
-                        v1: 0.25,
-                        w: 16,
-                        h: 16,
-                    },
-                    scaling: None,
-                },
+            widgets::begin_screen(|| ScreenInfo::new("creative", ""));
+            let _ = widgets::take_cursor();
+            let mut batch = HudBatch::scratch([400, 300]);
+            draw_creative_page_arrows(&mut batch, atlas, origin, at, &creative(page));
+            assert_eq!(widgets::take_cursor(), cursor, "case {frame}");
+            // One quad each: the art is the arrow, with no label over it.
+            let drawn: Vec<_> = batch
+                .vertices
+                .as_chunks::<6>()
+                .0
+                .iter()
+                .map(|q| [q[0].uv, q[2].uv])
+                .collect();
+            assert_eq!(drawn, sprites.map(sprite), "case {frame}");
+            widgets::end_frame(721 + frame as u64);
+            let recorded: Vec<_> = widgets::last()
+                .into_iter()
+                .map(|w| (w.label, w.enabled))
+                .collect();
+            assert_eq!(recorded, [("<".into(), page == 1), (">".into(), page == 0)]);
+            let narration = widgets::take_last_narration();
+            let hovered: Vec<_> = narration.items.iter().map(|n| n.hovered).collect();
+            assert_eq!(
+                hovered,
+                [Some(at == previous), Some(at == next)],
+                "case {frame}"
             );
         }
-        let saved = widgets::take();
-        widgets::set_narrating(true);
-        let (ox, oy) = (100.0, 100.0);
-        // Page 0 of 2: "<" is disabled, ">" is active. Hovering ">" highlights it and requests hand.
-        widgets::end_frame(720);
-        widgets::begin_screen(|| ScreenInfo::new("creative", ""));
-        let _ = widgets::take_cursor();
-        let mut batch = HudBatch::scratch([400, 300]);
-        draw_creative_page_buttons(
-            &mut batch,
-            &atlas,
-            ox,
-            oy,
-            (ox + Creative::WIDTH - 10.0, oy - 40.0),
-            0,
-            2,
-        );
-        assert_eq!(widgets::take_cursor(), Cursor::PointingHand);
-        let sprite_u0s: Vec<f32> = batch
-            .vertices
-            .as_chunks::<6>()
-            .0
-            .iter()
-            .filter(|q| q[0].text == 0)
-            .map(|q| q[0].uv[0])
-            .collect();
-        assert_eq!(sprite_u0s, [0.5, 0.25]);
-        widgets::end_frame(721);
-        let recorded = widgets::last();
-        assert_eq!(recorded.len(), 2);
-        assert_eq!(
-            (recorded[0].label.as_str(), recorded[0].enabled),
-            ("<", false)
-        );
-        assert_eq!(
-            (recorded[1].label.as_str(), recorded[1].enabled),
-            (">", true)
-        );
-        let narration = widgets::take_last_narration();
-        assert_eq!(narration.items.len(), 2);
-        assert_eq!(narration.items[0].hovered, Some(false));
-        assert_eq!(narration.items[1].hovered, Some(true));
-
-        // Hovering disabled "<" requests NotAllowed cursor and keeps disabled sprite.
-        widgets::begin_screen(|| ScreenInfo::new("creative", ""));
-        let _ = widgets::take_cursor();
-        let mut batch = HudBatch::scratch([400, 300]);
-        draw_creative_page_buttons(&mut batch, &atlas, ox, oy, (ox + 10.0, oy - 40.0), 0, 2);
-        assert_eq!(widgets::take_cursor(), Cursor::NotAllowed);
-        widgets::end_frame(722);
-        let narration = widgets::take_last_narration();
-        assert_eq!(narration.items[0].hovered, Some(true));
-        assert_eq!(narration.items[1].hovered, Some(false));
-
         widgets::set_narrating(false);
         widgets::put(saved);
+    }
+
+    #[test]
+    fn page_arrow_tooltip_counts_from_one() {
+        let (shown, missed) = scoped(Language::load(&[], "en_us"), || {
+            [0, 1].map(|page| creative_page_tooltip(&creative(page)).plain())
+        });
+        assert!(missed.is_empty(), "{missed:?}");
+        assert_eq!(shown, ["Page 1/2", "Page 2/2"]);
     }
 }

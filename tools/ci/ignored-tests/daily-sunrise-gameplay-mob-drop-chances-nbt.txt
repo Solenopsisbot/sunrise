@@ -1,0 +1,2 @@
+# /summon and /data merge read drop_chances from any NBT number: boots a game in its own process.
+sunrise-gameplay game::server_side::commands_server::data::drop_chances_tests::summon_and_data_merge_take_every_numeric_type lib daily child-process

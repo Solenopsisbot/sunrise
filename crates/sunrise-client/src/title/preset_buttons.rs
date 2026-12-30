@@ -438,6 +438,22 @@ impl Title {
                     ),
                 ]
             }
+            Mode::PacksRefused { .. } => {
+                let x = (w / 2.0).floor() - 155.0;
+                let y = (h / 6.0).floor() + 96.0;
+                let safe = lang::get_or("datapackFailure.safeMode", "Safe Mode");
+                vec![
+                    b(x, y, 150.0, &safe, true, 104),
+                    b(
+                        x + 160.0,
+                        y,
+                        150.0,
+                        &lang::get_or("gui.back", "Back"),
+                        true,
+                        105,
+                    ),
+                ]
+            }
             Mode::PackValidationFailed { .. } => {
                 let y = confirm_top(h, 0) + 41.0;
                 vec![

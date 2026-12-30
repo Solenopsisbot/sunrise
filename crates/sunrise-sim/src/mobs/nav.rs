@@ -142,6 +142,14 @@ impl Navigation {
         )
     }
 }
+/// Result of [`Mob::query_path_raw`]: either an active unfinished path was reused
+/// without searching, or `Finder::find` produced a fresh path whose metadata the
+/// mutating `create_path_raw` caller applies.
+enum NavQueryResult {
+    Reused(Path),
+    Searched(Path),
+}
+
 /// `LivingEntity.getComfortableFallDistance`: the drop an entity accepts on
 /// top of what it was asked for.
 fn comfortable_fall_distance(f: f32) -> i32 {
@@ -321,15 +329,35 @@ impl Mob {
         }
         q
     }
-    pub(super) fn create_path_raw(
-        &mut self,
+    /// Shared pure target preparation for `PathNavigation.createPath(BlockPos, reach)`:
+    /// checks chunk loading for ground/wall-climber navigation and resolves the surface
+    /// position when `!below_surface`, without mutating navigation state.
+    fn prepare_path_target(&self, w: &MobWorld, mut p: [i32; 3]) -> Option<[i32; 3]> {
+        match self.ai.nav.kind {
+            NavKind::Ground | NavKind::WallClimber => {
+                if !w.world.loaded(p[0], p[2]) {
+                    return None;
+                }
+                if !self.ai.nav.below_surface {
+                    p = self.surface_position(w, p);
+                }
+            }
+            _ => {}
+        }
+        Some(p)
+    }
+    /// Shared query for `PathNavigation.createPath(Set<BlockPos>, ..., reach, max_len)`.
+    /// Checks the level's minimum Y and passenger eligibility, reuses a matching unfinished path,
+    /// or searches with `PathFinder.findPath`. The query leaves navigation state alone.
+    fn query_path_raw(
+        &self,
         base: &EntityBase,
         synced: MobSyncedRef<'_>,
         w: &MobWorld,
         targets: &[[i32; 3]],
         reach: i32,
         max_len: f32,
-    ) -> Option<Path> {
+    ) -> Option<NavQueryResult> {
         if targets.is_empty()
             || self.navigation_position(base).y < f64::from(w.world.bottom_y())
             || !self.can_update_path(base, w.rides.vehicle(base.id.get()).is_some())
@@ -340,19 +368,34 @@ impl Mob {
             && !path.is_done()
             && targets.contains(&tp)
         {
-            return Some(path.clone());
+            return Some(NavQueryResult::Reused(path.clone()));
         }
         let pm = self.path_mob(base, synced);
         let max_visited =
             (self.ai.nav.max_visited_nodes as f32 * self.ai.nav.max_visited_multiplier) as i32;
         let finder = Finder::new(w, &pm, self.ai.nav.evaluator());
-        let path = finder.find(targets, max_len, reach, max_visited);
-        if let Some(p) = &path {
-            self.ai.nav.target_pos = Some(p.target);
-            self.ai.nav.reach_range = reach;
-            self.ai.nav.reset_stuck_timeout();
+        finder
+            .find(targets, max_len, reach, max_visited)
+            .map(NavQueryResult::Searched)
+    }
+    pub(super) fn create_path_raw(
+        &mut self,
+        base: &EntityBase,
+        synced: MobSyncedRef<'_>,
+        w: &MobWorld,
+        targets: &[[i32; 3]],
+        reach: i32,
+        max_len: f32,
+    ) -> Option<Path> {
+        match self.query_path_raw(base, synced, w, targets, reach, max_len)? {
+            NavQueryResult::Reused(path) => Some(path),
+            NavQueryResult::Searched(path) => {
+                self.ai.nav.target_pos = Some(path.target);
+                self.ai.nav.reach_range = reach;
+                self.ai.nav.reset_stuck_timeout();
+                Some(path)
+            }
         }
-        path
     }
     /// PathNavigation.createPath(BlockPos, reach) with the ground surface search.
     pub fn create_path_to(
@@ -360,25 +403,15 @@ impl Mob {
         base: &EntityBase,
         synced: MobSyncedRef<'_>,
         w: &MobWorld,
-        mut p: [i32; 3],
+        p: [i32; 3],
         reach: i32,
     ) -> Option<Path> {
-        match self.ai.nav.kind {
-            NavKind::Ground | NavKind::WallClimber => {
-                if !w.world.loaded(p[0], p[2]) {
-                    return None;
-                }
-                if self.ai.nav.kind == NavKind::WallClimber {
-                    self.ai.nav.climb_to = Some(p);
-                }
-                if !self.ai.nav.below_surface {
-                    p = self.surface_position(w, p);
-                }
-            }
-            _ => {}
+        let target = self.prepare_path_target(w, p)?;
+        if self.ai.nav.kind == NavKind::WallClimber {
+            self.ai.nav.climb_to = Some(p);
         }
         let max = self.max_path_length();
-        self.create_path_raw(base, synced, w, &[p], reach, max)
+        self.create_path_raw(base, synced, w, &[target], reach, max)
     }
     /// PathNavigation.createPath(Set<BlockPos>, reach): the nearest of
     /// several targets, without the ground surface search.
@@ -408,6 +441,38 @@ impl Mob {
             at[2].floor() as i32,
         ];
         self.create_path_to(base, synced, w, p, reach)
+    }
+    /// Dry-run `PathNavigation.createPath(target, accuracy) != null` check without mutating
+    /// active navigation state (`path`, `target_pos`, `reach_range`, `climb_to`, or stuck
+    /// timeout).
+    ///
+    /// Shares target preparation, eligibility (including passenger state), reusable matching
+    /// path handling, and search with [`Self::create_path_to`]. Matches vanilla's presence
+    /// predicate (`createPath(...) != null`), returning `true` when a valid partial fallback
+    /// path is returned even if `path.reached` is `false`.
+    pub fn can_path_to(
+        &self,
+        base: &EntityBase,
+        synced: MobSyncedRef<'_>,
+        w: &MobWorld,
+        at: [f64; 3],
+        accuracy: f32,
+    ) -> bool {
+        if !at.iter().all(|v| v.is_finite()) || !accuracy.is_finite() || accuracy < 0.0 {
+            return false;
+        }
+        let p = [
+            at[0].floor() as i32,
+            at[1].floor() as i32,
+            at[2].floor() as i32,
+        ];
+        let Some(target) = self.prepare_path_target(w, p) else {
+            return false;
+        };
+        let reach = accuracy.floor().min(i32::MAX as f32) as i32;
+        let max_len = self.max_path_length();
+        self.query_path_raw(base, synced, w, &[target], reach, max_len)
+            .is_some()
     }
     /// `PathNavigation.moveTo(Path, speed)`: `trimPath` runs before the
     /// node count is checked, so a path the trim empties is refused.
@@ -1050,6 +1115,159 @@ mod tests {
         );
         m.base.flags.insert(BaseFlags::IN_WATER);
         assert!(m.can_update_path(&m.base, false), "in a liquid");
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn can_path_to_probes_without_mutating_active_navigation() {
+        struct RiderGraph(u32);
+        impl crate::mobs::MobRides for RiderGraph {
+            fn vehicle(&self, id: u32) -> Option<u32> {
+                (id == self.0).then_some(99)
+            }
+            fn first_passenger(&self, _id: u32) -> Option<u32> {
+                None
+            }
+            fn passenger_count(&self, _id: u32) -> usize {
+                0
+            }
+        }
+
+        // Open ground chunk (0, 0) with stone floor at y = 63.
+        crate::mobs::world::with_prepared_built_test_world(
+            &[],
+            |world, registry| {
+                let stone = registry.default_state("minecraft:stone").unwrap();
+                let mut chunk = crate::chunk::Chunk::empty(0, 0);
+                for x in 0..16 {
+                    for z in 0..16 {
+                        chunk.set(x, 63, z, stone.0);
+                    }
+                }
+                world.chunks.insert((0, 0), std::sync::Arc::new(chunk));
+            },
+            |w, types| {
+                let kind = std::sync::Arc::new(types.types["minecraft:cow"].clone());
+                let mut m = crate::mobs::TestMob::new(1, kind, Vec3::new(1.5, 64.0, 1.5), 0.0);
+                m.base.flags.insert(BaseFlags::ON_GROUND);
+                m.ai.speed = 0.5;
+                assert!(
+                    m.mob
+                        .nav_move_to(&m.base, m.synced.read(), w, [4.5, 64.0, 1.5], 0.5)
+                );
+                let before_target = m.ai.nav.target_pos;
+                let before_reach = m.ai.nav.reach_range;
+                let before_climb = m.ai.nav.climb_to;
+                let before_nodes = m.ai.nav.path.as_ref().map(|p| p.nodes.len());
+
+                assert!(
+                    m.mob
+                        .can_path_to(&m.base, m.synced.read(), w, [8.5, 64.0, 1.5], 0.0)
+                );
+                // Unloaded ground destination is refused.
+                assert!(
+                    !m.mob
+                        .can_path_to(&m.base, m.synced.read(), w, [80.5, 64.0, 1.5], 0.0)
+                );
+                // Non-finite / negative arguments are refused.
+                assert!(!m.mob.can_path_to(
+                    &m.base,
+                    m.synced.read(),
+                    w,
+                    [f64::NAN, 64.0, 1.5],
+                    0.0
+                ));
+                assert!(
+                    !m.mob
+                        .can_path_to(&m.base, m.synced.read(), w, [8.5, 64.0, 1.5], -1.0)
+                );
+                assert!(!m.mob.can_path_to(
+                    &m.base,
+                    m.synced.read(),
+                    w,
+                    [8.5, 64.0, 1.5],
+                    f32::INFINITY
+                ));
+
+                // Active navigation state was not mutated by any dry-run probe.
+                assert_eq!(m.ai.nav.target_pos, before_target);
+                assert_eq!(m.ai.nav.reach_range, before_reach);
+                assert_eq!(m.ai.nav.climb_to, before_climb);
+                assert_eq!(m.ai.nav.path.as_ref().map(|p| p.nodes.len()), before_nodes);
+
+                // Passenger eligibility: off-ground fails without a vehicle, succeeds when riding.
+                m.base.flags.remove(BaseFlags::ON_GROUND);
+                assert!(
+                    !m.mob
+                        .can_path_to(&m.base, m.synced.read(), w, [8.5, 64.0, 1.5], 0.0)
+                );
+                let rider_graph = RiderGraph(1);
+                let mut riding_world = w.clone();
+                riding_world.rides = &rider_graph;
+                assert!(m.mob.can_path_to(
+                    &m.base,
+                    m.synced.read(),
+                    &riding_world,
+                    [8.5, 64.0, 1.5],
+                    0.0
+                ));
+                m.base.flags.insert(BaseFlags::ON_GROUND);
+
+                // Reusable active matching path: even with Walkable closed, the active
+                // unfinished path to [4, 64, 1] is reused (vanilla PathNavigation.createPath),
+                // while a fresh target [8.5, 64.0, 1.5] gets a partial path from the start node.
+                m.set_malus(PathType::Walkable, -1.0);
+                assert!(
+                    m.mob
+                        .can_path_to(&m.base, m.synced.read(), w, [4.5, 64.0, 1.5], 0.0)
+                );
+                assert!(
+                    m.mob
+                        .can_path_to(&m.base, m.synced.read(), w, [8.5, 64.0, 1.5], 0.0)
+                );
+            },
+        );
+
+        // Loaded target behind a full-chunk wall: direct reachability fails (`!path.reached`),
+        // but vanilla `createPath(target, 0)` still returns a non-null partial fallback path,
+        // distinguishing presence (`createPath(...) != null`) from reachability (`path.reached`).
+        crate::mobs::world::with_prepared_built_test_world(
+            &[],
+            |world, registry| {
+                let stone = registry.default_state("minecraft:stone").unwrap();
+                let mut chunk = crate::chunk::Chunk::empty(0, 0);
+                for x in 0..16 {
+                    for z in 0..16 {
+                        chunk.set(x, 63, z, stone.0);
+                    }
+                }
+                for y in 64..=67 {
+                    for z in 0..16 {
+                        chunk.set(5, y, z, stone.0);
+                    }
+                }
+                world.chunks.insert((0, 0), std::sync::Arc::new(chunk));
+            },
+            |w, types| {
+                let kind = std::sync::Arc::new(types.types["minecraft:cow"].clone());
+                let mut m = crate::mobs::TestMob::new(2, kind, Vec3::new(1.5, 64.0, 7.5), 0.0);
+                m.base.flags.insert(BaseFlags::ON_GROUND);
+                m.ai.speed = 0.5;
+                assert!(
+                    m.mob
+                        .can_path_to(&m.base, m.synced.read(), w, [8.5, 64.0, 7.5], 0.0),
+                    "partial fallback path satisfies createPath(...) != null"
+                );
+                let mut probe = m.mob.clone();
+                let path = probe
+                    .create_path_to(&m.base, m.synced.read(), w, [8, 64, 7], 0)
+                    .expect("vanilla createPath returns a non-null partial fallback path");
+                assert!(
+                    !path.reached,
+                    "wall prevents exact reachability, distinguishing presence from reached"
+                );
+            },
+        );
     }
 }
 

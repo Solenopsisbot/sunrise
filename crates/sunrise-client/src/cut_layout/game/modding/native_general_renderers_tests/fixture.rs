@@ -85,8 +85,7 @@ impl EntityRenderer for Probe {
         draw: &mut dyn BlockEntityDrawContext,
     ) -> Result<(), String> {
         let fuel = entity
-            .attachments
-            .as_ref()
+            .attachments()
             .ok_or("missing render snapshot")?
             .get(&self.fuel)
             .map_err(|e| format!("{e:?}"))?

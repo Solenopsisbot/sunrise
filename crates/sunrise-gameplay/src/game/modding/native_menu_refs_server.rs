@@ -240,7 +240,7 @@ impl crate::game::ServerGame<'_> {
         slot: usize,
     ) -> Option<Option<ItemStack>> {
         let guest = self.native_menu_guest(lp, menu)?;
-        let backing = self.menu_slot_backing_for(lp, &guest, slot)?;
+        let backing = self.menu_slot_backing_for(lp, &guest, menu, slot)?;
         Some(match backing {
             MenuSlotBacking::BlockEntity { .. } | MenuSlotBacking::Entity { .. } => {
                 let world = self.native_level_world(lp, self.level(lp, &guest.dimension)?)?;
@@ -274,13 +274,14 @@ impl crate::game::ServerGame<'_> {
         slot: usize,
     ) -> Option<MenuSlotBacking> {
         let guest = self.native_menu_guest(lp, menu)?;
-        self.menu_slot_backing_for(lp, &guest, slot)
+        self.menu_slot_backing_for(lp, &guest, menu, slot)
     }
 
-    pub(in crate::game) fn menu_slot_backing_for(
+    fn menu_slot_backing_for(
         &self,
         lp: &crate::game::server_side::ServerTurn,
         guest: &Guest,
+        menu: MenuRef,
         slot: usize,
     ) -> Option<MenuSlotBacking> {
         let Some(open) = &guest.menu else {
@@ -364,7 +365,10 @@ impl crate::game::ServerGame<'_> {
             SlotBacking::Ender(n) => MenuSlotBacking::Ender(n),
             SlotBacking::Native(n) => {
                 match self.native_menu_place(lp, guest.conn, open.window, n) {
-                    Some(place) => MenuSlotBacking::Place(place),
+                    // A change notice can still be queued when the mod asks for the slot again.
+                    Some(place) => self
+                        .held_places_bound(lp, guest.conn, menu.fields().player)
+                        .then_some(MenuSlotBacking::Place(place))?,
                     None if open.owned_slots().is_some() => MenuSlotBacking::Owned(n),
                     None => MenuSlotBacking::Native(n),
                 }
@@ -409,12 +413,7 @@ impl crate::game::ServerGame<'_> {
         if self.is_unbound_linked_slot(lp, &guest, slot) {
             return Some(0);
         }
-        let backing = self.menu_slot_backing_for(lp, &guest, slot)?;
-        if matches!(backing, MenuSlotBacking::Place(_))
-            && !self.held_places_bound(lp, guest.conn, menu.fields().player)
-        {
-            return None;
-        }
+        let backing = self.menu_slot_backing_for(lp, &guest, menu, slot)?;
         if !self.backed_menu_slot_enabled(lp, &guest, slot) {
             return Some(0);
         }
@@ -436,12 +435,7 @@ impl crate::game::ServerGame<'_> {
         if self.is_unbound_linked_slot(lp, &guest, slot) {
             return Some(false);
         }
-        let backing = self.menu_slot_backing_for(lp, &guest, slot)?;
-        if matches!(backing, MenuSlotBacking::Place(_))
-            && !self.held_places_bound(lp, guest.conn, menu.fields().player)
-        {
-            return None;
-        }
+        let backing = self.menu_slot_backing_for(lp, &guest, menu, slot)?;
         if !self.backed_menu_slot_enabled(lp, &guest, slot) {
             return Some(false);
         }
@@ -468,10 +462,9 @@ impl crate::game::ServerGame<'_> {
             return Ok(None);
         };
         let conn = guest.conn;
-        if let Some(MenuSlotBacking::Place(place)) = self.menu_slot_backing_for(lp, &guest, slot) {
-            if !self.held_places_bound(lp, conn, menu.fields().player) {
-                return Ok(None);
-            }
+        if let Some(MenuSlotBacking::Place(place)) =
+            self.menu_slot_backing_for(lp, &guest, menu, slot)
+        {
             if !self.backed_menu_slot_enabled(lp, &guest, slot) {
                 return Ok(Some(0));
             }
@@ -507,15 +500,16 @@ impl crate::game::ServerGame<'_> {
                 0
             };
             // A click also applies the menu's own rules to the slot, so the probe does too.
-            let rules = self.backed_slot_rules(lp, conn, slot, &resource, stack.count());
+            let rules = self.backed_slot_rules(lp, conn, menu, slot, &resource, stack.count());
             return Ok(Some(match rules {
                 Some((true, _, max)) => handler_holds.min(max),
                 _ => 0,
             }));
         }
-        let Ok(stack) = stack_value(stack) else {
+        let Ok(mut stack) = stack_value(stack) else {
             return Ok(None);
         };
+        stack.settle(server_world_items!(self));
         Ok(self.menu_slot_holds(lp, menu, slot, &stack))
     }
 
@@ -533,10 +527,9 @@ impl crate::game::ServerGame<'_> {
             return Ok(None);
         };
         let conn = guest.conn;
-        if let Some(MenuSlotBacking::Place(place)) = self.menu_slot_backing_for(lp, &guest, slot) {
-            if !self.held_places_bound(lp, conn, menu.fields().player) {
-                return Ok(None);
-            }
+        if let Some(MenuSlotBacking::Place(place)) =
+            self.menu_slot_backing_for(lp, &guest, menu, slot)
+        {
             if !self.backed_menu_slot_enabled(lp, &guest, slot) {
                 return Ok(Some(false));
             }
@@ -568,14 +561,16 @@ impl crate::game::ServerGame<'_> {
             let result: Result<(), mod_api::TransactionError<bool>> = at.transaction(|game, tx| {
                 Err(handler.extract_at(game, tx, index, &resource, 1) == Ok(1))
             });
-            let amount = handler.amount(
-                &mut crate::game::server_side::ServerAt {
-                    g: &mut *self,
-                    lp: &mut *lp,
-                },
-                index,
-            );
-            let rules = self.backed_slot_rules(lp, conn, slot, &resource, amount);
+            let amount = handler
+                .amount(
+                    &mut crate::game::server_side::ServerAt {
+                        g: &mut *self,
+                        lp: &mut *lp,
+                    },
+                    index,
+                )
+                .clamp(0, i64::from(u32::MAX)) as u32;
+            let rules = self.backed_slot_rules(lp, conn, menu, slot, &resource, amount);
             return Ok(match result {
                 Err(mod_api::TransactionError::Aborted(ok)) => {
                     Some(ok && rules.is_some_and(|(_, pickup, _)| pickup))
@@ -592,21 +587,13 @@ impl crate::game::ServerGame<'_> {
         &self,
         lp: &crate::game::server_side::ServerTurn,
         conn: u32,
+        menu: MenuRef,
         slot: usize,
         resource: &ItemResource,
         amount: u32,
     ) -> Option<(bool, bool, u32)> {
-        let (_, _, locked) = self.menu_places_of(lp, conn)?;
-        let size = self
-            .server
-            .lan
-            .as_ref()?
-            .hub
-            .guest(conn)?
-            .menu
-            .as_ref()?
-            .size;
-        Some(self.place_menu_rules(lp, conn, size, locked, slot, resource, amount))
+        self.menu_places_of(lp, conn)?;
+        Some(self.place_menu_rules(lp, conn, menu, slot, resource, amount))
     }
 
     pub(in crate::game) fn menu_slot_gives_with_stack(
@@ -617,7 +604,7 @@ impl crate::game::ServerGame<'_> {
         stack: &ItemStack,
     ) -> Option<bool> {
         let guest = self.native_menu_guest(lp, menu)?;
-        let backing = self.menu_slot_backing_for(lp, &guest, slot)?;
+        let backing = self.menu_slot_backing_for(lp, &guest, menu, slot)?;
         self.with_live_slot_rules(lp, guest, backing, slot, |rules, env, _| {
             rules.slot_gives(env, slot, Some(stack))
         })?
@@ -631,7 +618,7 @@ impl crate::game::ServerGame<'_> {
         stack: &ItemStack,
     ) -> Option<u32> {
         let guest = self.native_menu_guest(lp, menu)?;
-        let backing = self.menu_slot_backing_for(lp, &guest, slot)?;
+        let backing = self.menu_slot_backing_for(lp, &guest, menu, slot)?;
         self.with_live_slot_rules(lp, guest, backing, slot, |rules, env, _| {
             rules.slot_holds(env, slot, stack)
         })?

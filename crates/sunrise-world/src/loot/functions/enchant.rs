@@ -1,6 +1,5 @@
 //! Enchantment loot functions: `enchant_with_levels`, `enchant_randomly`, `set_enchantments`.
 #![deny(clippy::wildcard_enum_match_arm)]
-use super::super::LootStackEditAccess;
 use super::super::access::{LootCx, LootError, LootItems, LootParam};
 use super::super::bind::LootGeneration;
 use super::super::pool::stack_is_empty;
@@ -26,16 +25,13 @@ fn fresh_enchanted_book<I: LootItems>(items: &I) -> Result<I::Candidate, LootErr
 }
 
 /// `ItemEnchantments.Mutable.upgrade`: a positive level, capped at 255, never lowers an existing one.
-fn upgrade(edit: &mut dyn LootStackEditAccess, id: String, level: i32) {
+fn upgrade(levels: &mut Vec<(String, i32)>, id: String, level: i32) {
     if level > 0 {
         let level = level.min(255);
-        let kept = edit
-            .as_view()
-            .enchantments()
-            .iter()
-            .find(|(name, _)| *name == id)
-            .map_or(0, |(_, existing)| *existing);
-        edit.set_enchantment(id, level.max(kept));
+        match levels.iter_mut().find(|(name, _)| *name == id) {
+            Some((_, kept)) => *kept = level.max(*kept),
+            None => levels.push((id, level)),
+        }
     }
 }
 
@@ -60,8 +56,12 @@ pub(super) fn apply<I: LootItems>(
                 stack = fresh_enchanted_book(items)?;
             }
             let edit = items.edit(&mut stack);
-            for (id, level) in chosen {
-                upgrade(edit, id, level);
+            if !chosen.is_empty() {
+                let mut levels = edit.as_view().enchantments().to_vec();
+                for (id, level) in chosen {
+                    upgrade(&mut levels, id, level);
+                }
+                edit.set_enchantments(levels);
             }
             if *include_additional_cost_component
                 && cx
@@ -97,7 +97,10 @@ pub(super) fn apply<I: LootItems>(
                 if items.edit(&mut stack).item_id() == BOOK {
                     stack = fresh_enchanted_book(items)?;
                 }
-                upgrade(items.edit(&mut stack), id.clone(), level);
+                let edit = items.edit(&mut stack);
+                let mut levels = edit.as_view().enchantments().to_vec();
+                upgrade(&mut levels, id.to_string(), level);
+                edit.set_enchantments(levels);
                 if *include_additional_cost_component
                     && cx
                         .ops

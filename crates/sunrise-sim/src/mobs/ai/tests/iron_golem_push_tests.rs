@@ -53,6 +53,9 @@ fn an_iron_golem_targets_the_monster_that_bumps_it() {
         zombie > 0,
         "a zombie that bumps the golem is taken as its target"
     );
+    let mut safe = mob(5, Species::Zombie, "monster");
+    safe.1.flags.set(BaseFlags::INVULNERABLE, true);
+    assert_eq!(hits(safe), 0, "a zombie that cannot be hurt is no target");
     assert_eq!(
         hits(mob(3, Species::Creeper, "monster")),
         0,
@@ -63,6 +66,46 @@ fn an_iron_golem_targets_the_monster_that_bumps_it() {
         0,
         "a pushed animal is not an Enemy"
     );
+}
+/// A golem without AI still runs its own step: the target the push gave it starts its anger, one that cannot be hurt does not.
+#[test]
+#[ignore = "daily"]
+fn an_iron_golem_without_ai_is_angry_at_its_target() {
+    for safe in [false, true] {
+        let (zombie, mut zombie_base, zombie_synced) = mob(2, Species::Zombie, "monster");
+        zombie_base.flags.set(BaseFlags::INVULNERABLE, safe);
+        let seen = zombie.seen(
+            &zombie_base,
+            zombie_synced.read(),
+            &crate::mobs::EmptyRides,
+            None,
+            &crate::items::Items::empty(),
+        );
+        with_prepared_test_world(&[seen], |w, _| {
+            let (mut golem, mut base, mut synced) = mob(1, Species::IronGolem, "misc");
+            synced.set_no_ai(true);
+            golem.ai.target = Some(Who::Mob(2));
+            let (mut test_level, mut events) = (crate::health::TestLevel::new(0), Vec::new());
+            continue_ai_tail(
+                &mut golem,
+                &mut base,
+                &mut synced,
+                w,
+                &mut test_level.level(),
+                &mut events,
+                true,
+                false,
+                AiStage::AfterWater,
+                None,
+            );
+            assert_eq!(
+                (400..=780).contains(&golem.extra.anger),
+                !safe,
+                "anger {}, target protected: {safe}",
+                golem.extra.anger
+            );
+        });
+    }
 }
 /// #7309: a mob's melee hit is its attack damage attribute plus the `attack_damage` modifier of the held item (`Mob.doHurtTarget`), for every mob that holds a weapon. The modifiers are vanilla's, from the items' components in the data reports (iron axe 8, iron sword 5, diamond sword 6, stone sword 4, golden axe 6, trident 8, bow none).
 #[test]

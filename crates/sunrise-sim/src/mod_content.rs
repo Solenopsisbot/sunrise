@@ -39,9 +39,9 @@ use sunrise_core::{
     nbt::{Compound, JavaString, Limits, Tag},
 };
 use sunrise_mod_package::content::{
-    Block, BlockEntityType, BlockShapes, Content, ContextCollision, CreativeTab, EntityType,
-    FluidLook, ForceSolid, Item, LocalDeclaration, MenuType, MobEffect, Rarity, SpawnRule,
-    StateProperty, StateValues, WeatheringAge, check_face_rule_properties,
+    Block, BlockEntityType, BlockShapes, Content, ContextCollision, CreativeTab, CreativeTabOrder,
+    EntityType, FluidLook, ForceSolid, Item, LocalDeclaration, MenuType, MobEffect, Rarity,
+    SpawnRule, StateProperty, StateValues, WeatheringAge, check_face_rule_properties,
 };
 use sunrise_mod_package::manifest::{
     JarInputsError, JarRef, collect_jar_requirements, missing_jars,
@@ -1317,6 +1317,14 @@ pub fn live_switch(content: &Content) -> std::result::Result<(), &'static str> {
     {
         return Err("sunrise.mods.switch.registries");
     }
+    // A world keeps the trades it opened with; only their tags are read again.
+    let trades = |file: &String| {
+        let mut parts = file.split('/');
+        parts.next() == Some("data") && matches!(parts.nth(1), Some("villager_trade" | "trade_set"))
+    };
+    if content.files.iter().any(trades) {
+        return Err("sunrise.mods.switch.registries");
+    }
     let worldgen = |file: &&String| {
         if tag_file(file).is_some_and(|(_, path)| path.starts_with("worldgen/")) {
             return true;
@@ -1497,10 +1505,14 @@ fn stamp(
                 Err(_) => "not cached".into(),
             });
         }
-        // What it declares, so blocks and items from code count too.
+        // What it declares, so content from code counts too.
         parts.push(format!(
-            "{:?} {:?} {:?}",
-            m.content.blocks, m.content.items, m.content.block_entity_types
+            "{:?} {:?} {:?} {:?} {:?}",
+            m.content.blocks,
+            m.content.items,
+            m.content.block_entity_types,
+            m.content.effects,
+            m.content.creative_tabs
         ));
         if m.content.files.is_empty() {
             // Declared in code only: nothing to read.

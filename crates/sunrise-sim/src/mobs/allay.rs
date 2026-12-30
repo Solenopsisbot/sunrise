@@ -219,7 +219,7 @@ pub fn inventory(m: &Mob) -> Option<&ItemStack> {
 impl State {
     /// SimpleContainer.canAddItem: merge only identical item components.
     pub fn room(&self, stack: &ItemStack, max: u32) -> u32 {
-        let max = max.min(99);
+        let max = max.min(sunrise_world::item_defaults::stack_ceiling(&stack.item) as u32);
         match &self.inventory {
             None => max,
             Some(held) if held.same_item_same_components(stack) => max.saturating_sub(held.count),

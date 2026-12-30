@@ -429,7 +429,7 @@ pub fn creeper_tick(
             ),
         };
         events.push(MobEvent::ExplosionSource {
-            mob: base.id.get(),
+            entity: crate::health::DamageEntity::from(base),
             charged: m.extra.charged,
             name,
             in_water: base.flags.contains(BaseFlags::IN_WATER),

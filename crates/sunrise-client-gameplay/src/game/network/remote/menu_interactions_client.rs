@@ -344,7 +344,8 @@ impl crate::game::ClientGame<'_> {
             return;
         }
         let cost = |g: &Self, c: &play::NetCost| {
-            g.to_stack(&Some(c.clone().into()))
+            let cost: Option<Stack> = Some(c.clone().into());
+            g.decode_remote_stack_as_written(&cost?)
                 .map(|stack| sunrise_sim::merchant::ItemCost { stack })
         };
         let offers: Vec<_> = p
@@ -628,7 +629,7 @@ impl crate::game::ClientGame<'_> {
         let title = menu_title(&p.title);
         self.remote_set_menu(lp, Some((p.container, menu.clone())), Some(title));
         if let Some(remote) = self.client.remote.as_mut() {
-            remote.menu.opening = opening;
+            remote.menu.set_opening(opening);
         }
         lp.common.pl.craft_size = if menu == "minecraft:crafting" { 3 } else { 2 };
         lp.common.pl.container = None;

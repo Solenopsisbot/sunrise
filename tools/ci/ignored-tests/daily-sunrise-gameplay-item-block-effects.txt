@@ -1,0 +1,17 @@
+# An item with noPhysics runs no entityInside and is moved without collision (prepared resources).
+sunrise-gameplay game::server_side::item_block_effects_tests::a_piston_keeps_the_velocity_of_an_item_without_physics lib daily resources
+sunrise-gameplay game::server_side::item_block_effects_tests::a_piston_stops_an_item_with_physics_at_a_wall lib daily resources
+sunrise-gameplay game::server_side::item_block_effects_tests::a_pressed_plate_counts_an_item_without_physics lib daily resources
+sunrise-gameplay game::server_side::item_block_effects_tests::a_pushed_item_without_physics_presses_no_plate lib daily resources
+sunrise-gameplay game::server_side::item_block_effects_tests::an_item_in_a_pulled_block_rises_out_of_the_sticky_piston lib daily resources
+sunrise-gameplay game::server_side::item_block_effects_tests::an_item_without_physics_enters_no_end_gateway lib daily resources
+sunrise-gameplay game::server_side::item_block_effects_tests::an_item_without_physics_enters_no_end_portal lib daily resources
+sunrise-gameplay game::server_side::item_block_effects_tests::an_item_without_physics_is_not_held_by_a_cobweb_or_lifted_by_a_bubble_column lib daily resources
+sunrise-gameplay game::server_side::item_block_effects_tests::an_item_without_physics_presses_no_weighted_plate lib daily resources
+sunrise-gameplay game::server_side::item_block_effects_tests::an_item_without_physics_trips_no_tripwire lib daily resources
+sunrise-gameplay game::server_side::item_block_effects_tests::arrows_and_tridents_press_blocks_before_a_crystal_explodes lib daily resources
+sunrise-gameplay game::server_side::item_block_effects_tests::arrows_and_tridents_press_blocks_on_the_way_to_a_mob lib daily resources
+sunrise-gameplay game::server_side::item_block_effects_tests::arrows_press_blocks_before_they_hit lib daily resources
+sunrise-gameplay game::server_side::item_block_effects_tests::items_arrows_and_tridents_press_blocks_in_their_own_tick lib daily resources
+sunrise-gameplay game::server_side::item_block_effects_tests::projectiles_orbs_and_boats_press_blocks_in_their_own_tick lib daily resources
+sunrise-gameplay game::server_side::item_block_effects_tests::resting_items_press_a_new_block_in_the_next_tick lib daily resources

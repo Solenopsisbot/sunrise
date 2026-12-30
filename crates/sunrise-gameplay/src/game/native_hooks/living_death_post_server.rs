@@ -18,7 +18,7 @@ pub mod tests {
     ) -> EntityKey {
         let kind = game.res.mob_types().get("minecraft:sheep").unwrap().clone();
         let mut mob = Mob::new(kind, 0.0);
-        mob.last_damage = Some((damage, 0));
+        mob.last_damage = Some(sunrise_sim::health::CommittedBlow::synthetic(damage, 0));
         let mut synced = MobSyncedWork::for_mob(&mob, None);
         synced.set_health(0.0);
         let id = game.take_entity_id();

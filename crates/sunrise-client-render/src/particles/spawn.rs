@@ -91,7 +91,10 @@ impl ParticleEngine {
         }
         let seed = self.seeds.next_long();
         let made = match &options.typed_particle {
-            Some((value, _)) => {
+            Some(value) if self.is_item_fragment(value.key()) => {
+                self.make_item_fragment(options, p, v, seed)
+            }
+            Some(value) => {
                 let Some(level) = level else { return true };
                 match self.make_typed_particle(level, value, p, v, seed) {
                     Ok(particle) => particle,
@@ -114,6 +117,10 @@ impl ParticleEngine {
                     None => format!("minecraft:{}", options.ty.name()).into(),
                 };
                 polytone::modify(registry, &id, options.source.as_deref(), &mut particle);
+            }
+            // A mod's lifetime edit replaces the provider's, after any pack modifier.
+            if let Some(lifetime) = options.lifetime {
+                particle.lifetime = lifetime;
             }
             // The provider has drawn, so rejecting here keeps vanilla's RNG order.
             // shortcut: counts live plus queued particles by scanning instead of

@@ -209,6 +209,7 @@ pub struct BlockClick<'a> {
     pub stack: Option<&'a ItemStack>,
     pub player: u128,
     pub player_entity_id: i32,
+    pub sneaking: bool,
 }
 impl<'a> From<BlockClick<'a>> for super::BlockClick<'a> {
     fn from(v: BlockClick<'a>) -> Self {
@@ -221,6 +222,7 @@ impl<'a> From<BlockClick<'a>> for super::BlockClick<'a> {
             stack,
             player,
             player_entity_id,
+            sneaking,
         } = v;
         Self {
             side,
@@ -231,6 +233,7 @@ impl<'a> From<BlockClick<'a>> for super::BlockClick<'a> {
             stack,
             player,
             player_entity_id,
+            sneaking,
         }
     }
 }
@@ -437,67 +440,6 @@ impl From<PortalShape> for super::PortalShape {
             bottom_left,
             width,
             height,
-        }
-    }
-}
-// exhaustive: the game builds it with a literal; mods only read it
-// no wire: the engine converts this native staging record directly into the render frame.
-pub struct EntityRenderState {
-    pub id: u32,
-    pub partial: f32,
-    pub age: f32,
-    pub yaw: f32,
-    pub pitch: f32,
-    pub position: [f64; 3],
-    pub size: [f32; 2],
-    pub eye_height: f32,
-    pub distance_to_camera_sq: f64,
-    pub living: Option<super::LivingRenderState>,
-    pub tnt_fuse: Option<f32>,
-    pub orb_value: Option<i32>,
-    pub painting: Option<PaintingRenderState>,
-    pub item_frame: Option<ItemFrameRenderState>,
-    pub attachments: Option<super::EntityRenderAttachments>,
-    pub equipment: Option<Box<[Option<crate::ItemStack>; 4]>>,
-}
-impl From<EntityRenderState> for super::EntityRenderState {
-    fn from(v: EntityRenderState) -> Self {
-        let EntityRenderState {
-            id,
-            partial,
-            age,
-            yaw,
-            pitch,
-            position,
-            size,
-            eye_height,
-            distance_to_camera_sq,
-            living,
-            tnt_fuse,
-            orb_value,
-            painting,
-            item_frame,
-            attachments,
-            equipment,
-        } = v;
-        Self {
-            id,
-            partial,
-            age,
-            yaw,
-            pitch,
-            position,
-            size,
-            eye_height,
-            distance_to_camera_sq,
-            living,
-            tnt_fuse,
-            orb_value,
-            painting: painting.map(Into::into),
-            item_frame: item_frame.map(Into::into),
-            attachments,
-            render_data: crate::RenderStateData::default(),
-            equipment,
         }
     }
 }

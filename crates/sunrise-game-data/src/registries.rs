@@ -47,6 +47,8 @@ pub struct Registries {
     pub entity_types: Vec<String>,
     pub effects: Vec<String>,
     pub enchantments: Vec<String>,
+    /// The English name of each of the world's enchantments, by id, as the log writes it.
+    pub enchantment_names: BTreeMap<String, String>, // LOOKUP
     /// The world's bound enchantment tags once installed; `None` falls back to the export's.
     pub enchantment_tags: Option<Vec<String>>,
     pub structures: Vec<String>,

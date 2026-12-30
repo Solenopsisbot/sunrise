@@ -195,17 +195,17 @@ impl ItemTables<'_> {
                 side: None,
             };
             item.apply_move_and_vanilla_step(id, *pos, vel, motion, step);
+            item.finish_move_block_effects(*pos, vel, fall, self.world, self.facts, step);
+            sunrise_sim::motion::bubble_column_push_over(
+                self.world,
+                self.registry,
+                self.facts,
+                self.collision,
+                item.bounds_at(*pos),
+                vel,
+                |_| {},
+            );
         }
-        item.finish_move_block_effects(*pos, vel, fall, self.world, self.facts, step);
-        sunrise_sim::motion::bubble_column_push_over(
-            self.world,
-            self.registry,
-            self.facts,
-            self.collision,
-            item.bounds_at(*pos),
-            vel,
-            |_| {},
-        );
         let alive = item.tick_settle(
             id,
             *pos,

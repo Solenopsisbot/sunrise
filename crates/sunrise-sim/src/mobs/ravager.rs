@@ -126,8 +126,8 @@ pub fn ai_step(
         for x in lo.x.floor() as i32..=hi.x.floor() as i32 {
             for y in lo.y.floor() as i32..=hi.y.floor() as i32 {
                 for z in lo.z.floor() as i32..=hi.z.floor() as i32 {
-                    let name = w.block_name(x, y, z);
-                    if name.ends_with("_leaves") {
+                    let facts = w.facts.get(w.world.block(x, y, z));
+                    if facts.has_class("LeavesBlock") {
                         events.push(MobEvent::BreakBlock {
                             pos: [x, y, z],
                             drop: true,
@@ -164,15 +164,10 @@ pub fn ai_step(
         for x in lo.x.floor() as i32..=hi.x.floor() as i32 {
             for y in lo.y.floor() as i32..=hi.y.floor() as i32 {
                 for z in lo.z.floor() as i32..=hi.z.floor() as i32 {
-                    let breaks = match w.block_name(x, y, z) {
-                        "minecraft:wheat"
-                        | "minecraft:carrots"
-                        | "minecraft:potatoes"
-                        | "minecraft:beetroots"
-                        | "minecraft:torchflower_crop" => w.can_grief(base.id.get()),
-                        "minecraft:pitcher_crop" => w.can_grief(base.id.get()),
-                        _ => false,
-                    };
+                    let facts = w.facts.get(w.world.block(x, y, z));
+                    let breaks = (facts.has_class("CropBlock")
+                        || facts.has_class("PitcherCropBlock"))
+                        && w.can_grief(base.id.get());
                     if breaks {
                         events.push(MobEvent::BreakBlock {
                             pos: [x, y, z],
@@ -369,8 +364,154 @@ pub fn anim(m: &Mob, s: &State, p: &mut Poses) {
 mod tests {
     use super::*;
     use crate::mobs::TestMob;
-    use std::sync::Arc;
+    use crate::mod_content::ContentMod;
+    use std::{
+        path::PathBuf,
+        sync::{Arc, OnceLock},
+    };
     use sunrise_core::geometry::Vec3;
+
+    fn template_block_resources() -> &'static std::path::Path {
+        static ROOT: OnceLock<PathBuf> = OnceLock::new();
+        ROOT.get_or_init(|| {
+            let base = crate::prepared_test_root::prepared_root(&[
+                sunrise_core::prepared_test_support::SERVER_INPUTS,
+                &["entity-types.json", "movement-properties.nbt"],
+            ]);
+            let scratch = std::env::temp_dir().join(format!(
+                "ravager-templates-{}",
+                std::process::id()
+            ));
+            let dir = scratch.join("mod");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("sunrise-mod.toml"),
+                "id = \"ravagertest\"\nname = \"Ravager test\"\nversion = \"1.0\"\napi = \"0.2\"\nside = \"both\"\ncapabilities = [\"registries\"]\n",
+            )
+            .unwrap();
+            for (id, template) in [
+                ("grain", "wheat"),
+                ("pod", "pitcher_crop"),
+                ("canopy", "oak_leaves"),
+                ("fake_leaves", "stone"),
+            ] {
+                let path = dir.join(format!("data/ravagertest/sunrise/block/{id}.json"));
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, format!(r#"{{"template":"minecraft:{template}"}}"#))
+                    .unwrap();
+            }
+            let package = sunrise_mod_package::Package::read(&dir).unwrap();
+            let content = sunrise_mod_package::Content::read(&dir, &package.manifest).unwrap();
+            let out = scratch.join("resources");
+            crate::mod_content::build(
+                &base,
+                std::path::Path::new(""),
+                &[ContentMod {
+                    id: "ravagertest".into(),
+                    content,
+                    jars: Vec::new(),
+                }],
+                &out,
+                &sunrise_mod_package::enabled::EnabledMods::new([(
+                    "ravagertest".into(),
+                    mod_api::Side::Both,
+                )]),
+            )
+            .unwrap();
+            out
+        })
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn template_blocks_are_trampled_by_class() {
+        let resources = template_block_resources();
+        let build = |world: &mut crate::world::World,
+                     registry: &sunrise_world::registry::BlockRegistry| {
+            world
+                .chunks
+                .insert((0, 0), Arc::new(crate::chunk::Chunk::empty(0, 0)));
+            for (pos, name) in [
+                ([0, 64, 0], "ravagertest:grain"),
+                ([0, 64, 1], "ravagertest:pod"),
+                ([1, 64, 0], "ravagertest:canopy"),
+                ([1, 64, 1], "ravagertest:fake_leaves"),
+            ] {
+                world
+                    .set(
+                        pos[0],
+                        pos[1],
+                        pos[2],
+                        registry.default_state(name).unwrap(),
+                    )
+                    .unwrap();
+            }
+        };
+        assert!(super::super::world::with_resource_test_world(
+            resources,
+            &[],
+            true,
+            true,
+            build,
+            |world, types| {
+                let mut world = world.clone();
+                world.asks_living_destroy_block = true;
+                let mut mob = TestMob::new(
+                    1,
+                    Arc::new(types.types.get("minecraft:ravager").unwrap().clone()),
+                    Vec3::new(0.5, 64.0, 0.5),
+                    0.0,
+                );
+                mob.ground.horizontal_collision = true;
+                mob.base.flags.insert(BaseFlags::ON_GROUND);
+                let mut events = Vec::new();
+                ai_step(
+                    &mut mob.mob,
+                    &mob.base,
+                    mob.synced.read(),
+                    &world,
+                    &mut events,
+                );
+
+                for pos in [[0, 64, 0], [0, 64, 1]] {
+                    assert!(events.iter().any(|event| matches!(
+                        event,
+                        MobEvent::BreakBlock {
+                            pos: broken,
+                            drop: true,
+                            by: None,
+                            breaker: Some(1),
+                        } if *broken == pos
+                    )));
+                }
+                assert!(events.iter().any(|event| matches!(
+                    event,
+                    MobEvent::BreakBlock {
+                        pos: [1, 64, 0],
+                        drop: true,
+                        by: Some(1),
+                        breaker: None,
+                    }
+                )));
+                assert!(!events.iter().any(|event| matches!(
+                    event,
+                    MobEvent::BreakBlock {
+                        pos: [1, 64, 1],
+                        ..
+                    }
+                )));
+                assert!(!mob.ai.jumping);
+                assert!(events.iter().any(|event| matches!(
+                    event,
+                    MobEvent::IfBroke {
+                        mob: 1,
+                        otherwise,
+                        ..
+                    } if matches!(otherwise.as_slice(), [MobEvent::Jump { mob: 1 }])
+                )));
+            },
+        ));
+    }
 
     #[test]
     #[ignore = "daily"]

@@ -213,6 +213,7 @@ pub mod compositor;
 pub(crate) mod core_clouds;
 pub(crate) mod core_lightmap;
 pub use core_lightmap::SHADERS as LIGHTMAP_SHADERS;
+pub use core_lightmap::ShaderOrigin;
 pub(crate) mod core_lines;
 mod core_particles;
 mod particle_draws;
@@ -241,6 +242,7 @@ mod material_animation;
 #[cfg(test)]
 mod material_animation_renderer_tests;
 mod terrain_normals;
+mod vanilla_uniforms;
 use display_watch::DisplayWatch;
 #[cfg(test)]
 use display_watch::{macos_hdr, os_reported};
@@ -282,6 +284,8 @@ mod frame_tests;
 #[cfg(test)]
 mod pack_atlas_tests;
 mod pack_post;
+#[cfg(test)]
+mod section_quad_alpha_tests;
 // The client's `Frame` as the shadow light reads it: a `UniformFrameView`; the uniforms
 // themselves come from `sunrise-render-shaderpack`.
 pub mod pack_uniforms;

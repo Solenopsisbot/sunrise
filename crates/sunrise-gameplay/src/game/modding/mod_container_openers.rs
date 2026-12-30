@@ -15,15 +15,6 @@ pub struct ModContainerOpeners {
 
 impl ServerGame<'_> {
     /// startOpen/stopOpen, with the opening player's body in place.
-    pub(in crate::game::server_side) fn mod_container_player_opener(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-        pos: Pos,
-        open: bool,
-    ) {
-        self.mod_container_player_opener_for(lp, pos, open, None);
-    }
-
     pub(in crate::game::server_side) fn mod_container_player_opener_for(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -207,7 +198,7 @@ impl ServerGame<'_> {
                     }
                 }
             }
-            if lp.common.pl.container == Some(pos)
+            if self.host_container_holds(lp, pos, generation)
                 && !self.common.spectator(&lp.common)
                 && self
                     .player_view(lp)

@@ -224,18 +224,9 @@ pub(super) fn uniforms(
 ) -> [u8; 1024] {
     let projection = jitter * view.projection * pose;
     let model_view = view.view * Mat4::from_scale(glam::Vec3::splat(layering));
-    let mut data = [0f32; 256];
-    data[64..80].copy_from_slice(&projection.to_cols_array());
-    let transforms = 128;
-    data[transforms..transforms + 16].copy_from_slice(&model_view.to_cols_array());
-    data[transforms + 16..transforms + 32].copy_from_slice(&Mat4::IDENTITY.to_cols_array());
-    data[transforms + 32..transforms + 36].fill(1.0);
-    data[192..196].copy_from_slice(&fog_color);
-    data[196..202].copy_from_slice(&fog);
-    let mut bytes = [0u8; 1024];
-    bytes.copy_from_slice(bytemuck::cast_slice(&data));
-    bytes[..48].copy_from_slice(&globals);
-    bytes
+    super::vanilla_uniforms::pack_vanilla_uniforms(
+        globals, projection, model_view, [1.0; 4], fog_color, fog,
+    )
 }
 
 #[cfg(test)]
@@ -304,7 +295,9 @@ mod tests {
             .iter()
             .map(|b| f32::from_le_bytes(*b))
             .collect();
+        assert_eq!(&data[12..64], &[0.0; 52], "Globals and Projection padding");
         let projection = Mat4::from_cols_slice(&data[64..80]);
+        assert_eq!(&data[80..128], &[0.0; 48], "Projection padding");
         let model_view = Mat4::from_cols_slice(&data[128..144]);
         assert_eq!(&data[160..164], &[1.0; 4], "ColorModulator");
         let shrink = 1.0 - 1.0 / 256.0;

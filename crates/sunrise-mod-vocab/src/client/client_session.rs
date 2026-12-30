@@ -50,6 +50,45 @@ pub struct ClientServer<'a> {
     pub save_folder: Option<&'a str>,
 }
 
+/// Why the bound disconnect ended, read with `ClientSession::client_last_disconnect`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[derive(sunrise_mod_api_macros::Wire)]
+pub enum ClientDisconnectKind {
+    /// The player was refused: kick, ban, whitelist, version, login, account, or address refusal.
+    Kicked,
+    /// The server closed, restarted, was full, or asked for a later retry.
+    ServerClosed,
+    /// The connection was lost or timed out.
+    NetworkError,
+    /// Anything else: an unclassified reason or a client-side end.
+    Other,
+}
+
+/// The disconnect bound to the active Disconnected screen and where it was.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(sunrise_mod_api_macros::Wire)]
+pub struct ClientDisconnect {
+    /// The exact reason component the active Disconnected screen shows.
+    pub reason: Text,
+    /// The joined address redacted like `client_server`; redacted addresses cannot reconnect.
+    pub address: Option<String>,
+    /// Why the connection ended.
+    pub kind: ClientDisconnectKind,
+}
+
+impl ClientDisconnect {
+    /// A disconnect from its parts.
+    pub fn new(reason: Text, address: Option<String>, kind: ClientDisconnectKind) -> Self {
+        Self {
+            reason,
+            address,
+            kind,
+        }
+    }
+}
+
 /// The local player's item use as the client sees it (`LivingEntity.isUsingItem`,
 /// `getUsedItemHand`, `getTicksUsingItem`, `getUseItemRemainingTicks`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,8 +278,9 @@ pub enum BlockBreakingState {
     },
 }
 
-/// The live player list as the Tab overlay draws it (`PlayerTabOverlay`), read with
-/// [`crate::ClientSession::client_tab_list`]. It reflects what the server has sent.
+/// The client's retained player-info table and Tab overlay view (`PlayerTabOverlay`), read with
+/// [`crate::ClientSession::client_tab_list`]. Both reflect what the server has sent; the overlay
+/// visit is listed-only and capped at 80, while the player-info visit includes unlisted records.
 // no wire: the view lends the current list and overlay text in-process.
 pub trait ClientTabList {
     /// Visit the listed players in drawn order (`getPlayerInfos`: higher list order first,
@@ -250,6 +290,15 @@ pub trait ClientTabList {
     fn visit_entries(
         &self,
         visit: &mut dyn FnMut(&dyn ClientTabListEntry) -> ControlFlow<()>,
+    ) -> ControlFlow<()>;
+
+    /// Visit every retained player-info record (`ClientPacketListener.getOnlinePlayers`),
+    /// including records the server has marked unlisted. The order is unspecified. Each row is
+    /// valid only during its callback. Return `Break(())` to stop; an empty table returns
+    /// `Continue(())` without calling the visitor.
+    fn visit_all_player_infos(
+        &self,
+        visit: &mut dyn FnMut(&dyn ClientPlayerInfoEntry) -> ControlFlow<()>,
     ) -> ControlFlow<()>;
 
     /// Copy the header the server set. `Ok(None)` means absent or cleared; a conversion
@@ -280,6 +329,23 @@ pub trait ClientTabListEntry {
     /// the profile name with its team's prefix, suffix and colour; italic for a spectator.
     /// A conversion refusal affects only this copy; there is no plaintext fallback.
     fn copy_display(&self) -> Result<Text, TextFormError>;
+}
+
+/// One retained player-info record (`ClientPacketListener.getOnlinePlayers`), whether or not
+/// the server currently lists it in the Tab overlay.
+// no wire: a record lends the player's current information for one callback.
+pub trait ClientPlayerInfoEntry {
+    /// Borrow the profile name (`GameProfile.name`); copy it only if retaining it.
+    fn name(&self) -> &str;
+
+    /// The profile UUID.
+    fn uuid(&self) -> u128;
+
+    /// The game mode the server reported.
+    fn game_mode(&self) -> GameMode;
+
+    /// The latency in milliseconds; negative when unknown.
+    fn latency(&self) -> i32;
 }
 
 /// The locator bar's tracked waypoints (`ClientWaypointManager`), read with

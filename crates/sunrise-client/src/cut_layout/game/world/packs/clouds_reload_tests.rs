@@ -83,9 +83,7 @@ fn a_pack_whose_clouds_vanilla_reads_past_fails_the_load() {
     }
 }
 
-/// A device refusal during the startup handoff arrives before the world resource
-/// loader has necessarily joined. Its rollback clears the saved selection at once,
-/// but stages the replacement only after those resources are ready.
+/// A rollback before the start's world resources joined clears the saved selection at once and reloads only after them.
 fn startup_rollback_waits_for_world_resources() {
     use {sunrise_gameplay_common::game::Progress, sunrise_gameplay_common::game::WorldRestLoader};
     with_client_game(|game| {

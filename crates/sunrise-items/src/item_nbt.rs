@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use sunrise_core::nbt::{Tag, parse_snbt, snbt_whitespace};
 use sunrise_game_data::nbt_value::{number, string, text};
+use sunrise_world::item_defaults::{stack_ceiling, stack_count_in_range};
 
 /// The two measured saved forms of `BlockPredicate.CODEC`, and the `Identifier`s
 /// of `attribute_modifiers` written whole. Operate only on
@@ -116,8 +117,11 @@ pub fn item_to_json_with(
             format!("unknown item {}", stack.item),
         ));
     }
-    if !(1..=99).contains(&stack.count) {
-        return Err(JsonError::field("count", "count outside 1..99"));
+    if !stack_count_in_range(&stack.item, stack.count.into()) {
+        return Err(JsonError::field(
+            "count",
+            format!("count outside 1..{}", stack_ceiling(&stack.item)),
+        ));
     }
     let nbt = item_to_nbt(stack, items);
     let template = sunrise_world::component_value::source::item_stack_from_tag_with(
@@ -233,12 +237,23 @@ fn saved_item_id(tag: &Tag) -> Option<String> {
 /// patch is cloned only when it holds a transient entry. A refused registered
 /// effect remains in the saved patch but isn't installed in the live stack.
 ///
-/// ItemStack.CODEC's count range is independent of the item's stack limit;
+/// ItemStack.CODEC's count range is `1..=99` whatever the item's stack limit, or up to a
+/// default size a mod raised past 99;
 /// an out-of-range count uses the field's default of one. The id is read as an
 /// `Identifier`: `stone` is `minecraft:stone` (a summoned display's or a
 /// command's NBT often leaves the namespace out), and an id that is no valid
 /// identifier makes no stack.
-pub fn item_from_nbt(tag: &Tag) -> Option<crate::items::ItemStack> {
+///
+/// The patch is settled against the item's own components ([`crate::items::ItemStack::settle`]).
+pub fn item_from_nbt(tag: &Tag, items: &crate::items::Items) -> Option<crate::items::ItemStack> {
+    let mut stack = item_from_nbt_as_written(tag)?;
+    stack.settle(items);
+    Some(stack)
+}
+
+/// [`item_from_nbt`] with the patch left as it is written, entries equal to the item's own components
+/// included: for a reader that has no item catalog, or that only looks at the item's id.
+pub fn item_from_nbt_as_written(tag: &Tag) -> Option<crate::items::ItemStack> {
     item_from_nbt_with_effects(tag, None)
 }
 
@@ -249,7 +264,7 @@ pub(crate) fn item_from_nbt_with_effects(
     let id = saved_item_id(tag)?;
     let count = number(tag.get("count"))
         .or_else(|| number(tag.get("Count")))
-        .filter(|count| (1..=99).contains(count))
+        .filter(|&count| stack_count_in_range(&id, count))
         .unwrap_or(1) as u32;
     let mut persistent = None;
     let components = match tag.get("components") {
@@ -303,13 +318,17 @@ pub fn encode_items_using(
         })
         .collect()
 }
-pub fn decode_items(tag: Option<&Tag>, size: usize) -> Vec<Option<crate::items::ItemStack>> {
+pub fn decode_items(
+    tag: Option<&Tag>,
+    size: usize,
+    catalog: &crate::items::Items,
+) -> Vec<Option<crate::items::ItemStack>> {
     let mut slots = vec![None; size];
     if let Some(Tag::List(items)) = tag {
         for it in items {
             let slot = number(it.get("Slot")).unwrap_or(0) as u8 as usize;
             if let Some(cell) = slots.get_mut(slot) {
-                *cell = item_from_nbt(it);
+                *cell = item_from_nbt(it, catalog);
             }
         }
     }
@@ -328,12 +347,12 @@ impl From<&crate::items::ItemStack> for Tag {
     }
 }
 
-/// A stack read from its saved NBT (`item_from_nbt`); a tag that is no stack is refused as
+/// A stack read from its saved NBT (`item_from_nbt_as_written`); a tag that is no stack is refused as
 /// itself.
 impl TryFrom<Tag> for crate::items::ItemStack {
     type Error = Tag;
     fn try_from(tag: Tag) -> Result<Self, Tag> {
-        item_from_nbt(&tag).ok_or(tag)
+        item_from_nbt_as_written(&tag).ok_or(tag)
     }
 }
 
@@ -419,7 +438,7 @@ mod tests {
     fn persistent_count_checks_the_java_int_not_the_long() {
         let (tag, _) = sunrise_core::nbt::parse_snbt(r#"{id:"stone",count:4294967301L}"#).unwrap();
         assert_eq!(item_from_persistent_nbt(&tag).unwrap().count, 5);
-        assert_eq!(item_from_nbt(&tag).unwrap().count, 1);
+        assert_eq!(item_from_nbt_as_written(&tag).unwrap().count, 1);
     }
 
     /// `ItemStackTemplate.CODEC`'s `components` is `DataComponentPatch.CODEC.optionalFieldOf`:
@@ -468,7 +487,7 @@ mod tests {
                 if let (Tag::Compound(map), Some(raw)) = (&mut tag, &raw) {
                     map.insert("count".into(), raw.clone());
                 }
-                let stack = item_from_nbt(&tag).unwrap();
+                let stack = item_from_nbt_as_written(&tag).unwrap();
                 assert_eq!(stack.count, expected, "{item}: {raw:?}");
                 assert_eq!(
                     number(item_to_nbt(&stack, &Default::default()).get("count")),
@@ -482,7 +501,7 @@ mod tests {
     /// the id reads as an Identifier, with the default namespace (#8570).
     #[test]
     fn an_id_without_a_namespace_is_a_minecraft_item() {
-        let read = |id: &str| item_from_nbt(&Tag::compound([("id", string(id))]));
+        let read = |id: &str| item_from_nbt_as_written(&Tag::compound([("id", string(id))]));
         assert_eq!(
             read("stone").map(|s| s.item),
             Some("minecraft:stone".into())
@@ -520,7 +539,7 @@ mod tests {
             ),
         ] {
             let (saved, _) = sunrise_core::nbt::parse_snbt(snbt).unwrap();
-            let stack = item_from_nbt(&saved).expect("the stack survives");
+            let stack = item_from_nbt_as_written(&saved).expect("the stack survives");
             assert_eq!(stack.count, if transient.ends_with("cost") { 5 } else { 1 });
             let live = crate::item_data::components_tag(stack.damage, stack.data()).unwrap();
             assert_eq!(live.get(transient), None);
@@ -574,6 +593,18 @@ mod h285_saved_adventure_tests {
             } else {
                 parse(r#"{blocks:["minecraft:dirt"]}"#)
             };
+            // A stack holds each value as its codec writes it.
+            let (canonical, canonical_stale) = if custom {
+                (
+                    parse(r#"{predicates:{"minecraft:custom_data":"{mark:7}"}}"#),
+                    parse(r#"{predicates:{"minecraft:custom_data":"{mark:1}"}}"#),
+                )
+            } else {
+                (
+                    parse(r#"{blocks:"minecraft:stone"}"#),
+                    parse(r#"{blocks:"minecraft:dirt"}"#),
+                )
+            };
             let source = item(
                 key,
                 if matches!(mode, Mode::Mutated) {
@@ -590,15 +621,15 @@ mod h285_saved_adventure_tests {
                 s.data_mut().set_other(key, Some(wanted.clone()));
                 s
             } else {
-                item_from_nbt(&source).unwrap()
+                item_from_nbt_as_written(&source).unwrap()
             };
             if matches!(mode, Mode::Mutated) {
-                assert_eq!(stack.data().unwrap().other(key), Some(&stale));
+                assert_eq!(stack.data().unwrap().other(key), Some(&canonical_stale));
                 stack.data_mut().set_other(key, Some(wanted.clone()));
                 assert_eq!(source.get("components").unwrap().get(key), Some(&stale));
             }
             assert_eq!((&*stack.item, stack.count), ("minecraft:stone", 3));
-            assert_eq!(stack.data().unwrap().other(key), Some(&wanted));
+            assert_eq!(stack.data().unwrap().other(key), Some(&canonical));
             assert!(stack.data().unwrap().wire.patch().is_none());
             let live = components_tag(stack.damage, stack.data()).unwrap();
             let saved = item_to_nbt(&stack, &Default::default());
@@ -611,12 +642,7 @@ mod h285_saved_adventure_tests {
             );
             assert_eq!(components.get("minecraft:repair_cost"), Some(&Tag::Int(2)));
             assert_eq!(components_tag(stack.damage, stack.data()), Some(live));
-            assert_eq!(stack.data().unwrap().other(key), Some(&wanted));
-            let canonical = if custom {
-                parse(r#"{predicates:{"minecraft:custom_data":"{mark:7}"}}"#)
-            } else {
-                parse(r#"{blocks:"minecraft:stone"}"#)
-            };
+            assert_eq!(stack.data().unwrap().other(key), Some(&canonical));
             assert_eq!(
                 components.get(key),
                 Some(&canonical),
@@ -661,7 +687,7 @@ mod h285_saved_adventure_tests {
                 "{}",
             ] {
                 let wanted = parse(value);
-                let stack = item_from_nbt(&item(key, wanted.clone())).unwrap();
+                let stack = item_from_nbt_as_written(&item(key, wanted.clone())).unwrap();
                 assert_eq!(
                     item_to_nbt(&stack, &Default::default())
                         .get("components")
@@ -711,7 +737,7 @@ mod h285_saved_adventure_tests {
                         s.data_mut().set_other(key, Some(parse(wanted)));
                         s
                     } else {
-                        item_from_nbt(&source).unwrap()
+                        item_from_nbt_as_written(&source).unwrap()
                     };
                     if matches!(mode, Mode::Mutated) {
                         stack.data_mut().set_other(key, Some(parse(wanted)));
@@ -731,12 +757,12 @@ mod h285_saved_adventure_tests {
                     );
                     assert_eq!(item_to_nbt(&stack, &Default::default()), a);
                     assert_eq!(item_to_nbt(&stack, &items), b);
-                    let back = item_from_nbt(&a).unwrap();
+                    let back = item_from_nbt_as_written(&a).unwrap();
                     assert_eq!(item_to_nbt(&back, &Default::default()), a);
                     assert_eq!(item_to_nbt(&back, &items), a);
                     assert_eq!(stack, before);
                     assert_eq!(components_tag(stack.damage, stack.data()), live);
-                    assert_eq!(stack.data().unwrap().other(key), Some(&parse(wanted)));
+                    assert_eq!(stack.data().unwrap().other(key), Some(&parse(expected)));
                     assert_eq!(a.get("id"), Some(&string("minecraft:stone")));
                     assert_eq!(a.get("count"), Some(&Tag::Int(3)));
                     assert_eq!(
@@ -762,7 +788,7 @@ mod h285_saved_adventure_tests {
                 r#"{components:{"minecraft:custom_data":{mark:7}}}"#,
             ] {
                 let value = parse(value);
-                let stack = item_from_nbt(&item(key, value.clone())).unwrap();
+                let stack = item_from_nbt_as_written(&item(key, value.clone())).unwrap();
                 assert_eq!(
                     item_to_nbt(&stack, &Default::default())
                         .get("components")
@@ -795,9 +821,11 @@ mod h285_saved_adventure_tests {
         );
     }
     #[test]
-    fn direct_encoder_and_nested_templates_are_outside_the_projection() {
+    fn direct_encoder_and_nested_templates_write_the_held_form() {
         let raw =
             parse(r#"{blocks:["minecraft:stone"],predicates:{"minecraft:custom_data":{mark:7}}}"#);
+        let held =
+            parse(r#"{blocks:"minecraft:stone",predicates:{"minecraft:custom_data":"{mark:7}"}}"#);
         let mut inner = ItemStack::new("minecraft:stone", 3);
         inner
             .data_mut()
@@ -806,13 +834,13 @@ mod h285_saved_adventure_tests {
             crate::item_data::encode_components(&inner, &Default::default())
                 .unwrap()
                 .get("minecraft:can_break"),
-            Some(&raw)
+            Some(&held)
         );
         assert_eq!(
             components_tag(inner.damage, inner.data())
                 .unwrap()
                 .get("minecraft:can_break"),
-            Some(&raw)
+            Some(&held)
         );
         let mut outer = ItemStack::new("minecraft:shulker_box", 1);
         outer.data_mut().container.push((0, inner));
@@ -828,8 +856,7 @@ mod h285_saved_adventure_tests {
                 .get("components")
                 .unwrap()
                 .get("minecraft:can_break"),
-            Some(&raw),
-            "retained source gap, not a Java parity assertion"
+            Some(&held)
         );
     }
     /// `Attribute.CODEC` and `Identifier.CODEC` save a bare name as
@@ -862,11 +889,11 @@ mod h285_saved_adventure_tests {
                 entry("minecraft:armor", "mod:x"),
             ]))
         );
-        // The live stack keeps what it was given: only the save is canonical.
+        // The live stack holds the same value.
         assert_eq!(
             stack.data().unwrap().other("minecraft:attribute_modifiers"),
             Some(&Tag::List(vec![
-                entry("attack_damage", "base_attack_damage"),
+                entry("minecraft:attack_damage", "minecraft:base_attack_damage"),
                 entry("minecraft:armor", "mod:x"),
             ]))
         );

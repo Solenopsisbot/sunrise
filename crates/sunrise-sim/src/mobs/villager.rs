@@ -4,6 +4,7 @@
 use super::{
     Mob, MobEvent, MobSyncedRef, MobWorld, Species,
     anim::{Poses, State},
+    carrier::{CarrierInventory, inventory_slots},
 };
 use crate::items::{ItemStack, Items};
 use crate::store::base::EntityBase;
@@ -409,7 +410,7 @@ pub struct Ext {
     /// `foodLevel`: eaten but not yet digested, in food points.
     pub food_level: i32,
     /// The eight-slot inventory (`InventoryCarrier`).
-    pub inventory: Vec<ItemStack>,
+    pub inventory: CarrierInventory,
     /// `LAST_SLEPT` memory.
     pub last_slept: Option<i64>,
     /// `LivingEntity.getSleepingPos`: the bed head it lies in, saved as
@@ -590,47 +591,23 @@ pub(crate) fn is_farmer(m: &Mob) -> bool {
         == "farmer"
 }
 /// `SimpleContainer(8)`: stacks the villager carries.
-const INVENTORY_SLOTS: usize = 8;
-
-/// `SimpleContainer.addItem` on a container of `slots` slots held as its
-/// occupied stacks in slot order: fill the stacks of the same item and
-/// components below `max_stack`, then free slots; the part that did not fit
-/// is returned.
-pub(crate) fn add_to_container(
-    inventory: &mut Vec<ItemStack>,
-    mut stack: ItemStack,
-    max_stack: u32,
-    slots: usize,
-) -> Option<ItemStack> {
-    for s in inventory.iter_mut() {
-        if stack.count > 0 && s.same_item_same_components(&stack) && s.count < max_stack {
-            let n = (max_stack - s.count).min(stack.count);
-            s.count += n;
-            stack.count -= n;
-        }
-    }
-    while stack.count > 0 && inventory.len() < slots {
-        let n = stack.count.min(max_stack);
-        inventory.push(ItemStack {
-            count: n,
-            ..stack.clone()
-        });
-        stack.count -= n;
-    }
-    (stack.count > 0).then_some(stack)
-}
+const INVENTORY_SLOTS: usize = inventory_slots(Species::Villager);
 
 /// `SimpleContainer.fromItemList`: clear, then `addItem` each saved stack
 /// at the type's limit for it; what does not fit is dropped.
 pub(crate) fn load_container(
     m: &Mob,
-    items: &[sunrise_core::nbt::Tag],
+    saved: &[sunrise_core::nbt::Tag],
     slots: usize,
-) -> Vec<ItemStack> {
-    let mut inventory = Vec::new();
-    for stack in items.iter().filter_map(crate::save::item_from_nbt) {
+    items: &Items,
+) -> CarrierInventory {
+    let mut inventory = CarrierInventory::default();
+    for stack in saved
+        .iter()
+        .filter_map(|tag| crate::save::item_from_nbt(tag, items))
+    {
         let max = m.kind.inventory_stack_limit(&stack);
-        let _ = add_to_container(&mut inventory, stack, max, slots);
+        let _ = inventory.add(stack, max, slots);
     }
     inventory
 }
@@ -638,7 +615,7 @@ pub(crate) fn load_container(
 impl Ext {
     /// `countFoodPointsInInventory`, by the food values of `items`.
     pub(crate) fn food_in_inventory(&self, items: &Items) -> i32 {
-        self.inventory.iter().fold(0i32, |total, stack| {
+        self.inventory.stacks().fold(0i32, |total, (_, stack)| {
             total.wrapping_add(food_points(items, stack).wrapping_mul(stack.count as i32))
         })
     }
@@ -655,61 +632,49 @@ impl Ext {
     /// `Villager.eatAndDigestFood`: eat until full, then digest 12 points.
     pub fn eat_and_digest(&mut self, items: &Items) {
         if self.hungry() {
-            let mut slot = 0;
-            while slot < self.inventory.len() && self.hungry() {
-                if let Some(points) =
-                    self.inventory[slot].villager_food(items.get(&self.inventory[slot].item))
-                {
-                    while self.inventory[slot].count > 0 && self.hungry() {
-                        self.food_level = self.food_level.wrapping_add(points);
-                        self.inventory[slot].count -= 1;
-                    }
-                    if self.inventory[slot].count == 0 {
-                        self.inventory.remove(slot);
-                        continue;
-                    }
+            for slot in 0..INVENTORY_SLOTS {
+                let Some(stack) = self.inventory.get(slot) else {
+                    continue;
+                };
+                let Some(points) = stack.villager_food(items.get(&stack.item)) else {
+                    continue;
+                };
+                let count = stack.count;
+                let mut eaten = 0;
+                while eaten < count && self.hungry() {
+                    self.food_level = self.food_level.wrapping_add(points);
+                    eaten += 1;
                 }
-                slot += 1;
+                self.inventory.shrink(slot, eaten);
             }
         }
         self.food_level = self.food_level.wrapping_sub(12);
     }
     /// Whether the stack fits (`SimpleContainer.canAddItem`).
     pub fn can_add(&self, stack: &ItemStack, max_stack: u32) -> bool {
-        self.inventory.len() < INVENTORY_SLOTS
-            || self
-                .inventory
-                .iter()
-                .any(|s| s.same_item_same_components(stack) && s.count < max_stack)
+        self.inventory.can_add(stack, max_stack, INVENTORY_SLOTS)
     }
     /// `SimpleContainer.addItem`: merge into stacks, then free slots; the
     /// part that did not fit is returned.
     pub fn add_item(&mut self, stack: ItemStack, max_stack: u32) -> Option<ItemStack> {
-        add_to_container(&mut self.inventory, stack, max_stack, INVENTORY_SLOTS)
+        self.inventory.add(stack, max_stack, INVENTORY_SLOTS)
     }
     /// `SimpleContainer.removeItemType`: take up to `count` of the item from
     /// the first stacks that hold it.
     pub fn remove_item(&mut self, item: &str, mut count: u32) {
-        let mut slot = 0;
-        while slot < self.inventory.len() && count > 0 {
-            let s = &mut self.inventory[slot];
-            if &*s.item == item {
-                let n = s.count.min(count);
-                s.count -= n;
+        for slot in 0..INVENTORY_SLOTS {
+            if let Some(held) = self.inventory.get(slot).filter(|s| &*s.item == item) {
+                let n = held.count.min(count);
+                self.inventory.shrink(slot, n);
                 count -= n;
-                if s.count == 0 {
-                    self.inventory.remove(slot);
-                    continue;
-                }
             }
-            slot += 1;
         }
     }
     pub fn count_item(&self, item: &str) -> u32 {
         self.inventory
-            .iter()
-            .filter(|s| &*s.item == item)
-            .map(|s| s.count)
+            .stacks()
+            .filter(|(_, s)| &*s.item == item)
+            .map(|(_, s)| s.count)
             .sum()
     }
     /// `TradeWithVillager.throwHalfStack`: the half of a big matching stack
@@ -719,26 +684,20 @@ impl Ext {
         wanted: impl Fn(&ItemStack) -> bool,
         max_stack: impl Fn(&str) -> u32,
     ) -> Option<ItemStack> {
-        for i in 0..self.inventory.len() {
-            let s = &self.inventory[i];
-            if s.count == 0 || !wanted(s) {
-                continue;
-            }
-            let count = if s.count > max_stack(&s.item) / 2 {
+        let (slot, taken) = self.inventory.stacks().find_map(|(slot, s)| {
+            let count = if !wanted(s) {
+                return None;
+            } else if s.count > max_stack(&s.item) / 2 {
                 s.count / 2
             } else if s.count > 24 {
                 s.count - 24
             } else {
-                continue;
+                return None;
             };
-            let taken = ItemStack { count, ..s.clone() };
-            self.inventory[i].count -= count;
-            if self.inventory[i].count == 0 {
-                self.inventory.remove(i);
-            }
-            return Some(taken);
-        }
-        None
+            Some((slot, ItemStack { count, ..s.clone() }))
+        })?;
+        self.inventory.shrink(slot, taken.count);
+        Some(taken)
     }
     /// `Villager.wantsToSpawnGolem`: slept within the last day and no golem
     /// seen lately.
@@ -1122,8 +1081,8 @@ pub fn write_nbt(
             "Inventory".into(),
             Tag::List(
                 e.inventory
-                    .iter()
-                    .map(|stack| crate::save::item_to_nbt(stack, items))
+                    .stacks()
+                    .map(|(_, stack)| crate::save::item_to_nbt(stack, items))
                     .collect(),
             ),
         );
@@ -1220,7 +1179,7 @@ pub fn write_memories(m: &Mob, memories: &mut Vec<(&'static str, sunrise_core::n
     });
 }
 
-pub fn read_nbt(m: &mut Mob, tag: &sunrise_core::nbt::Tag) {
+pub fn read_nbt(m: &mut Mob, tag: &sunrise_core::nbt::Tag, items: &Items) {
     use sunrise_core::nbt::Tag;
     fn int(t: Option<&Tag>) -> Option<i64> {
         match t {
@@ -1300,8 +1259,8 @@ pub fn read_nbt(m: &mut Mob, tag: &sunrise_core::nbt::Tag) {
     };
     let asleep = e.sleeping_pos.is_some();
     // InventoryCarrier.readInventoryFromTag -> SimpleContainer.fromItemList.
-    if let Some(Tag::List(items)) = tag.get("Inventory") {
-        let inventory = load_container(m, items, INVENTORY_SLOTS);
+    if let Some(Tag::List(saved)) = tag.get("Inventory") {
+        let inventory = load_container(m, saved, INVENTORY_SLOTS, items);
         ext_mut(m).inventory = inventory;
     }
     if asleep {
@@ -1385,11 +1344,11 @@ mod tests {
         assert_eq!(profession_table().trade_key("other:farmer", 2), None);
     }
 
-    /// Added after the H138 baseline: `add_item` delegates to
-    /// `add_to_container` with the eight villager slots, with the same
-    /// inventories and remainders in the same order.
+    /// Added after the H138 baseline: `add_item` adds to a container of the
+    /// eight villager slots, with the same inventories and remainders in the
+    /// same order.
     #[test]
-    fn add_item_is_add_to_container_with_eight_slots() {
+    fn add_item_adds_to_a_container_of_eight_slots() {
         let st = |id: &str, n: u32| ItemStack::new(id, n);
         let sequences: [&[(&str, u32, u32)]; 3] = [
             &[
@@ -1405,20 +1364,16 @@ mod tests {
         ];
         for seq in sequences {
             let mut ext = Ext::default();
-            let mut vec = Vec::new();
+            let mut held = CarrierInventory::default();
             for &(id, n, max) in seq {
                 let a = ext
                     .add_item(st(id, n), max)
                     .map(|s| (s.item.to_string(), s.count));
-                let b = add_to_container(&mut vec, st(id, n), max, INVENTORY_SLOTS)
+                let b = held
+                    .add(st(id, n), max, INVENTORY_SLOTS)
                     .map(|s| (s.item.to_string(), s.count));
                 assert_eq!(a, b);
-                let counts = |v: &[ItemStack]| {
-                    v.iter()
-                        .map(|s| (s.item.to_string(), s.count))
-                        .collect::<Vec<_>>()
-                };
-                assert_eq!(counts(&ext.inventory), counts(&vec));
+                assert_eq!(ext.inventory, held);
             }
         }
     }
@@ -1438,24 +1393,22 @@ mod tests {
             "oak_log",
             "glass",
         ];
-        let mut vec = Vec::new();
+        let mut held = CarrierInventory::default();
         for k in kinds {
             assert!(
-                add_to_container(
-                    &mut vec,
-                    ItemStack::new(&format!("minecraft:{k}"), 1),
-                    64,
-                    8
-                )
-                .is_none()
+                held.add(ItemStack::new(&format!("minecraft:{k}"), 1), 64, 8)
+                    .is_none()
             );
         }
-        assert!(add_to_container(&mut vec, ItemStack::new("minecraft:stone", 5), 64, 8).is_none());
-        assert_eq!(vec.len(), 8);
-        assert_eq!((vec[0].item.as_ref(), vec[0].count), ("minecraft:stone", 6));
-        let rest = add_to_container(&mut vec, ItemStack::new("minecraft:clay", 1), 64, 8);
+        assert!(
+            held.add(ItemStack::new("minecraft:stone", 5), 64, 8)
+                .is_none()
+        );
+        assert_eq!(held.stacks().count(), 8);
+        assert_eq!(held.get(0), Some(&ItemStack::new("minecraft:stone", 6)));
+        let rest = held.add(ItemStack::new("minecraft:clay", 1), 64, 8);
         assert_eq!(rest.map(|s| s.count), Some(1));
-        assert_eq!(vec.len(), 8);
+        assert_eq!(held.stacks().count(), 8);
     }
 
     fn memory_fixture() -> (Mob, EntityBase) {
@@ -1518,7 +1471,11 @@ mod tests {
             (Tag::Byte(12), 12),
         ] {
             let (mut loaded, _) = villager();
-            read_nbt(&mut loaded, &Tag::compound([("FoodLevel", saved)]));
+            read_nbt(
+                &mut loaded,
+                &Tag::compound([("FoodLevel", saved)]),
+                &Default::default(),
+            );
             assert_eq!(ext(&loaded).unwrap().food_level, expected);
         }
     }
@@ -1538,7 +1495,7 @@ mod tests {
             Tag::compound([("memories", Tag::compound(entries))]),
         )]);
         let (mut loaded, _) = villager();
-        read_nbt(&mut loaded, &tag);
+        read_nbt(&mut loaded, &tag, &Default::default());
         super::super::villager_brain::init(&mut loaded, 500, 0, 1);
         let mm = &mut ext_mut(&mut loaded).brain.as_mut().unwrap().mem;
         assert_eq!(
@@ -1663,13 +1620,13 @@ mod tests {
             )
         };
         let (mut loaded, _) = villager();
-        read_nbt(&mut loaded, &save(&m));
+        read_nbt(&mut loaded, &save(&m), &Default::default());
         assert!(sleeping(&loaded));
         assert_eq!(sleeping_pos(&loaded), Some([3, 64, -7]));
         let (mut awake, _) = villager();
         let saved = save(&awake);
         assert!(saved.get("sleeping_pos").is_none());
-        read_nbt(&mut awake, &saved);
+        read_nbt(&mut awake, &saved, &Default::default());
         assert!(!sleeping(&awake));
     }
     #[test]
@@ -1878,15 +1835,18 @@ mod tests {
     fn eating_fills_the_food_level_then_digests() {
         let items = &vanilla_food();
         let mut e = Ext {
-            inventory: vec![stack("minecraft:bread", 3), stack("minecraft:carrot", 5)],
+            inventory: [stack("minecraft:bread", 3), stack("minecraft:carrot", 5)]
+                .into_iter()
+                .collect(),
             ..Default::default()
         };
         assert_eq!(e.food_in_inventory(items), 17);
         // Hungry below 12: three breads fill it exactly, then 12 digest away.
         e.eat_and_digest(items);
         assert_eq!(e.food_level, 0);
-        assert_eq!(e.inventory.len(), 1);
-        assert_eq!(e.inventory[0].count, 5);
+        // The eaten bread leaves its slot empty.
+        assert_eq!(e.inventory.get(0), None);
+        assert_eq!(e.inventory.get(1), Some(&stack("minecraft:carrot", 5)));
         // Five carrots are not enough to be full again, and are all eaten.
         e.eat_and_digest(items);
         assert_eq!(e.food_level, 5 - 12);
@@ -1903,7 +1863,7 @@ mod tests {
         );
         let (mut m, _) = villager();
         let e = ext_mut(&mut m);
-        e.inventory.push(rich.clone());
+        e.inventory.set(0, Some(rich.clone()));
         assert_eq!(e.food_in_inventory(items), -2);
         e.food_level = 10;
         e.eat_and_digest(items);
@@ -1914,9 +1874,9 @@ mod tests {
         assert_eq!(e.food_level, 2_147_483_636);
 
         rich.count = 1;
-        e.inventory.extend([rich.clone(), rich]);
+        e.inventory = [rich.clone(), rich].into_iter().collect();
         assert_eq!(e.food_in_inventory(items), -2);
-        e.inventory.pop();
+        e.inventory.set(1, None);
         e.food_level = 1;
         assert!(!can_breed(&m, items));
     }
@@ -1926,7 +1886,7 @@ mod tests {
         let items = &vanilla_food();
         let mut e = Ext::default();
         assert!(e.wants_more_food(items) && !e.has_excess_food(items));
-        e.inventory.push(stack("minecraft:bread", 6));
+        e.inventory.set(0, Some(stack("minecraft:bread", 6)));
         assert!(e.has_excess_food(items) && !e.wants_more_food(items));
         e.food_level = -5;
         assert_eq!(e.food_level + e.food_in_inventory(items), 19);
@@ -1935,15 +1895,15 @@ mod tests {
     fn the_inventory_has_eight_stacking_slots() {
         let mut e = Ext::default();
         assert!(e.add_item(stack("minecraft:bread", 100), 64).is_none());
-        assert_eq!(e.inventory.len(), 2);
-        assert_eq!(e.inventory[0].count, 64);
+        assert_eq!(e.inventory.stacks().count(), 2);
+        assert_eq!(e.inventory.get(0).unwrap().count, 64);
         for i in 0..6 {
             assert!(
                 e.add_item(stack(&format!("minecraft:item_{i}"), 1), 64)
                     .is_none()
             );
         }
-        assert_eq!(e.inventory.len(), 8);
+        assert_eq!(e.inventory.stacks().count(), 8);
         // Full: another kind is refused, the same kind tops up the stack.
         assert!(!e.can_add(&stack("minecraft:stick", 1), 64));
         let left = e.add_item(stack("minecraft:bread", 40), 64).unwrap();
@@ -1952,11 +1912,13 @@ mod tests {
     #[test]
     fn half_stacks_are_thrown() {
         let mut e = Ext {
-            inventory: vec![
+            inventory: [
                 stack("minecraft:bread", 10),
                 stack("minecraft:wheat", 50),
                 stack("minecraft:wheat", 20),
-            ],
+            ]
+            .into_iter()
+            .collect(),
             ..Default::default()
         };
         let max = |_: &str| 64;
@@ -2026,7 +1988,9 @@ mod tests {
         let vanilla = vanilla_food();
         let starved = crate::test_resources::villager_food_items(&[("minecraft:bread", 0)]);
         let (mut m, base) = villager();
-        ext_mut(&mut m).inventory.push(stack("minecraft:bread", 3));
+        ext_mut(&mut m)
+            .inventory
+            .set(0, Some(stack("minecraft:bread", 3)));
         let synced = crate::mobs::MobSyncedWork::for_mob(&m, None);
         let fed = m.seen(
             &base,

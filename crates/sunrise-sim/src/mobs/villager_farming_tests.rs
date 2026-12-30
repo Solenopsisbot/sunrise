@@ -208,8 +208,9 @@ fn farmer_plants_a_declared_items_block() {
         |world, reg| put(world, 0, 0, reg.default_state("fieldtest:soil").unwrap()),
         |w, types| {
             let mut m = farmer(types);
-            super::super::villager::ext_mut(&mut m.mob).inventory =
-                vec![ItemStack::new("fieldtest:seeds", 2)];
+            super::super::villager::ext_mut(&mut m.mob)
+                .inventory
+                .set(0, Some(ItemStack::new("fieldtest:seeds", 2)));
             let mut test_level = crate::health::TestLevel::new(13);
             let level = &mut test_level.level();
             let mut events = Vec::new();
@@ -233,8 +234,11 @@ fn farmer_plants_a_declared_items_block() {
                 |e| matches!(e, MobEvent::SetBlock { pos: [0, 1, 0], state } if *state == expected)
             ));
             assert_eq!(
-                super::super::villager::ext(&m.mob).unwrap().inventory[0].count,
-                1
+                super::super::villager::ext(&m.mob)
+                    .unwrap()
+                    .inventory
+                    .get(0),
+                Some(&ItemStack::new("fieldtest:seeds", 1))
             );
         }
     ));
@@ -256,13 +260,15 @@ fn farming_uses_the_first_tagged_block_item_and_consumes_one_seed() {
         |w, types| {
             let mut m = farmer(types);
             let inventory = &mut super::super::villager::ext_mut(&mut m.mob).inventory;
-            *inventory = vec![
+            *inventory = [
                 ItemStack::new("minecraft:wheat_seeds", 2),
                 ItemStack::new("minecraft:stick", 2),
                 ItemStack::new("fieldtest:flower", 2),
                 ItemStack::new("fieldtest:roots", 1),
                 ItemStack::new("fieldtest:grain", 2),
-            ];
+            ]
+            .into_iter()
+            .collect();
             let mut test_level = crate::health::TestLevel::new(13);
             let level = &mut test_level.level();
             let mut events = Vec::new();
@@ -292,8 +298,8 @@ fn farming_uses_the_first_tagged_block_item_and_consumes_one_seed() {
             let inventory = &super::super::villager::ext(&m.mob).unwrap().inventory;
             assert_eq!(
                 inventory
-                    .iter()
-                    .map(|s| (&*s.item, s.count))
+                    .stacks()
+                    .map(|(_, s)| (&*s.item, s.count))
                     .collect::<Vec<_>>(),
                 vec![
                     ("minecraft:wheat_seeds", 2),
@@ -326,10 +332,8 @@ fn farming_uses_the_first_tagged_block_item_and_consumes_one_seed() {
                 super::super::villager::ext(&m.mob)
                     .unwrap()
                     .inventory
-                    .last()
-                    .unwrap()
-                    .count,
-                1
+                    .get(4),
+                Some(&ItemStack::new("fieldtest:grain", 1))
             );
             assert_eq!(
                 events
@@ -402,8 +406,9 @@ fn planting_posts_block_place_with_villager_and_crop_state() {
         },
         |w, types| {
             let mut m = farmer(types);
-            super::super::villager::ext_mut(&mut m.mob).inventory =
-                vec![ItemStack::new("minecraft:wheat_seeds", 1)];
+            super::super::villager::ext_mut(&mut m.mob)
+                .inventory
+                .set(0, Some(ItemStack::new("minecraft:wheat_seeds", 1)));
             let mut test_level = crate::health::TestLevel::new(13);
             let mut events = Vec::new();
             harvest_tick(

@@ -121,8 +121,11 @@ fn a_packs_text_draws_its_expression_uniforms() {
     let loading = case == "loading";
     with_client_game(|game| {
         game.with_here(|game, lp| {
-            game.client.gui =
-                crate::game::UiResources::load(&pack(), std::path::Path::new("")).unwrap();
+            game.client.gui = crate::game::UiResources::load_over_game_lightmap(
+                &pack(),
+                &game.common.options.resources,
+            )
+            .unwrap();
             let frame_context = sunrise_level::environment::Frame::default();
             let text = &game.client.gui.atlas.text_shaders;
             for (expressions, value) in [

@@ -1,7 +1,8 @@
 //! `sunrise-server config`: read server.toml's settings, and change them the way the server checks them
 //! (docs/server.md, section 4). A running server takes what vanilla can change live through its console
 //! (difficulty, the default game mode, the whitelist) and through its management settings (the message of the
-//! day, the player limit) at once; the rest applies at the next start.
+//! day, the player limit) and through the supervisor's settings (backups, updates) at once; the rest applies at
+//! the next start.
 
 use crate::{api::Client, engine};
 use serde_json::{Value, json};
@@ -404,6 +405,48 @@ mod tests {
             live_line("server", "view_distance", &toml::Value::Integer(8)),
             None
         );
+    }
+
+    #[test]
+    fn help_names_the_settings_that_apply_live() {
+        let s = |v: &str| toml::Value::String(v.into());
+        let live = [
+            ("difficulty", live_line("world", "difficulty", &s("hard"))),
+            (
+                "default game mode",
+                live_line("world", "game_mode", &s("creative")),
+            ),
+            (
+                "whitelist",
+                live_line("server", "whitelist", &toml::Value::Boolean(false)),
+            ),
+            (
+                "message of the day",
+                live_line("server", "motd", &s("Friends only")),
+            ),
+            (
+                "player limit",
+                live_line("server", "max_players", &toml::Value::Integer(8)),
+            ),
+            ("backup", live_line("backups", "every", &s("1h"))),
+            (
+                "update",
+                live_line("updates", "keep", &toml::Value::Integer(1)),
+            ),
+        ];
+        for (name, line) in live {
+            assert!(line.is_some(), "{name} is named live but has no live path");
+            assert!(crate::HELP.contains(name), "help omits live setting {name}");
+        }
+
+        assert!(crate::HELP.contains(
+            "a running server applies difficulty, default game mode, whitelist, the message of the day and\n              player limit at once; backup and update settings are live through the supervisor."
+        ));
+        assert!(
+            live_line("server", "view_distance", &toml::Value::Integer(8)).is_none(),
+            "view distance is restart-only"
+        );
+        assert!(crate::HELP.contains("The rest\n              apply at the next start"));
     }
 
     #[test]

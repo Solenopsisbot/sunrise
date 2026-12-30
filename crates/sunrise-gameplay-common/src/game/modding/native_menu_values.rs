@@ -8,8 +8,6 @@ pub struct MenuSlotPlaces {
     pub window: i32,
     /// What container slot `n` shows; slots past these stay the mods' own.
     pub places: Vec<MenuSlotPlace>,
-    /// The hotbar slot holding a main-hand `HeldItem` place's stack, which takes no click.
-    pub locked: Option<usize>,
     /// The stacks the `HeldItem` places were bound to when the slots were backed, by hand (main,
     /// off): the inventory slot holding it and the stack without its contents
     /// ([`held_identity`]). Another stack there, or another hotbar slot selected, closes the menu.

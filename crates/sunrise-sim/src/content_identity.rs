@@ -1,6 +1,6 @@
 //! Identity of the ordered block-state registry used by chunk packets, and of
-//! the item, mob effect, fluid, entity type, menu and custom statistic registries
-//! once mods add to them. Their packets carry numeric network IDs.
+//! the item, mob effect, fluid, entity type, menu, custom statistic and sound
+//! event registries once mods add to them. Their packets carry numeric network IDs.
 use crate::fast_hash::FxHashMap;
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use sha2::{Digest, Sha256};
@@ -34,6 +34,7 @@ pub(crate) fn requires_sunrise() -> bool {
     sunrise_protocol::item::custom::entries().next().is_some()
         || consume_effects::has_custom_types()
         || !mod_api::__private::custom_stat_declarations().is_empty()
+        || !mod_api::__private::sound_event_declarations().is_empty()
 }
 
 #[derive(Debug)]
@@ -109,10 +110,13 @@ pub fn identity(
     let mut hash = hash_facts(&bytes)?;
     // A root without mod entries keeps its block-only identity.
     let report = match std::fs::read(root.join("registries.json")) {
-        Ok(bytes) => Some(crate::lan::data::with_custom_stats(parse_registries(
-            &bytes,
-        )?)),
-        Err(error) if !mod_api::__private::custom_stat_declarations().is_empty() => {
+        Ok(bytes) => Some(crate::lan::data::with_declared_builtin_entries(
+            parse_registries(&bytes)?,
+        )),
+        Err(error)
+            if !mod_api::__private::custom_stat_declarations().is_empty()
+                || !mod_api::__private::sound_event_declarations().is_empty() =>
+        {
             return Err(IdentityError::Read(error));
         }
         Err(_) => None,
@@ -184,7 +188,7 @@ fn hash_facts(bytes: &[u8]) -> Result<[u8; 32], IdentityError> {
 }
 
 /// The built-in registries whose network ids content mods extend besides blocks.
-const REGISTRIES: [&str; 7] = [
+const REGISTRIES: [&str; 8] = [
     "minecraft:item",
     "minecraft:mob_effect",
     "minecraft:fluid",
@@ -192,6 +196,7 @@ const REGISTRIES: [&str; 7] = [
     "minecraft:menu",
     "minecraft:block_entity_type",
     "minecraft:custom_stat",
+    "minecraft:sound_event",
 ];
 
 fn parse_registries(bytes: &[u8]) -> Result<Builtin, IdentityError> {
@@ -498,4 +503,69 @@ fn custom_statistic_network_ids_join_identity() {
             r#","client:local":{"protocol_id":1},"stats:steps":{"protocol_id":2},"stats:other":{"protocol_id":3}"#,
         )
     );
+}
+
+#[cfg(test)]
+#[test]
+fn declared_sound_events_join_identity_and_require_sunrise() {
+    struct Declare;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Declare {
+        fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+            r.declare_sound_event(
+                "chime",
+                mod_api::SoundSource::Blocks,
+                mod_api::SoundEventRange::Fixed(8.0),
+            )
+            .unwrap();
+        }
+    }
+
+    let root = |label: &str, with_report: bool| {
+        let root = std::env::temp_dir().join(format!(
+            "sunrise-content-identity-sounds-{}-{label}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("facts.json"),
+            br#"{"states":[["minecraft:stone",false,false,"Block{minecraft:stone}",{"id":"minecraft:stone"}]]}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("items.json"), "{}").unwrap();
+        if with_report {
+            std::fs::write(
+                root.join("registries.json"),
+                r#"{"minecraft:sound_event":{"entries":{"minecraft:ui.button.click":{"protocol_id":0}}}}"#,
+            )
+            .unwrap();
+        }
+        root
+    };
+
+    let vanilla_root = root("vanilla", true);
+    let defaults = sunrise_world::item_defaults::read(&vanilla_root).unwrap();
+    let vanilla = identity(&vanilla_root, &defaults).unwrap();
+    std::fs::remove_dir_all(&vanilla_root).unwrap();
+
+    let mods: mod_api::Mods = vec![mod_api::ModEntry::new("demo", Box::new(Declare))].into();
+    mod_platform::testing::with_registered_mods(mods, || {
+        assert!(requires_sunrise());
+        let server_root = root("server", true);
+        let defaults = sunrise_world::item_defaults::read(&server_root).unwrap();
+        let server = identity(&server_root, &defaults).unwrap();
+        assert_ne!(server, vanilla);
+        assert_eq!(identity(&server_root, &defaults).unwrap(), server);
+        std::fs::remove_dir_all(&server_root).unwrap();
+
+        let missing = root("missing", false);
+        let defaults = sunrise_world::item_defaults::read(&missing).unwrap();
+        assert!(matches!(
+            identity(&missing, &defaults),
+            Err(IdentityError::Read(_))
+        ));
+        std::fs::remove_dir_all(&missing).unwrap();
+    })
+    .unwrap();
+    assert!(mod_api::__private::sound_event_declarations().is_empty());
 }

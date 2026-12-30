@@ -1,9 +1,4 @@
-//! A resource pack's `core/lightmap` shader (26.3's `Lightmap.render`, `RenderPipelines.LIGHTMAP`):
-//! the 16x16 light texture drawn by the pack's GLSL from the frame's `LightmapInfo`, as a pack that
-//! darkens caves or tints the night expects (wiki "Lightmaps", 1.21.11 and up). Without one the
-//! texture is computed natively ([`native_lightmap`]), or taken from the pack's custom lightmap of
-//! the world (`crate::custom_lightmap`). `Renderer::update_lightmap` is the one
-//! entry point for the frame's light texture, either way.
+//! The light texture (26.3's `Lightmap.render`): 16x16, drawn by `core/screenquad` and `core/lightmap` into 8 bits.
 
 use crate::polytone_post::ExpressionUniform;
 use std::sync::Arc;
@@ -80,48 +75,6 @@ impl LightmapInfo {
     }
 }
 
-/// The light texture `lightmap.fsh` draws for `info`, computed here: RGBA rows of sky level by
-/// block level, what the native path uploads.
-/// `lightmap.fsh`'s `notGamma` scale, its four multiplies in the shader's order: `powi(4)`
-/// squares twice and rounds differently.
-fn max_scaled(max: f32) -> f32 {
-    let inverted = 1.0 - max;
-    1.0 - inverted * inverted * inverted * inverted
-}
-
-pub(crate) fn native_lightmap(info: &LightmapInfo) -> [u8; 16 * 16 * 4] {
-    use glam::Vec3;
-    let brightness = |level: f32| level / (4.0 - 3.0 * level);
-    let mut pixels = [0u8; 16 * 16 * 4];
-    for s in 0..16 {
-        for b in 0..16 {
-            let block_level = b as f32 / 15.0;
-            let sky_level = s as f32 / 15.0;
-            let block_brightness = brightness(block_level) * info.block_factor;
-            let sky_brightness = brightness(sky_level) * info.sky_factor;
-            let mut color = Vec3::from(info.ambient_color)
-                .max(Vec3::from(info.night_vision_color) * info.night_vision);
-            color += Vec3::from(info.sky_light_color) * sky_brightness;
-            let parabolic = (2.0 * block_level - 1.0) * (2.0 * block_level - 1.0);
-            let block_color = Vec3::from(info.block_light_tint).lerp(Vec3::ONE, 0.9 * parabolic);
-            color += block_color * block_brightness;
-            // A boss bar mixes the light toward 70/60/60%.
-            color = color.lerp(color * Vec3::new(0.7, 0.6, 0.6), info.boss_darkening);
-            color -= Vec3::splat(info.darkness);
-            color = color.clamp(Vec3::ZERO, Vec3::ONE);
-            let max = color.max_element().max(1e-6);
-            let not_gamma = color * (max_scaled(max) / max);
-            color = color.lerp(not_gamma, info.brightness);
-            let i = (s * 16 + b) * 4;
-            pixels[i] = (color.x * 255.0) as u8;
-            pixels[i + 1] = (color.y * 255.0) as u8;
-            pixels[i + 2] = (color.z * 255.0) as u8;
-            pixels[i + 3] = 255;
-        }
-    }
-    pixels
-}
-
 /// A readback buffer's state.
 const IDLE: u8 = 0;
 /// The frame's commands copy the texture into it; mapped once they are submitted.
@@ -131,10 +84,7 @@ const MAPPED: u8 = 3;
 /// A readback's row: copies need 256 bytes a row, and the texture has 64.
 const ROW: u64 = 256;
 
-/// The pack-drawn texture read back for F3's lightmap chart (`Renderer::lightmap_sample`), one
-/// frame late, through two buffers in turn. It exists only while the chart is shown
-/// ([`CoreLightmap::set_readback`]): its buffers are made when the chart opens and dropped when
-/// it closes, so a chart opened again never shows a copy from before.
+/// The drawn texture read back a frame late for F3's lightmap chart, through two buffers, while the chart is shown.
 struct Readback {
     buffers: [(wgpu::Buffer, Arc<AtomicU8>); 2],
     /// The buffer this frame copies into, to be mapped once it is submitted.
@@ -142,6 +92,8 @@ struct Readback {
     /// Each buffer's copy, numbered in frame order, so the newest one wins.
     serials: [u64; 2],
     next: u64,
+    /// Copies up to this serial are of a texture the shader no longer draws: dropped unread.
+    stale: u64,
 }
 
 impl Readback {
@@ -160,16 +112,14 @@ impl Readback {
             copied: None,
             serials: [0; 2],
             next: 0,
+            stale: 0,
         }
     }
 }
 
-/// The packs' lightmap pipeline, its uniforms and, while F3 charts it, its readback.
-///
-/// It holds nothing of the level: a level change keeps it, and a pack change or reload makes a
-/// new renderer, which loads the packs' shader again (`set_lightmap_shader`).
+/// The lightmap pipeline, its uniforms and, while F3 charts it, its readback; a pack reload makes a new one.
 pub(crate) struct CoreLightmap {
-    /// Whose shader this is: a pack's override (the only kind loaded today), or vanilla's.
+    /// Whose shader this is: a pack's override, or vanilla's own.
     pub(crate) origin: ShaderOrigin,
     pipeline: wgpu::RenderPipeline,
     group: wgpu::BindGroup,
@@ -193,10 +143,11 @@ impl CoreLightmap {
         device: &wgpu::Device,
         program: &Translated,
         expressions: &[ExpressionUniform],
+        origin: ShaderOrigin,
     ) -> Result<Self, String> {
         let pipeline = crate::hud::pack_text::LIGHTMAP[0].pipeline;
         crate::core_shader::scoped(device, pipeline, || {
-            Self::made(device, program, expressions)
+            Self::made(device, program, expressions, origin)
         })
     }
 
@@ -204,6 +155,7 @@ impl CoreLightmap {
         device: &wgpu::Device,
         program: &Translated,
         expressions: &[ExpressionUniform],
+        origin: ShaderOrigin,
     ) -> Self {
         let info_binding = program
             .other
@@ -278,7 +230,7 @@ impl CoreLightmap {
             cache: None,
         });
         Self {
-            origin: ShaderOrigin::Pack,
+            origin,
             pipeline,
             group,
             uniform,
@@ -395,6 +347,13 @@ impl CoreLightmap {
         }))
     }
 
+    /// A frame the shader doesn't draw (a palette's): every copy made so far, mapped or not, is stale.
+    fn drop_copies(&mut self) {
+        if let Some(readback) = self.readback.as_mut() {
+            readback.stale = readback.next;
+        }
+    }
+
     /// The newest texture read back, into `pixels`; whether one was.
     fn collect(&self, pixels: &mut [u8; 16 * 16 * 4]) -> bool {
         let Some(readback) = &self.readback else {
@@ -406,6 +365,11 @@ impl CoreLightmap {
         for i in order {
             let (buffer, state) = &readback.buffers[i];
             if state.load(Ordering::Acquire) != MAPPED {
+                continue;
+            }
+            if readback.serials[i] <= readback.stale {
+                buffer.unmap();
+                state.store(IDLE, Ordering::Release);
                 continue;
             }
             if let Ok(range) = buffer.slice(..).get_mapped_range() {
@@ -422,20 +386,14 @@ impl CoreLightmap {
     }
 }
 
-/// Where a lightmap shader comes from: a resource pack's own `core/lightmap`, or vanilla's, the
-/// default texture drawn by shader. A pack's override draws over a custom lightmap; vanilla's is
-/// only the default, which a custom lightmap replaces.
+/// Where a lightmap shader comes from: a pack's `core/screenquad` or `core/lightmap`, or vanilla's (the default).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ShaderOrigin {
+pub enum ShaderOrigin {
     Pack,
-    #[allow(dead_code)] // The engine draws its default texture natively for now.
     Vanilla,
 }
 
-/// Where a frame's light texture comes from, in this order: a pack's override shader, the
-/// world's custom lightmap when it has one that serves the frame
-/// (`crate::custom_lightmap`), or the default texture (vanilla's shader where one is installed,
-/// else computed).
+/// Where a frame's light texture comes from, in order: a pack's shader, the world's custom lightmap, vanilla's shader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Source {
     PackShader,
@@ -444,8 +402,7 @@ pub(crate) enum Source {
 }
 
 impl Source {
-    /// The frame's source, given the installed shader's origin and the custom lightmap's
-    /// texture for the frame, which is only asked for when nothing before it wins.
+    /// The frame's source from the shader's origin; the custom lightmap's texture is asked for only when it can win.
     pub(crate) fn select(
         shader: Option<ShaderOrigin>,
         palette: impl FnOnce() -> Option<[u8; 16 * 16 * 4]>,
@@ -473,25 +430,21 @@ pub(crate) fn palette_pixels(
     lightmaps.pixels(world, &crate::custom_lightmap::Input { weather, ..input })
 }
 
-/// What drew the light texture: the native path (computed here), or a pack's shader.
+/// What drew the light texture: pixels uploaded from here (a palette, or white before a shader is set), or the shader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Drawn {
-    Native,
-    Pack,
+    Uploaded,
+    Shader,
 }
 
 impl Drawn {
-    /// What draws the frame's light texture: a pack's shader when one is loaded.
-    pub(crate) fn now(pack: bool) -> Self {
-        if pack { Self::Pack } else { Self::Native }
+    /// What draws the frame's light texture: the shader, once its pipeline is set.
+    pub(crate) fn now(shader: bool) -> Self {
+        if shader { Self::Shader } else { Self::Uploaded }
     }
 }
 
-/// The light texture's pixels F3's lightmap chart paints (RGBA rows of sky level by block level),
-/// with what drew them. The native path's are current as soon as it computes them; a
-/// pack-drawn texture's arrive through the readback a frame later, and only while the chart is
-/// open. A sample from another source than the one drawing now is never shown: after the chart
-/// closes and opens again, it paints nothing until the texture being drawn comes back.
+/// F3's lightmap chart's texture and what drew it: a sample of another source than the one drawing now is never shown.
 pub(crate) struct LightmapChart {
     pub(crate) pixels: [u8; 16 * 16 * 4],
     drawn: Option<Drawn>,
@@ -505,20 +458,20 @@ impl LightmapChart {
         }
     }
 
-    /// The native path's pixels, current at once.
-    fn native(&mut self, pixels: [u8; 16 * 16 * 4]) {
+    /// Uploaded pixels, current at once.
+    fn uploaded(&mut self, pixels: [u8; 16 * 16 * 4]) {
         self.pixels = pixels;
-        self.drawn = Some(Drawn::Native);
+        self.drawn = Some(Drawn::Uploaded);
     }
 
-    /// A pack-drawn texture read back into `pixels`.
-    fn pack_copied(&mut self) {
-        self.drawn = Some(Drawn::Pack);
+    /// A drawn texture read back into `pixels`.
+    fn copied(&mut self) {
+        self.drawn = Some(Drawn::Shader);
     }
 
-    /// The readback closed: a pack-drawn sample is no longer kept current.
-    fn forget_pack(&mut self) {
-        if self.drawn == Some(Drawn::Pack) {
+    /// The readback closed: a drawn sample is no longer kept current.
+    fn forget_drawn(&mut self) {
+        if self.drawn == Some(Drawn::Shader) {
             self.drawn = None;
         }
     }
@@ -530,70 +483,70 @@ impl LightmapChart {
     }
 }
 
-/// The lightmap pipeline for `program`, whose shader is `origin`'s; none without one or when it is past the device's
-/// limits (`sunrise_glsl::PastDeviceLimit`: the light texture is then computed natively), or the
-/// device's refusal of `LIGHTMAP`.
+/// The lightmap pipeline for `program`, or why none (no program, past the device's limits, refused): fails the reload.
 pub(super) fn lightmap_for(
     device: &wgpu::Device,
     program: Option<&Translated>,
     expressions: &[ExpressionUniform],
     origin: ShaderOrigin,
-) -> Result<Option<CoreLightmap>, String> {
+) -> Result<CoreLightmap, String> {
     let pipeline = crate::hud::pack_text::LIGHTMAP[0].pipeline;
-    (program.filter(|p| {
-        crate::core_shader::within_device_limits(
-            device,
-            p,
-            pipeline,
-            &[wgpu::TextureFormat::Rgba8Unorm],
-        )
-    }))
-    .map(|p| {
-        CoreLightmap::new(device, p, expressions).map(|mut core| {
-            core.origin = origin;
-            core
-        })
-    })
-    .transpose()
+    let program = program.ok_or_else(|| format!("{pipeline}: no lightmap shader"))?;
+    let targets = [wgpu::TextureFormat::Rgba8Unorm];
+    if let Some(past) = program.past_device_limit(&device.limits(), &targets) {
+        return Err(format!("{pipeline}: {past}"));
+    }
+    CoreLightmap::new(device, program, expressions, origin)
 }
 
-/// The renderer's light texture: the pack's shader draws it, or it is computed here.
+/// The renderer's light texture: the lightmap shader draws it, unless a custom lightmap's palette replaces it.
 impl super::Renderer {
-    /// The resource packs' `core/lightmap` (`HudAtlas::lightmap_shader`), or the native one.
-    /// The pipeline is built here: the backend's refusal of it, a pipeline vanilla requires, is
-    /// returned and fails the pack reload. Unlike the sky's and the block outline's, a pack's lightmap is kept
-    /// on a frame of linear light (docs/hdr-passes.md): it draws the 8-bit light texture, never
-    /// the frame, and the world's shaders read that texture the same way under either encoding
-    /// (they decode their result at the end, `linear_blend`), as they do the native one.
+    /// The lightmap shader, the game's own or a pack's (`origin`); a pipeline that can't be built fails the reload.
     pub fn set_lightmap_shader(
         &mut self,
         program: Option<&Translated>,
         expressions: &[ExpressionUniform],
+        origin: ShaderOrigin,
     ) -> Result<(), String> {
-        // The packs' program: today only a pack's own override reaches here.
-        let origin = ShaderOrigin::Pack;
-        self.core_lightmap = lightmap_for(&self.device, program, expressions, origin)?;
+        let core = lightmap_for(&self.device, program, expressions, origin)?;
+        match core.origin {
+            ShaderOrigin::Vanilla => {
+                log::info!("the light texture is drawn by vanilla's lightmap shader")
+            }
+            ShaderOrigin::Pack => {
+                log::info!("the light texture is drawn by a resource pack's lightmap shader")
+            }
+        }
+        self.core_lightmap = Some(core);
         self.lightmap_uploaded = false;
         Ok(())
     }
 
-    /// Whether F3's lightmap chart is shown (the game's `debug_shows_lightmap`): only then is a
-    /// pack-drawn light texture read back for it (`lightmap_sample`). Without a pack's shader it
-    /// does nothing: the native pixels are there already.
+    /// The game's own lightmap shader from its resources `game`, for a renderer made without the menu bundle's atlas; one it can't read or build is an error.
+    pub fn set_game_lightmap_shader(
+        &mut self,
+        game: &crate::resource_source::ResourceSource,
+    ) -> Result<(), String> {
+        let (program, expressions) = crate::hud::pack_text::game_lightmap(game)
+            .map_err(|refused| refused.to_string())?
+            .unzip();
+        let expressions = expressions.unwrap_or_default();
+        self.set_lightmap_shader(program.as_deref(), &expressions, ShaderOrigin::Vanilla)
+    }
+
+    /// Whether F3's lightmap chart is shown (`debug_shows_lightmap`): only then is the texture read back.
     pub fn set_lightmap_readback(&mut self, on: bool) {
         if let Some(core) = self.core_lightmap.as_mut() {
             core.set_readback(&self.device, on);
             if !on {
-                self.lightmap_chart.forget_pack();
+                self.lightmap_chart.forget_drawn();
             }
         }
     }
 
-    /// The light texture's pixels for F3's lightmap chart, RGBA rows of sky level by block
-    /// level: none until the texture drawn now has been read (`LightmapChart`).
+    /// F3's chart's RGBA pixels, rows of sky level by block level: none until the texture drawn now is read back.
     pub fn lightmap_sample(&self) -> Option<&[u8; 16 * 16 * 4]> {
-        // With a custom lightmap, what drew the last frame's texture (a palette goes up as
-        // pixels even with a shader installed); without, what draws it now.
+        // With a custom lightmap, what drew the last frame (a palette uploads even over a shader); else what draws now.
         let drawing = if self.custom_lightmap.is_some() {
             self.lightmap_drawn
         } else {
@@ -602,9 +555,7 @@ impl super::Renderer {
         self.lightmap_chart.shown(drawing)
     }
 
-    /// The frame's light texture (`LightmapRenderStateExtractor.extract`, then
-    /// `Lightmap.render`): a pack's `core/lightmap` draws it from the frame's `LightmapInfo`,
-    /// or its pixels are computed and uploaded when they change.
+    /// The frame's light texture (`Lightmap.render`): the shader draws it, or a palette goes up when it changes.
     pub(super) fn update_lightmap(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -652,25 +603,28 @@ impl super::Renderer {
         {
             core.upload(&mut self.uploads, encoder, globals, &info);
             if core.collect(&mut self.lightmap_chart.pixels) {
-                self.lightmap_chart.pack_copied();
+                self.lightmap_chart.copied();
             }
             core.draw(encoder, &self.lightmap, &self.lightmap_view);
-            // The native pixels go up again when the pack's shader stops drawing.
+            // Pixels go up again when the shader stops drawing.
             self.lightmap_uploaded = false;
             if self.custom_lightmap.is_some() {
-                self.lightmap_drawn = Drawn::Pack;
+                self.lightmap_drawn = Drawn::Shader;
             }
             return;
         }
-        // A palette or the computed texture goes up as pixels: the chart reads them at once.
-        if self.custom_lightmap.is_some() {
-            self.lightmap_drawn = Drawn::Native;
+        // The shader's copies still on their way are of a texture this frame replaces.
+        if let Some(core) = self.core_lightmap.as_mut() {
+            core.drop_copies();
         }
-        let pixels = palette.unwrap_or_else(|| native_lightmap(&info));
-        // The lightmap changes with the time of day, flicker and effects,
-        // not every frame: upload only what differs from the texture.
+        // A palette, or white without a shader, goes up as pixels: the chart reads them at once.
+        if self.custom_lightmap.is_some() {
+            self.lightmap_drawn = Drawn::Uploaded;
+        }
+        let pixels = palette.unwrap_or([255; 16 * 16 * 4]);
+        // A palette changes with the time of day, not every frame: upload only what differs.
         if pixels == self.lightmap_chart.pixels && self.lightmap_uploaded {
-            self.lightmap_chart.native(pixels);
+            self.lightmap_chart.uploaded(pixels);
             return;
         }
         self.uploads.texture(
@@ -685,7 +639,7 @@ impl super::Renderer {
             16,
             &pixels,
         );
-        self.lightmap_chart.native(pixels);
+        self.lightmap_chart.uploaded(pixels);
         self.lightmap_uploaded = true;
     }
 }

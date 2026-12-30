@@ -144,7 +144,7 @@ fn decode_iterative<L: HolderLookup<E> + ?Sized, E: From<String>>(
     active: &[(Identifier, DatapackValue)],
 ) -> Result<Vec<L::Id>, E> {
     let element = |value: &Value| match value {
-        Value::String(name) if !name.starts_with('#') => lookup.entry(name),
+        Value::String(name) if !name.starts_with('#') => lookup.entry(&qualify_id(name)),
         Value::Object(_) => {
             inline.ok_or_else(|| format!("not a {} holder", lookup.what()))?(value).map(|v| vec![v])
         }
@@ -158,7 +158,7 @@ fn decode_iterative<L: HolderLookup<E> + ?Sized, E: From<String>>(
         match frame {
             Frame::Eval(value) => match value {
                 Value::String(name) if name.starts_with('#') => {
-                    results.push(unique(lookup.tag(&name[1..])?));
+                    results.push(unique(lookup.tag(&qualify_id(&name[1..]))?));
                 }
                 Value::Array(list) => {
                     let mut out = Vec::new();

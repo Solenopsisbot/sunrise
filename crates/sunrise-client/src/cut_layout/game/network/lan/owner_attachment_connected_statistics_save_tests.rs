@@ -270,6 +270,44 @@ mod connected_statistics_save_tests {
 #[cfg(test)]
 mod connected_statistics_save_exclusion_tests {
 
+    /// A fake player a mod made under a real player's UUID (#8320): `save-all` leaves that
+    /// player's statistics file alone, as NeoForge's `FakePlayer` is in no `PlayerList`.
+    #[test]
+    #[ignore = "daily"]
+    fn a_fake_players_record_writes_no_statistics_file() {
+        let mut resources = None;
+        let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
+        let game = fixture.game_mut();
+        game.with_turn(|game, lp| {
+            let _rx = sunrise_gameplay::game::server_side::lan::world_spawn_sync_tests::host_for(
+                game, lp,
+            );
+            let scratch = tempfile::tempdir().unwrap();
+            game.server
+                .session
+                .install_fixture_root(scratch.path().join("stats-fake"));
+            std::fs::create_dir_all(game.server.session.fixture_root_path()).unwrap();
+            let path = sunrise_gameplay::game::server_side::stats::player_json(
+                &game.server.session.fixture_root_path(),
+                "stats",
+                [0, 0, 0, 1],
+            );
+            let mut host = game.server.lan.take().unwrap();
+            host.hub.guests.update(0, |guest| {
+                guest.placed = true;
+                guest.kind = sunrise_sim::lan::guest::GuestKind::Fake;
+            });
+            game.save_connected_guest_statistics(&host);
+            assert!(!path.exists(), "a fake player writes no statistics file");
+            host.hub.guests.update(0, |guest| {
+                guest.kind = sunrise_sim::lan::guest::GuestKind::Network
+            });
+            game.save_connected_guest_statistics(&host);
+            assert!(path.exists(), "the same guest, connected, is saved");
+            game.server.lan = Some(host);
+        });
+    }
+
     /// Source controls for the bounded eligibility gates; these excluded
     /// guests are not counted as successfully saved players. A placed guest of an
     /// integrated server is saved, as on a dedicated one (#5780).

@@ -11,6 +11,8 @@ mod fluid;
 mod leaf_culling;
 mod lighting;
 mod mod_geometry;
+#[cfg(test)]
+pub(crate) use mod_geometry::pack_vertices as pack_mod_quad_vertices;
 mod mod_tint;
 pub mod packed;
 pub mod part_tables;
@@ -1772,6 +1774,10 @@ mod reuse_tests;
 mod tint_tests;
 /// Set on a terrain vertex's sprite layer when its texture alpha must be ignored.
 pub const OPAQUE_LAYER: u16 = 1 << 15;
+/// Set on a translucent terrain vertex's sprite layer when its vertex colour's alpha
+/// multiplies the sprite's opacity (mod section quads) rather than carrying emission or
+/// fluid-face flags. Shares bit 15 with [`OPAQUE_LAYER`], which is solid-only.
+pub const VERTEX_ALPHA_LAYER: u16 = 1 << 15;
 /// The bits of `TerrainVertex::color`'s alpha byte that hold how brightly its face shines
 /// in HDR output (`gfx/hdr.rs`): 15 minus the tier, plus 4 for one that shines all over
 /// (`WHOLE`), so the usual 0xFF means none. The byte's high nibble carries the fluid face

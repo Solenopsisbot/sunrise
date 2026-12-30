@@ -23,11 +23,7 @@ pub fn json_to_nbt(v: &Value) -> Tag {
 
 /// Like [`json_to_nbt`], leaves mixed translation arguments intact so the NBT writer wraps non-compounds under the empty key exactly once.
 pub fn component_nbt(v: &Value) -> Tag {
-    match v {
-        Value::Array(a) => Tag::List(a.iter().map(component_nbt).collect()),
-        Value::Object(o) => Tag::compound(o.iter().map(|(k, v)| (k.as_str(), component_nbt(v)))),
-        other => json_to_nbt(other),
-    }
+    json_to_nbt(v)
 }
 
 #[cfg(test)]
@@ -57,6 +53,14 @@ mod tests {
             panic!("no arguments: {tag:?}");
         };
         assert_eq!(args[0], Tag::Int(1));
+        assert_eq!(
+            args[1].get("text"),
+            Some(&Tag::String(JavaString::from("Raw Iron")))
+        );
+        assert_eq!(
+            args[2].get("text"),
+            Some(&Tag::String(JavaString::from("Tester")))
+        );
         // Read back as ListTag.addAndUnwrap does: a wrapper wrapped twice stays a compound.
         let bytes = write_network(&tag, Limits::default()).unwrap();
         assert_eq!(read_network(&bytes, Limits::default()).unwrap().0, tag);

@@ -2360,6 +2360,10 @@ impl crate::game::ServerGame<'_> {
         use mod_api::{CommandArgument, CommandArgumentValue as Value};
         let mut arguments = Vec::with_capacity(context.args.len());
         for argument in context.args {
+            let position = match &argument.value {
+                Arg::Coords(coordinates) => self.resolve_coords(lp, coordinates),
+                _ => [0.0; 3],
+            };
             let ty = parsed_type(&self.common.ui.dispatcher.0, &context.nodes, argument.range);
             let value = match argument.value {
                 value if matches!(ty, Some(ArgType::GameProfile)) => {
@@ -2431,7 +2435,7 @@ impl crate::game::ServerGame<'_> {
                 other => self.resolve_client_safe_argument(
                     ty,
                     other,
-                    |coordinates| self.resolve_coords(lp, coordinates),
+                    |_| position,
                     self.source_rotation(lp),
                 )?,
             };

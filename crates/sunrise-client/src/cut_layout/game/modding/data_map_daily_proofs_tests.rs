@@ -429,7 +429,7 @@ fn failed_reload_leaves_server_and_client_data_maps_unchanged() {
                 &pack.join("data/proof/proof/proof_spell/spark.json"),
                 "{bad json",
             );
-            assert!(!server.run_command(slp, "reload"));
+            assert!(server.reload_refused_by(slp, "reload"));
 
             for _ in 0..10 {
                 pump_once(server, slp, client, clp);

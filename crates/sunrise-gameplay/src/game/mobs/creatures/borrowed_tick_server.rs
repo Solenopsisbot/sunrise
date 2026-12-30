@@ -698,17 +698,20 @@ pub(super) fn base_bits_eq(a: &EntityBase, b: &EntityBase) -> bool {
         && a.removal() == b.removal()
 }
 
+/// Whether a turn that ended at `to` has a position to write: other bits than the stored one, or a box holding a `-0.0`.
+pub(in crate::game) fn needs_move(edit: &ServerEdit<'_>, key: EntityKey, to: Vec3) -> bool {
+    edit.base(key)
+        .is_none_or(|stored| !vec3_bits_eq(stored.position(), to))
+        || edit.view().bounds(key).is_some_and(aabb_has_neg_zero)
+}
+
 /// Writes a turn's working `base` over mob `key`'s stored one: its position, then the base fields a turn moves.
 pub(in crate::game) fn write_turn_base(
     edit: &mut ServerEdit<'_>,
     key: EntityKey,
     base: &EntityBase,
 ) {
-    let needs_move = edit
-        .base(key)
-        .is_none_or(|stored| !vec3_bits_eq(stored.position(), base.position()))
-        || edit.view().bounds(key).is_some_and(aabb_has_neg_zero);
-    if needs_move {
+    if needs_move(edit, key, base.position()) {
         let _ = edit.set_position(ServerOccupant::Entity(key), base.position());
     }
     if let Some((mut actor, _)) = edit.turn_view(key) {
@@ -947,6 +950,8 @@ fn refreshes_selection(pause: Option<&Pause>) -> bool {
         pause,
         Some(
             Pause::AfterDamage(_)
+                | Pause::ModEffect { .. }
+                | Pause::RunningEffects { .. }
                 | Pause::Equipment { .. }
                 | Pause::RegisterBehaviors { .. }
                 | Pause::Stab { .. }
@@ -1395,7 +1400,7 @@ impl crate::game::ServerGame<'_> {
         m: &Mob,
     ) -> (&'static str, u32) {
         let (damage_type, attacker) = match m.last_damage {
-            Some((d, _)) => (source_damage_type(d), d.attacker),
+            Some(hit) => (source_damage_type(hit.damage), hit.damage.attacker),
             None => ("minecraft:generic", None),
         };
         let attacker = match attacker {
@@ -1632,7 +1637,31 @@ impl crate::game::ServerGame<'_> {
         let mut rows = LentMobs::owned(column, &lp.common.lv.store);
         let outcome =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self, lp, &mut rows)));
-        let (column, working) = rows.into_parts();
+        let parts = rows.into_parts();
+        self.end_lending(lp, parts, outcome)
+    }
+
+    /// [`Self::with_lent_mobs`] for an `f` that needs only the rows: each is read from the store
+    /// where it stands, so nothing is copied for the mobs `f` never writes.
+    pub(in crate::game) fn with_lent_mob_rows<R>(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        f: impl FnOnce(&mut LentMobs<'_>) -> R,
+    ) -> R {
+        let column = std::mem::take(&mut lp.common.lv.bodies.mobs);
+        let mut rows = LentMobs::over(column, &lp.common.lv.store);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut rows)));
+        let parts = rows.into_parts();
+        self.end_lending(lp, parts, outcome)
+    }
+
+    /// Returns the lent rows, then what the lending gave or its panic.
+    fn end_lending<R>(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        (column, working): (SlotColumn<Mob>, Working),
+        outcome: std::thread::Result<R>,
+    ) -> R {
         self.return_lent_mobs(lp, column, working, None);
         match outcome {
             Ok(result) => result,
@@ -2390,6 +2419,17 @@ impl crate::game::ServerGame<'_> {
         let was_removed = rows.row(key).is_some_and(|r| r.is_removed());
         let progress =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match st.resume.take() {
+                Some(Pause::RunningEffects { known_speed, .. }) => {
+                    sunrise_sim::mobs::riders::resume_after_running_effects(
+                        &mut *rows,
+                        key,
+                        &w,
+                        &mut *level,
+                        known_speed,
+                        &mut st.events,
+                        &mut st.movement,
+                    )
+                }
                 Some(Pause::Breathing { air, known_speed }) => {
                     sunrise_sim::mobs::riders::resume_after_breathing(
                         &mut *rows,
@@ -2431,15 +2471,17 @@ impl crate::game::ServerGame<'_> {
                         &mut st.movement,
                     )
                 }
-                Some(Pause::AfterDamage(damage)) => sunrise_sim::mobs::riders::resume_after_damage(
-                    &mut *rows,
-                    key,
-                    &w,
-                    &mut *level,
-                    damage,
-                    &mut st.events,
-                    &mut st.movement,
-                ),
+                Some(Pause::AfterDamage(damage) | Pause::ModEffect { resume: damage, .. }) => {
+                    sunrise_sim::mobs::riders::resume_after_damage(
+                        &mut *rows,
+                        key,
+                        &w,
+                        &mut *level,
+                        damage,
+                        &mut st.events,
+                        &mut st.movement,
+                    )
+                }
                 Some(Pause::Breeding { resume, .. }) => {
                     sunrise_sim::mobs::riders::resume_after_birth(
                         &mut *rows,
@@ -2825,6 +2867,9 @@ impl crate::game::ServerGame<'_> {
                 Pause::Drink { stack, .. } => {
                     self.finish_mob_drink(lp, id, stack);
                 }
+                Pause::RunningEffects { pos, state, .. } => {
+                    self.mob_running_effects(lp, key, id, *pos, *state)
+                }
                 Pause::Breathing { air, .. } => {
                     st.air_answer = self.ask_mob_breath(lp, air);
                 }
@@ -2837,6 +2882,11 @@ impl crate::game::ServerGame<'_> {
                 Pause::Breeding { event, .. } => {
                     if let Some(event) = event.take() {
                         self.deliver_breed(lp, *event, true);
+                    }
+                }
+                Pause::ModEffect { request, resume } => {
+                    if let Some(answer) = self.answer_mob_mod_effect(lp, key, *request) {
+                        resume.answer_effect(*request, answer);
                     }
                 }
                 Pause::AfterDamage(_) => {
@@ -2864,6 +2914,36 @@ impl crate::game::ServerGame<'_> {
                 }
                 Pause::Stab { events: raised } => {
                     let stabs = st.events.split_off(st.events.len() - *raised);
+                    // `tick_until_pause` runs pre-tick and baseTick before `update_using_item`
+                    // can pause for a stab. Their earlier sounds (including saved hurt sounds,
+                    // species pre-tick sounds, and ambient) must precede the stab; leave all
+                    // non-sound events at their existing delivery point.
+                    let mut index = 0;
+                    while index < st.events.len() {
+                        if !matches!(
+                            &st.events[index],
+                            MobEvent::Sound(..) | MobEvent::SoundId(..)
+                        ) {
+                            index += 1;
+                            continue;
+                        }
+                        let sound = st.events.remove(index);
+                        if index < st.resume_from {
+                            st.resume_from -= 1;
+                        }
+                        if index < st.brain_from {
+                            st.brain_from -= 1;
+                        }
+                        match sound {
+                            MobEvent::Sound(name, at, volume, pitch) => {
+                                self.server_play_sound(&full_id(name), at, volume, pitch);
+                            }
+                            MobEvent::SoundId(name, at, volume, pitch) => {
+                                self.server_play_sound(&name, at, volume, pitch);
+                            }
+                            _ => unreachable!("only sound events are removed before a stab"),
+                        }
+                    }
                     for delivery in route_stab_events(stabs, st.resume_guest, &st.guest_ids, id) {
                         match delivery {
                             StabDelivery::Host(event) => {
@@ -3320,6 +3400,32 @@ impl mod_api::InsideEntityAccess for GameMobInsideAccess<'_, '_> {
         )
     }
 
+    /// The lava burn of a lent mob: skips fire-immune mobs, deals 4.0 `minecraft:lava` damage, and plays the burn sound on the mob's sound source unless silent.
+    #[inline]
+    fn lava_hurt(&mut self) -> bool {
+        if !self.mob().is_some_and(|m| !m.fire_immune())
+            || !self.hurt_with_source("minecraft:lava", 4.0, None, None)
+        {
+            return false;
+        }
+        if let Some(at) = self.base().map(|b| b.position().components())
+            && !mob_synced_ref(&self.lp.common.lv.store, self.key).is_some_and(MobSyncedRef::silent)
+            && let Some(m) = self.mob_mut()
+        {
+            let source = crate::game::server_side::native_entity_sounds::mob_sound_source(m);
+
+            let pitch = 2.0 + m.random.next_float() * 0.4;
+            self.game.server_play_sound_on(
+                source.index(),
+                "minecraft:entity.generic.burn",
+                at,
+                0.4,
+                pitch,
+            );
+        }
+        true
+    }
+
     #[inline]
     fn set_block(&mut self, pos: [i32; 3], state: mod_api::BlockState) -> bool {
         use sunrise_gameplay_common::game::api_values::TryIntoEngine as _;
@@ -3411,17 +3517,7 @@ impl mod_api::InsideEntityAccess for GameMobInsideAccess<'_, '_> {
                 self.hurt_with_source("minecraft:in_fire", damage, None, None);
             }
             mod_api::__private::BuiltinInsideAction::LavaHurt => {
-                if self.mob().is_some_and(|m| !m.fire_immune())
-                    && self.hurt_with_source("minecraft:lava", 4.0, None, None)
-                    && let Some(at) = self.base().map(|b| b.position().components())
-                    && !mob_synced_ref(&self.lp.common.lv.store, self.key)
-                        .is_some_and(MobSyncedRef::silent)
-                    && let Some(m) = self.mob_mut()
-                {
-                    let pitch = 2.0 + m.random.next_float() * 0.4;
-                    self.game
-                        .server_play_sound("minecraft:entity.generic.burn", at, 0.4, pitch);
-                }
+                self.lava_hurt();
             }
         }
     }

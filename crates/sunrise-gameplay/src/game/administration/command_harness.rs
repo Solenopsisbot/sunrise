@@ -13,6 +13,7 @@
 //! blocks by dimension, block and gravity.
 use crate::game::ServerGame;
 use crate::game::server_side::admission::{ArgumentUse, DimArg, HarnessText, LevelChoice};
+use crate::game::server_side::lan_crafting::conn_player;
 use crate::game::server_side::levels::LevelId;
 use serde_json::{Value, json};
 use std::{
@@ -205,6 +206,23 @@ impl ServerGame<'_> {
         })
     }
 
+    /// The owner's connection and the id of the window it has open, a lectern's too; 0 for none.
+    fn harness_owner_window(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+    ) -> Result<(u32, i32)> {
+        let (conn, _, window) = self.harness_owner_menu(lp)?;
+        if window != 0 {
+            return Ok((conn, window));
+        }
+        self.harness_in_owner_level(lp, |g, lp| {
+            let host = g.server.lan.as_ref().ok_or("window state: no hub")?;
+            let lectern = conn_player(&g.server.players, &lp.pl, host, conn)
+                .and_then(|player| player.lectern.as_ref());
+            Ok((conn, lectern.map_or(0, |lectern| lectern.window)))
+        })
+    }
+
     /// The player's portal process finished in the nether portal it stands
     /// in (the oracle's player is not ticked, so neither is the wait).
     fn harness_portal(&mut self, lp: &mut crate::game::server_side::ServerTurn) -> Result<()> {
@@ -361,6 +379,12 @@ impl ServerGame<'_> {
             std::thread::sleep(Duration::from_millis(2));
         }
     }
+    /// A server tick that never advances the world, with the chunk sends a paused server holds back: the harness's own player needs them to join.
+    fn harness_paused_tick(&mut self, lp: &mut crate::game::server_side::ServerTurn) -> Result<()> {
+        self.tick_server(lp, true)?;
+        let dim = lp.common.lv.dim();
+        self.send_lan_chunk_batches(lp, &[dim])
+    }
     pub(in crate::game::server_side) fn run_command_harness(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -381,7 +405,7 @@ impl ServerGame<'_> {
             .as_ref()
             .is_some_and(|h| h.hub.guests.iter().any(|g| g.placed && g.loaded))
         {
-            self.tick_server(lp, true)?;
+            self.harness_paused_tick(lp)?;
             if Instant::now() > deadline {
                 return Err("command harness: owner did not connect".into());
             }
@@ -961,7 +985,7 @@ impl ServerGame<'_> {
                 "settle" => {
                     // Finish portal arrivals using connection-only passes too.
                     while !self.server.server_trips.is_empty() {
-                        self.tick_server(lp, true)?;
+                        self.harness_paused_tick(lp)?;
                         if Instant::now() > deadline {
                             return Err("command harness: portal did not arrive".into());
                         }
@@ -1115,6 +1139,29 @@ impl ServerGame<'_> {
                                 },
                             ),
                         );
+                        Ok(())
+                    })?;
+                }
+                "entity_interact" => {
+                    // The owner's real Interact packet on any entity, by UUID.
+                    let uuid = op["uuid"].as_str().ok_or("entity click: missing UUID")?;
+                    let uuid = u128::from_str_radix(&uuid.replace('-', ""), 16)?;
+                    let (conn, ..) = self.harness_owner_menu(lp)?;
+                    self.harness_in_owner_level(lp, |g, lp| -> Result<()> {
+                        let store = &lp.common.lv.store;
+                        let id = (store.by_uuid(uuid))
+                            .and_then(|occupant| store.base(occupant.entity_key()?))
+                            .ok_or("entity click: missing entity")?
+                            .id
+                            .get();
+                        let packet = sunrise_protocol::packets::play::Interact {
+                            id: id as i32,
+                            hand: i32::from(op["off_hand"] == true),
+                            location: [0.0; 3],
+                            secondary: false,
+                        };
+                        let packet = sunrise_protocol::packets::play::Serverbound::Interact(packet);
+                        g.lan_guest_packet(lp, conn, packet);
                         Ok(())
                     })?;
                 }
@@ -1509,6 +1556,13 @@ impl ServerGame<'_> {
                         out.push('\n');
                     }
                 }
+                "window_state" => {
+                    let (_, window) = self.harness_owner_window(lp)?;
+                    let record = json!({"cmd": format!("#window_state {}", op["label"].as_str().unwrap_or("")),
+                        "messages": [], "results": [], "state": {"window": window}});
+                    out.push_str(&record.to_string());
+                    out.push('\n');
+                }
                 "menu_state" => {
                     let (_, own_slots, _) = self.harness_owner_menu(lp)?;
                     let record = json!({"cmd": format!("#menu_state {}", op["label"].as_str().unwrap_or("")),
@@ -1517,7 +1571,7 @@ impl ServerGame<'_> {
                     out.push('\n');
                 }
                 "close_menu" => {
-                    let (conn, _, window) = self.harness_owner_menu(lp)?;
+                    let (conn, window) = self.harness_owner_window(lp)?;
                     self.harness_in_owner_level(lp, |g, lp| -> Result<()> {
                         g.lan_guest_packet(
                             lp,

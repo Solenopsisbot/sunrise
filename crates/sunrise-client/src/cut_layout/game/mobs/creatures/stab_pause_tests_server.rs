@@ -144,6 +144,65 @@ fn a_mob_stab_slows_the_attacker_before_it_moves() {
     );
 }
 
+/// `Mob.baseTick` plays the attacker's ambient sound before `LivingEntity` settles its spear stab.
+#[test]
+#[ignore = "daily"]
+fn a_mob_ambient_sound_precedes_its_spear_stab_hurt_sound() {
+    in_own_process(
+        "cut_layout::game::server_side::creatures_server::borrowed_tick::stab_pause_tests::a_mob_ambient_sound_precedes_its_spear_stab_hurt_sound",
+        || {
+            crate::game::api_values::install_test_platform();
+            with_stab_world(|game| {
+                game.with_turn(|game, lp| {
+                    let (attacker_base, mut attacker, attacker_synced) = charging_zombie(game, 0.1);
+                    attacker.ambient_timer = 1000;
+                    let (target_base, target, mut target_synced) =
+                        floating(game, 72, "minecraft:villager", Vec3::new(0.5, 80.0, 2.1));
+                    target_synced.set_no_ai(true);
+                    game.admit_new_mob_with_synced(
+                        lp,
+                        attacker_base,
+                        ColdBase::new(),
+                        attacker,
+                        &attacker_synced,
+                    );
+                    game.admit_new_mob_with_synced(
+                        lp,
+                        target_base,
+                        ColdBase::new(),
+                        target,
+                        &target_synced,
+                    );
+
+                    game.start_audio_capture();
+                    game.tick_mobs(lp).unwrap();
+                    let sounds: Vec<_> = std::mem::take(&mut game.server.pending_sounds)
+                        .into_iter()
+                        .map(|sound| sound.event)
+                        .filter(|event| {
+                            matches!(
+                                event.as_str(),
+                                "minecraft:entity.zombie.ambient"
+                                    | "minecraft:entity.villager.hurt"
+                            )
+                        })
+                        .collect();
+                    game.stop_audio_capture();
+
+                    assert_eq!(
+                        sounds,
+                        [
+                            "minecraft:entity.zombie.ambient".to_owned(),
+                            "minecraft:entity.villager.hurt".to_owned()
+                        ],
+                        "the server's outgoing sound queue preserves ambient-before-stab order"
+                    );
+                });
+            });
+        },
+    );
+}
+
 /// Hears a stab's dismount of villager 72 and the travels of zombie 71, and discards the zombie
 /// from that dismount's `entity_mount` when `discard`.
 struct DiscardOnDismount {

@@ -814,4 +814,57 @@ mod tests {
             })
         });
     }
+
+    /// `ClientLevel.playPlayerSound`: an `EntityBoundSoundInstance` on the local player, which
+    /// follows it while it plays, seeded by one `ClientLevel.random.nextLong()`.
+    #[test]
+    #[ignore = "daily"]
+    fn a_queued_player_sound_follows_the_local_player() {
+        use sunrise_core::geometry::Vec3;
+        use sunrise_core::random::{LegacyRandom, RandomSource as _};
+
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            game.with_here(|game, lp| {
+                let _server = super::super::native_client_session::tests::logged_client(game, lp);
+                lp.common
+                    .pl
+                    .player
+                    .set_live(sunrise_sim::motion::PlayerMotion::new(
+                        game.common.motion,
+                        Vec3::new(1.0, 64.0, 1.0),
+                    ));
+                game.client.audio.0.engine.loaded = true;
+                *game.client.particles.0.level_random() = LegacyRandom::new(0x1111_2222);
+                let mut level = LegacyRandom::new(0x1111_2222);
+                let seeds = game.client.audio.0.sound_seed_random().state();
+
+                let source = SoundSource::Ambient.index();
+                let event = "minecraft:block.dry_grass.ambient";
+                game.client
+                    .particles
+                    .0
+                    .play_player_sound(event, source, 1.0, 1.0);
+                let seed = level.next_long();
+                assert_eq!(game.client.particles.0.player_sounds[0].seed, seed);
+                lp.common.pl.player.as_mut().unwrap().position.x = 3.0;
+                game.tick_particle_engine(lp);
+                assert!(game.client.particles.0.player_sounds.is_empty());
+                assert_eq!(game.client.audio.0.heard.get(event), Some(&1));
+                assert_eq!(
+                    game.client.particles.0.level_random().state(),
+                    level.state()
+                );
+                assert_eq!(game.client.audio.0.sound_seed_random().state(), seeds);
+
+                let bound = game.client.audio.0.engine.bound_entities();
+                assert_eq!(bound.len(), 1);
+                let player = game.client.remote.as_ref().unwrap().entity_id as u32;
+                assert_eq!(bound[0].id, player);
+                assert_eq!(bound[0].state().position, [3.0, 64.0, 1.0]);
+                lp.common.pl.player.as_mut().unwrap().position.x = 9.0;
+                game.tick_sound_engine(lp);
+                assert_eq!(bound[0].state().position, [9.0, 64.0, 1.0]);
+            })
+        });
+    }
 }

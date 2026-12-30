@@ -11,7 +11,7 @@ fn brewing(speed: Tag) -> f32 {
         ("z", Tag::Int(0)),
         ("speed_multiplier", speed),
     ]);
-    let (_, model) = decode_block_entity(&tag).unwrap();
+    let (_, model) = decode_block_entity(&tag, &Default::default()).unwrap();
     let BlockEntity::Brewing(stand) = model else {
         panic!("a brewing stand");
     };

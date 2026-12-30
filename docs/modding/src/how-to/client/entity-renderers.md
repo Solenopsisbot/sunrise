@@ -44,12 +44,13 @@ impl EntityRenderer for Bolt {
 | `size` | The bounding box's width and height, in blocks. |
 | `eye_height` | The eye height above `position[1]`, in blocks. |
 | `distance_to_camera_sq` | The squared distance from `position` to the active view's camera. |
-| `living` | A living entity's own frame (`LivingRenderState`, below); none for any other entity. |
-| `tnt_fuse` | Primed TNT's remaining fuse, in ticks, as vanilla draws it (`fuse - partial + 1`); none for any other entity. |
-| `orb_value` | An experience orb's value (`ExperienceOrb.DATA_VALUE`); none for any other entity. |
-| `painting` | A painting's own frame (`PaintingRenderState`, below); none for any other entity. |
-| `item_frame` | An item frame or glow item frame's own frame (`ItemFrameRenderState`, below); none for any other entity. |
-| `attachments` | A general entity's frozen synced attachments (below); none for other entity families. |
+| `payload` | The entity family's payload, one family per state; read it through the family getters below. |
+| `living()` | A living entity's own frame (`LivingRenderState`, below); none for any other entity. |
+| `tnt_fuse()` | Primed TNT's remaining fuse, in ticks, as vanilla draws it (`fuse - partial + 1`); none for any other entity. |
+| `orb_value()` | An experience orb's value (`ExperienceOrb.DATA_VALUE`); none for any other entity. |
+| `painting()` | A painting's own frame (`PaintingRenderState`, below); none for any other entity. |
+| `item_frame()` | An item frame or glow item frame's own frame (`ItemFrameRenderState`, below); none for any other entity. |
+| `attachments()` | A general entity's frozen synced attachments (below); none for other entity families. |
 
 The pose stack starts at the entity's interpolated position, in blocks, and is not turned. `draw`
 also has the partial tick, the game time and the entity's light. What `submit` draws replaces the
@@ -83,7 +84,7 @@ impl EntityRenderer for Missile {
         entity: &EntityRenderState,
         draw: &mut dyn BlockEntityDrawContext,
     ) -> Result<(), String> {
-        let fuel = match &entity.attachments {
+        let fuel = match entity.attachments() {
             Some(snapshot) => snapshot.get(&self.fuel).map_err(|error| format!("{error:?}"))?,
             None => None,
         };
@@ -118,7 +119,7 @@ position.
 
 ### A living entity's frame
 
-A living entity's state has `living: Some(LivingRenderState)`, NeoForge's `LivingEntityRenderState`
+A living entity's payload holds a `LivingRenderState`, NeoForge's `LivingEntityRenderState`
 under the same names. Angles are in degrees, interpolated to the frame.
 
 | `LivingRenderState` | Meaning |
@@ -134,7 +135,7 @@ under the same names. Angles are in degrees, interpolated to the frame.
 
 ### A painting's frame
 
-A painting's state has `painting: Some(PaintingRenderState)`. `yaw` is
+A painting's payload holds a `PaintingRenderState`. `yaw` is
 `Direction.get2DDataValue * 90` (0 is south, 90 west), and `pitch` is 0; they are the painting's
 current facing, not interpolated (it has no previous rotation). `age` is the unsaved
 `Entity.tickCount` plus the partial tick. The pose stack starts at the hanging entity's position
@@ -149,7 +150,7 @@ The variant id (`minecraft:kebab`) is not in the state: a frame allocates nothin
 that needs the variant reads it in a hook and keeps what it read.
 ### An item frame's frame
 
-An item frame or glow item frame's state has `item_frame: Some(ItemFrameRenderState)`. `yaw` and
+An item frame or glow item frame's payload holds an `ItemFrameRenderState`. `yaw` and
 `pitch` follow `ItemFrame.setDirection`: `get2DDataValue * 90` in yaw on a wall (0 is south, 90
 west), or `-90 * getAxisDirection().getStep()` in pitch on the floor and ceiling; they are the
 frame's current facing, not interpolated (it has no previous rotation). `age` is the unsaved
@@ -224,15 +225,15 @@ Registered renderers draw these routes:
 - living types drawn as mobs, vanilla's (`minecraft:zombie`) and the content mods' living types: the
   renderer draws instead of the model and its vanilla layers;
 - primed TNT (`minecraft:tnt`): the renderer draws instead of the flashing TNT cube, and reads
-  `tnt_fuse`. `age` is the unsaved `Entity.tickCount` plus the partial tick. Yaw and pitch are
+  `tnt_fuse()`. `age` is the unsaved `Entity.tickCount` plus the partial tick. Yaw and pitch are
   the TNT's current rotation, not interpolated (it has no previous rotation). Without a
   renderer, the cube is unchanged.
 - experience orbs (`minecraft:experience_orb`): the renderer draws instead of the billboarded orb
-  quad, and reads `orb_value`. `age` is ticks lived plus the partial tick. The pose stack starts at
+  quad, and reads `orb_value()`. `age` is ticks lived plus the partial tick. The pose stack starts at
   the orb's interpolated position, not the 0.1-block lift vanilla's sprite uses. Without a
   renderer, the quad is unchanged.
 - paintings (`minecraft:painting`): the renderer draws instead of the painting's quads, and reads
-  `painting`. `age` is the unsaved `Entity.tickCount` plus the partial tick. Yaw is
+  `painting()`. `age` is the unsaved `Entity.tickCount` plus the partial tick. Yaw is
   `Direction.get2DDataValue * 90` and pitch is 0, not interpolated (it has no previous rotation).
   Without a renderer, the quads are unchanged.
 - your general entity types (`declare_general_entity`): the renderer is their only look, asked
@@ -241,7 +242,7 @@ Registered renderers draw these routes:
   renderer draws nothing until the next resource load.
 - item frames and glow item frames (`minecraft:item_frame`, `minecraft:glow_item_frame`): the
   renderer draws instead of the frame model and the item or map on its face, and reads
-  `item_frame`. `age` is the unsaved `Entity.tickCount` plus the partial tick. Yaw and pitch
+  `item_frame()`. `age` is the unsaved `Entity.tickCount` plus the partial tick. Yaw and pitch
   follow `ItemFrame.setDirection` and are not interpolated (it has no previous rotation).
   Without a renderer, that geometry is unchanged.
 

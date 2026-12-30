@@ -843,7 +843,12 @@ mod tests {
                     game.res.items(),
                 );
                 let back = Rocket::from_nbt(
-                    sunrise_sim::entity_nbt::firework_rocket_from_nbt(&tag, None).unwrap(),
+                    sunrise_sim::entity_nbt::firework_rocket_from_nbt(
+                        &tag,
+                        None,
+                        &Default::default(),
+                    )
+                    .unwrap(),
                 );
                 assert_eq!(back.owner_ref.map(|owner| owner.uuid()), Some(saved));
             });

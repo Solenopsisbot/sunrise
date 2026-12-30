@@ -6,3 +6,4 @@ pub use crate::world::biome_modifier::{
     BiomeModifierError, BiomeModifierOperation, BiomeModifierSpawner, BiomeMusic,
 };
 pub use crate::world::biome_region::{BiomeRegion, BiomeRegionError};
+pub use crate::world::biome_selector::{BiomeCategory, BiomeSelector};

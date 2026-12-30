@@ -1,0 +1,17 @@
+ids = [
+    "type:BiomeCategory",
+    "type:BiomeSelector",
+    "handle:BiomeCategory::tag",
+    "handle:BiomeSelector::matches",
+    "handle:BiomeSelector::all",
+    "handle:BiomeSelector::biome",
+    "handle:BiomeSelector::tag",
+    "handle:BiomeSelector::category",
+    "handle:BiomeSelector::negate",
+    "handle:BiomeSelector::and",
+    "handle:BiomeSelector::or",
+    "handle:BiomeSelector::all_of",
+    "handle:BiomeSelector::any_of",
+]
+why = "Mods get composable biome selection as data (Fabric BiomeSelectors shape): BiomeSelector::All, Biome(BiomeKey), Tag(TagKey<BiomeKey>), Category(BiomeCategory), Not, And and Or, evaluated with matches(&dyn Tags, &BiomeKey) against the current tag snapshot. BiomeCategory names the closed category vocabulary, each backed by its c:is_* convention tag, so modded and datapack biomes participate by joining the tag instead of a hard-coded list. Unknown biome keys and missing or unavailable tags match nothing and never panic; empty And matches everything and empty Or matches nothing."
+migrate = "Nothing to migrate; this is a new vocabulary type. Build a selector once, store it, and evaluate it per biome against host.tags() instead of hard-coding biome id lists."

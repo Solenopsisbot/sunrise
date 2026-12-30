@@ -124,7 +124,7 @@ fn a_creeper_blast_primes_tnt_with_the_creeper_as_its_owner() {
             game,
             lp,
             creeper,
-            Mob::new(kind, 0.0),
+            Mob::new(kind.clone(), 0.0),
             Vec3::new(8.5, 64.0, 8.5),
         );
         let uuid = game.uuid_for(lp, creeper);
@@ -140,7 +140,12 @@ fn a_creeper_blast_primes_tnt_with_the_creeper_as_its_owner() {
             lp,
             vec![
                 MobEvent::ExplosionSource {
-                    mob: creeper,
+                    entity: sunrise_sim::health::DamageEntity {
+                        id: creeper as i32,
+                        uuid,
+                        kind: kind.type_key,
+                        position: Vec3::new(8.5, 64.0, 8.5),
+                    },
                     charged: false,
                     name,
                     in_water: false,

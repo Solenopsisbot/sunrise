@@ -8,5 +8,9 @@ pub(crate) mod tick_tests;
 pub(crate) mod tests;
 
 #[cfg(test)]
+#[path = "block_entity_tick/lockable_tests.rs"]
+pub(crate) mod lockable_tests;
+
+#[cfg(test)]
 #[path = "block_entity_tick/bound_tests.rs"]
 pub(crate) mod bound_tests;

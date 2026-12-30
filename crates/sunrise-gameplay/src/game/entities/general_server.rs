@@ -15,6 +15,7 @@ use sunrise_sim::store::{
     key::EntityKey,
     occupant::ServerOccupant,
 };
+use sunrise_world::food::Difficulty;
 
 impl crate::game::ServerGame<'_> {
     /// A general row's own record. Passengers are written by the shared tree walker.
@@ -163,12 +164,15 @@ impl crate::game::ServerGame<'_> {
         self.drain_transfers(lp);
     }
 
-    /// `EntityType.loadEntityRecursive`: an entity that cannot be created never
-    /// brings its passengers into the candidate tree. Prune before UUID checks
+    /// `EntityType.loadEntityRecursive`: an entity its type's `canSpawn` refuses (the
+    /// world's features leave it out, or it is not allowed in Peaceful) is never
+    /// created and never brings its passengers into the candidate tree, while a
+    /// vehicle only loses the refused passengers. Prune before UUID checks
     /// or decoding general payloads, including under vanilla vehicle records.
-    pub(in crate::game) fn retain_feature_eligible_entity_tree(&self, tag: &mut Tag) -> bool {
+    pub(in crate::game) fn retain_spawnable_entity_tree(&self, tag: &mut Tag) -> bool {
         let catalog = general_type_catalog();
-        if catalog.is_empty() {
+        let peaceful = self.level_data.health_rules.difficulty == Difficulty::Peaceful;
+        if catalog.is_empty() && !peaceful {
             return true;
         }
         let features = mod_api::FeatureFlags::new(self.level.enabled_features.as_arc().clone());
@@ -177,16 +181,15 @@ impl crate::game::ServerGame<'_> {
             tag: &mut Tag,
             catalog: &GeneralTypeCatalog,
             features: &mod_api::FeatureFlags,
+            peaceful: bool,
         ) -> bool {
             let Some(kind) = sunrise_sim::entity_nbt::kind(tag) else {
                 return true;
             };
             let slot = catalog.slot(&kind);
+            let mob_type = game.res.mob_types().get(&kind);
             // An unavailable mod's raw record is opaque and stays intact for quarantine.
-            if slot.is_none()
-                && quarantined_kind(&kind)
-                && !game.res.mob_types().contains_key(&kind)
-            {
+            if slot.is_none() && quarantined_kind(&kind) && mob_type.is_none() {
                 return true;
             }
             if let Some(slot) = slot
@@ -204,14 +207,18 @@ impl crate::game::ServerGame<'_> {
                 );
                 return false;
             }
+            if peaceful && mob_type.is_some_and(|t| !t.allowed_in_peaceful()) {
+                log::warn!("Skipping entity with id {kind}: not allowed in Peaceful");
+                return false;
+            }
             if let Tag::Compound(compound) = tag
                 && let Some(Tag::List(riders)) = compound.get_mut(&format::PASSENGERS.into())
             {
-                riders.retain_mut(|rider| retain(game, rider, catalog, features));
+                riders.retain_mut(|rider| retain(game, rider, catalog, features, peaceful));
             }
             true
         }
-        retain(self, tag, catalog, &features)
+        retain(self, tag, catalog, &features, peaceful)
     }
 
     /// Load one saved general entity tree whose root kind the frozen

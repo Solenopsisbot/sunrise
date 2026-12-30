@@ -2,3 +2,4 @@
 sunrise-client cut_layout::game::client_side::native_hooks_client::animate_tick_tests::sampled_picks_reach_the_parts_of_their_block_only lib daily resources
 sunrise-client cut_layout::game::client_side::native_hooks_client::animate_tick_tests::the_limiter_roll_of_add_particle_moves_the_parts_random lib daily resources
 sunrise-client cut_layout::game::client_side::native_hooks_client::animate_tick_tests::rain_precedes_animation_and_the_part_runs_before_its_fluid lib daily resources
+sunrise-client cut_layout::game::client_side::native_hooks_client::animate_tick_tests::sampling_is_centred_on_the_players_feet lib daily resources

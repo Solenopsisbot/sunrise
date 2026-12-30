@@ -39,7 +39,7 @@ SEED = 1
 ALWAYS_RECORDED_OPS = frozenset({
     'falling', 'destroy_progress', 'weather_state', 'chunk_ready', 'server_distances',
     'map_state', 'frame_map_state', 'light', 'player_state', 'player_loop', 'mob_anger',
-    'projectile_saved_type', 'raid_state', 'menu_state', 'craft_menu_state', 'map_files',
+    'projectile_saved_type', 'raid_state', 'menu_state', 'window_state', 'craft_menu_state', 'map_files',
     'merchant_state', 'merchant_saved_stats',
 })
 

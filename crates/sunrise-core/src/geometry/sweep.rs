@@ -173,6 +173,13 @@ impl SweepCursor {
         })
     }
 
+    /// The last block of the box the latest cell came from. Vanilla walks each
+    /// box with one `MutableBlockPos`, so whatever kept the position of a cell
+    /// reads this one after the walk.
+    pub fn box_end(&self) -> BlockPos {
+        self.blocks.end()
+    }
+
     fn next_cell(&mut self) -> Result<Option<(BlockPos, i32)>, TraversalError> {
         loop {
             if matches!(self.phase, Phase::Done) {

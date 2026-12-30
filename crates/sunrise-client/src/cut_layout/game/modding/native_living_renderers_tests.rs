@@ -46,7 +46,7 @@ impl EntityRenderer for Zombie {
         entity: &EntityRenderState,
         draw: &mut dyn BlockEntityDrawContext,
     ) -> Result<(), String> {
-        let living = entity.living.ok_or("no living frame")?;
+        let living = entity.living().copied().ok_or("no living frame")?;
         self.0.lock().unwrap().events.push(format!(
             "renderer {} body {} baby {} {:?}",
             entity.id, living.body_rot, living.is_baby, living.pose
@@ -438,7 +438,7 @@ fn a_sleeping_or_baby_frame_reads_as_the_model_lays_it() {
             0.5,
             glam::DVec3::ZERO,
         );
-        let living = state.living.unwrap();
+        let living = state.living().copied().unwrap();
         assert_eq!(living.pose, Pose::Sleeping);
         assert_eq!(living.bed_orientation, Some(mod_api::Direction::East));
         assert!(living.is_baby);
@@ -481,8 +481,8 @@ fn own_yaw_is_independent_of_body_rotation_across_a_wrap() {
             glam::DVec3::ZERO,
         );
         assert_eq!(state.yaw, 360.0); // The shortest interpolation reaches 0 degrees modulo 360.
-        assert_eq!(state.living.unwrap().body_rot, 40.0);
-        assert_eq!(state.living.unwrap().y_rot, 40.0);
+        assert_eq!(state.living().copied().unwrap().body_rot, 40.0);
+        assert_eq!(state.living().copied().unwrap().y_rot, 40.0);
     });
 }
 
@@ -524,7 +524,8 @@ fn extracted_living_signs_death_time_and_hurt_overlay_are_literal() {
                 0.5,
                 glam::DVec3::ZERO,
             )
-            .living
+            .living()
+            .copied()
             .unwrap()
         };
         let living = frame(&mob);
@@ -532,9 +533,9 @@ fn extracted_living_signs_death_time_and_hurt_overlay_are_literal() {
         assert!(living.is_upside_down);
         assert_eq!(living.death_time, 0.0);
         assert!(!living.has_red_overlay);
-        mob.hurt_time = 2;
+        mob.hurt_animation_time = 2;
         assert!(frame(&mob).has_red_overlay);
-        mob.hurt_time = 0;
+        mob.hurt_animation_time = 0;
         mob.death_time = 7;
         assert_eq!(frame(&mob).death_time, 7.5);
         assert!(frame(&mob).has_red_overlay);

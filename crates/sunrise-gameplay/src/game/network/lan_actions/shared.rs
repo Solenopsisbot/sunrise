@@ -1974,6 +1974,9 @@ pub(in crate::game) mod pickup_xp_tests {
 #[cfg(test)]
 #[path = "tests/menu_still_valid_tests.rs"]
 pub(in crate::game) mod menu_still_valid_tests;
+#[cfg(test)]
+#[path = "tests/refused_open_tests.rs"]
+mod refused_open_tests;
 
 #[cfg(test)]
 #[path = "tests/player_entity_tick_tests.rs"]

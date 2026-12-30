@@ -1,0 +1,2 @@
+sunrise-client-gameplay game::client_side::recipe_book::tests::new_recipe_tabs_squeeze_only_when_the_book_opens_or_its_recipes_update lib daily resources
+sunrise-client-gameplay game::client_side::recipe_book::tests::remote_recipe_highlights_are_acknowledged_once_when_shown lib daily resources

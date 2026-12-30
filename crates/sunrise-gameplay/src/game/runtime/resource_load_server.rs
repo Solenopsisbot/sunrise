@@ -53,6 +53,7 @@ pub fn load_resources_for_role(
         sunrise_gameplay_common::game::load_conditions::conditions_for_mods(mods, &inventory);
     let captured =
         mods::item_data_load::capture_load_settings(prepared, role.execution, role.owning)?;
+    let launch_world = crate::game::dedicated::launch_world();
     let (core, ()) = startup::time("core", || {
         load_core::<ServerCorePresentation>(
             &root,
@@ -63,7 +64,7 @@ pub fn load_resources_for_role(
             captured,
             threads > 1,
             progress,
-            None,
+            launch_world.as_deref(),
         )
     })?
     .map_err(|error| {
@@ -93,7 +94,7 @@ pub fn load_resources_for_role(
         &additional_data,
         &conditions,
         role.execution,
-        None,
+        launch_world.as_deref(),
         started,
     )?;
     pack.additional_data = additional_data.into();

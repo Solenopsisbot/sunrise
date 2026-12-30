@@ -107,9 +107,9 @@ LivingEntity.entityEventForEquipmentBreak	inline	crates/sunrise-sim/src/mobs/ite
 LivingEntity.onEquippedItemBroken	inline	crates/sunrise-gameplay/src/game/items/item_durability.rs::ServerGame::damage_held	gap: minor: the stack is cleared and modifiers rebuilt, but no break event is broadcast
 LivingEntity.stopLocationBasedEffects	inline	crates/sunrise-gameplay-common/src/game/items/held_items.rs::CommonGame::apply_equipment	all applied modifiers are dropped and re-added from what is worn
 LivingEntity.getEquipmentSlotForItem	inline	crates/sunrise-gameplay/src/game/mobs/mob_gear.rs::ServerGame::equip_mob_from_table	resolveSlot: the item's equip_slot, else the main hand
-LivingEntity.createEquipmentSlotAccess	inline	crates/sunrise-gameplay/src/game/administration/commands/items.rs::Game::slots_named	/item slot names such as armor.head and weapon.mainhand
-LivingEntity.getEquipmentSlot	inline	crates/sunrise-gameplay/src/game/administration/commands/items.rs::Game::slots_named	slot names instead of the numeric ids 98, 99 and 100 and up
-LivingEntity.getSlot	port	crates/sunrise-gameplay/src/game/administration/commands/items.rs::Game::slots_named	for the player and mobs through /item
+LivingEntity.createEquipmentSlotAccess	inline	crates/sunrise-gameplay/src/game/administration/commands/items_server.rs::Game::slot_set_with_effects	the equipment arms of slot_get and slot_set
+LivingEntity.getEquipmentSlot	port	crates/sunrise-gameplay/src/game/administration/commands/items.rs::equipment_index
+LivingEntity.getSlot	port	crates/sunrise-gameplay/src/game/administration/commands/items.rs::Game::entity_slot
 LivingEntity.recreateFromPacket	port	crates/sunrise-client-gameplay/src/game/network/remote/tracking_client.rs::Game::spawn_entity	position, head yaw and movement of a server's mob
 LivingEntity.getPassengerRidingPosition	port	crates/sunrise-sim/src/mobs/riders.rs::seat	gap: minor: attachments are a table by species, not scaled by the age scale
 LivingEntity.lerpHeadRotationStep	inline	crates/sunrise-client-gameplay/src/game/network/remote/tick_client.rs::Game::tick_remote_entities	head_lerps: 1/steps of the way to the target yaw

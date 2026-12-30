@@ -25,6 +25,11 @@ use sunrise_world::registry::BlockStateId;
 const TARGET: Pos = (8, 64, 8);
 const ABOVE: Pos = (8, 65, 8);
 
+thread_local! {
+    /// The face of each query a filter in face mode (data `[6, rule]`) was asked.
+    static ASKED: std::cell::RefCell<Vec<Option<Direction>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 struct Filter;
 
 #[mod_api::sunrise_part]
@@ -47,6 +52,15 @@ impl BlockEntityPart for Filter {
                         && event.state.block() == barrel
                         && event.state.property(metadata, "open").unwrap() == Some("true"),
                 );
+            }
+            Some(6) => {
+                ASKED.with_borrow_mut(|asked| asked.push(event.face));
+                return Some(match event.entity.data.get(1) {
+                    Some(1) => event.face == Some(Direction::Up),
+                    Some(2) => event.face != Some(Direction::Up),
+                    Some(3) => event.face.is_none(),
+                    _ => event.face.is_some(),
+                });
             }
             _ => {}
         }
@@ -138,29 +152,36 @@ fn source(
     block: &str,
     slots: usize,
 ) -> BlockStateId {
+    source_at(game, lp, ABOVE, "down", block, slots)
+}
+
+fn source_at(
+    game: &mut sunrise_gameplay::game::ServerGame<'_>,
+    lp: &mut sunrise_gameplay::game::server_side::ServerTurn,
+    (x, y, z): Pos,
+    facing: &str,
+    block: &str,
+    slots: usize,
+) -> BlockStateId {
     let state = game
         .pack
         .assets
         .registry
         .resolve(&sunrise_world::chunk::BlockState {
             name: block.to_owned(),
-            properties: [("facing".to_owned(), "down".to_owned())]
+            properties: [("facing".to_owned(), facing.to_owned())]
                 .into_iter()
                 .collect(),
         })
         .unwrap();
-    lp.common
-        .lv
-        .world
-        .set(ABOVE.0, ABOVE.1, ABOVE.2, state)
-        .unwrap();
+    lp.common.lv.world.set(x, y, z, state).unwrap();
     let mut items = vec![None; slots];
     items[0] = Some(ItemStack::new("minecraft:stone", 2));
     lp.common
         .lv
         .world
         .block_entities
-        .insert(ABOVE, BlockEntity::Chest(items));
+        .insert((x, y, z), BlockEntity::Chest(items));
     state
 }
 
@@ -267,7 +288,7 @@ fn shared_admission_part_distinguishes_blocks_and_current_state() {
                     .block_entities
                     .insert(pos, BlockEntity::Mod(Box::new(entity)));
             }
-            let mut attempt = PlacementAttempt::default();
+            let mut attempt = PlacementAttempt::new(None);
             let stack = ItemStack::new("minecraft:stone", 1);
             for (pos, state, expected) in [
                 (TARGET, closed, false),
@@ -572,7 +593,7 @@ fn unrepresentable_hook_inputs_refuse_insertion_instead_of_using_any() {
         game.with_turn(|game, lp| {
             let stone = ItemStack::new("minecraft:stone", 1);
             let entity = target(game, lp);
-            let mut attempt = PlacementAttempt::default();
+            let mut attempt = PlacementAttempt::new(None);
             let unloaded = World::new(BlockStateId(u32::MAX), 0);
             assert_eq!(
                 attempt.ask(&lp.common.lv.world, TARGET, entity, 1, &stone),
@@ -662,6 +683,135 @@ fn loot_replace_block_uses_the_container_rule_for_each_slot() {
     });
 }
 
+/// A mod container has the slots it declares: a range past them fills those its rules take and
+/// then fails, and one that starts past them names the slot.
+#[test]
+#[ignore = "daily"]
+fn loot_replace_block_past_a_mod_containers_slots_fails() {
+    fixture(|game| {
+        game.with_turn(|game, lp| {
+            game.build_registries();
+            let mut replace = |range: &str| {
+                game.server.chat_capture = Some(Vec::new());
+                let ok = game.as_console(lp, |game, lp| {
+                    game.run_command(lp, &format!(
+                        r#"loot replace block 8 64 8 {range} loot {{"pools":[{{"rolls":3,"entries":[{{"type":"minecraft:item","name":"minecraft:stone"}}]}}]}}"#
+                    ))
+                });
+                let said = game.server.chat_capture.take().unwrap();
+                let items = target(game, lp).items.clone();
+                (ok, said.iter().map(|t| t.plain()).collect::<Vec<_>>(), items)
+            };
+            let stone = Some(ItemStack::new("minecraft:stone", 1));
+            // Slot 0 refuses every item, and slot 2 one while slot 1 is filled.
+            assert_eq!(
+                replace("container.0 4"),
+                (
+                    false,
+                    vec!["An unexpected error occurred while trying to execute that command".to_owned()],
+                    vec![None, stone.clone(), None],
+                )
+            );
+            assert_eq!(
+                replace("container.3 1"),
+                (
+                    false,
+                    vec!["The target does not have slot 3".to_owned()],
+                    vec![None, stone, None],
+                )
+            );
+        });
+    });
+}
+
+/// Puts the target's filter in face mode with `rule` and its slots empty.
+fn filter_by_face(lp: &mut sunrise_gameplay::game::server_side::ServerTurn, rule: i32) {
+    let BlockEntity::Mod(entity) = lp.common.lv.world.block_entities.get_mut(&TARGET).unwrap()
+    else {
+        unreachable!();
+    };
+    entity.data = vec![6, rule];
+    entity.items = vec![None; 3];
+    ASKED.take();
+}
+
+/// `HopperBlockEntity.ejectItems` inserts through `facing.getOpposite()`.
+#[test]
+#[ignore = "daily"]
+fn a_hopper_asks_with_the_face_it_inserts_through() {
+    fixture(|game| {
+        game.with_turn(|game, lp| {
+            let west = (TARGET.0 - 1, TARGET.1, TARGET.2);
+            for (from, facing, face) in [
+                (ABOVE, "down", Direction::Up),
+                (west, "east", Direction::West),
+            ] {
+                for rule in [1, 2] {
+                    source_at(game, lp, from, facing, "minecraft:hopper", HOPPER_SLOTS);
+                    filter_by_face(lp, rule);
+                    lp.lv.hoppers.remove(&from);
+                    game.tick_hopper(lp, from);
+                    let admitted = (rule == 1) == (face == Direction::Up);
+                    let asked = ASKED.take();
+                    assert_eq!(asked.len(), if admitted { 1 } else { 3 }, "{facing}");
+                    assert!(
+                        asked.iter().all(|f| *f == Some(face)),
+                        "{facing}: {asked:?}"
+                    );
+                    let stone = |count| Some(ItemStack::new("minecraft:stone", count));
+                    assert_eq!(
+                        target(game, lp).items[0],
+                        admitted.then(|| stone(1)).flatten(),
+                        "{facing}, rule {rule}"
+                    );
+                    assert_eq!(
+                        lp.common
+                            .lv
+                            .world
+                            .block_entities
+                            .get(&from)
+                            .unwrap()
+                            .slots()[0],
+                        stone(if admitted { 1 } else { 2 })
+                    );
+                    lp.common.lv.world.block_entities.remove(&from);
+                }
+            }
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn loot_commands_ask_with_no_face() {
+    fixture(|game| {
+        game.with_turn(|game, lp| {
+            game.build_registries();
+            for command in ["insert 8 64 8", "replace block 8 64 8 container.0 1"] {
+                for (rule, admitted) in [(3, true), (4, false)] {
+                    filter_by_face(lp, rule);
+                    game.as_console(lp, |game, lp| {
+                        game.run_command(
+                            lp,
+                            &format!(
+                                r#"loot {command} loot {{"pools":[{{"rolls":1,"entries":[{{"type":"minecraft:item","name":"minecraft:stone"}}]}}]}}"#
+                            ),
+                        )
+                    });
+                    let asked = ASKED.take();
+                    assert!(!asked.is_empty(), "{command}");
+                    assert!(asked.iter().all(Option::is_none), "{command}: {asked:?}");
+                    assert_eq!(
+                        target(game, lp).items[0].is_some(),
+                        admitted,
+                        "{command}, rule {rule}"
+                    );
+                }
+            }
+        });
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn no_answer_falls_back_to_the_declared_insert_rule() {
@@ -679,14 +829,14 @@ fn no_answer_falls_back_to_the_declared_insert_rule() {
                 &view,
                 1,
                 &offered,
-                PlacementQuery::Offer(&mut PlacementAttempt::default())
+                PlacementQuery::Offer(&mut PlacementAttempt::new(None))
             ));
             *game.slot_mut_at(lp, &view, 1).unwrap() = Some(offered.clone());
             assert!(!game.containers(lp).can_place(
                 &view,
                 1,
                 &offered,
-                PlacementQuery::Offer(&mut PlacementAttempt::default()),
+                PlacementQuery::Offer(&mut PlacementAttempt::new(None)),
             ));
         });
     });
@@ -724,7 +874,7 @@ fn native_admission_allocates_only_when_preparing_subscribed_snapshots() {
         // Even when there is a subscriber for another type, the ordinary container
         // doesn't convert the component-bearing offer or the entity's saved fields.
         let plain = make_entity("admission:plain");
-        let mut attempt = PlacementAttempt::default();
+        let mut attempt = PlacementAttempt::new(None);
         let (plain_answers, plain_allocs) = measure(|| {
             [0, 1].map(|slot| black_box(attempt.ask(&world, (0, 64, 0), &plain, slot, &stack)))
         });
@@ -732,7 +882,7 @@ fn native_admission_allocates_only_when_preparing_subscribed_snapshots() {
         assert_eq!(plain_allocs, 0);
 
         let mut filtered = make_entity("admission:filtered");
-        let mut attempt = PlacementAttempt::default();
+        let mut attempt = PlacementAttempt::new(None);
         let (first, setup_allocs) =
             measure(|| black_box(attempt.ask(&world, TARGET, &filtered, 0, &stack)));
         assert_eq!(first, Some(false));

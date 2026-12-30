@@ -42,7 +42,7 @@ use sunrise_client::{
         spawn_selection::{
             self, Category, Counted, Event, GenEvent, Heightmap, NaturalLevel, SpawnCost,
             SpawnPlayer, SpawnRequest, SpawnState, Spawned, StructureAt, StructureSpawns,
-            spawn_box,
+            StructuresAt, spawn_box,
         },
         spawner::{
             SpawnDataExt, Spawner, SpawnerAdded, SpawnerEvent, SpawnerExt, SpawnerLevel,
@@ -386,15 +386,9 @@ impl NaturalLevel for World<'_> {
         self.biome_info(x, y, z)
             .map_or(0.1, |b| b.creature_probability)
     }
-    fn structures_at(
-        &self,
-        x: i32,
-        y: i32,
-        z: i32,
-        wanted: &dyn Fn(&str) -> bool,
-    ) -> Vec<StructureAt> {
+    fn structures_at(&self, x: i32, y: i32, z: i32, wanted: &dyn Fn(&str) -> bool) -> StructuresAt {
         let (cx, cz) = (x >> 4, z >> 4);
-        let mut out: Vec<StructureAt> = Vec::new();
+        let mut out = StructuresAt::new();
         for start in self.starts.iter().filter(|s| wanted(&s.id)) {
             let b = start.bounds.0;
             // Referenced: the start's box reaches the chunk's columns.
@@ -403,13 +397,13 @@ impl NaturalLevel for World<'_> {
             }
             let in_piece = start.pieces.iter().any(|p| p.has(x, y, z));
             let in_bounds = start.bounds.has(x, y, z);
-            match out.iter_mut().find(|s| s.id == start.id) {
+            match out.iter_mut().find(|s| *s.id == *start.id) {
                 Some(s) => {
                     s.in_piece |= in_piece;
                     s.in_bounds |= in_bounds;
                 }
                 None => out.push(StructureAt {
-                    id: start.id.clone(),
+                    id: start.id.as_str().into(),
                     in_piece,
                     in_bounds,
                 }),
@@ -1476,7 +1470,7 @@ fn vault_case(
     let ominous = get("ominous", "0") == "1";
     let text = sunrise_client::skins::base64_decode(&get("snbt", "")).ok_or("bad snbt")?;
     let tag = sunrise_core::nbt::parse_snbt(&String::from_utf8(text)?)?.0;
-    let mut vault = Vault::load(&tag);
+    let mut vault = Vault::load(&tag, &Default::default());
     let schedule = |key: &str| -> Vec<Vec<String>> {
         get(key, "")
             .split(';')

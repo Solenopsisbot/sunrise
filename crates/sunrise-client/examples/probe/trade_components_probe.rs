@@ -4,7 +4,7 @@ use std::{collections::HashMap, fs, path::Path};
 use sunrise_client::{
     enchant::Enchantments,
     items::{ItemStack, Items},
-    merchant::{TradeContext, Trades},
+    merchant::{DetachedLoot, TradeContext, TradeLoot, Trades},
 };
 use sunrise_core::random::{LegacyRandom, RandomSource};
 use sunrise_world::loot::PackOverlay;
@@ -15,27 +15,39 @@ pub fn main() -> sunrise_client::Result<()> {
     let defaults = sunrise_world::item_defaults::read(root)?;
     let items = Items::catalog(root, &PackOverlay::NONE, &defaults)?;
     let enchantments = Enchantments::load(root, &defaults)?;
-    let trades = Trades {
+    let mut trades = Trades {
         professions: std::sync::Arc::new(
             sunrise_client::mobs::villager::ResolvedProfessions::vanilla(),
         ),
         trades: Default::default(),
         tags: HashMap::new(),
         sets: Default::default(),
-        potion_tags: HashMap::new(),
+        modifiers: Default::default(),
+        held: None,
     };
+    let cases = fs::read_to_string(&args[2])?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<Value>, _>>()?;
+    for (i, case) in cases.iter().enumerate() {
+        trades
+            .trades
+            .insert(format!("probe:{i}"), case["trade"].clone());
+    }
+    let loot = DetachedLoot::new(&items, &trades, [0.0; 3])?;
     let ctx = TradeContext {
         items: &items,
         enchantments: &enchantments,
         variant: "minecraft:plains",
-        origin: [0.0; 3],
-        maps: None,
+        loot: &loot,
     };
     let mut output = String::new();
-    for line in fs::read_to_string(&args[2])?.lines() {
-        let v: Value = serde_json::from_str(line)?;
+    for (i, v) in cases.iter().enumerate() {
         let mut random = LegacyRandom::new(v["seed"].as_i64().unwrap());
-        let o = trades.offer_from(&ctx, &v["trade"], &mut random);
+        let mut o = None;
+        loot.lend(&mut |ops| {
+            o = trades.offer_from(&ctx, ops, &format!("probe:{i}"), &mut random);
+        });
         let result = if let Some(o) = o {
             let mut levels = o.result.crafting_enchantments().to_vec();
             levels.sort_by(|a, b| a.0.cmp(&b.0));

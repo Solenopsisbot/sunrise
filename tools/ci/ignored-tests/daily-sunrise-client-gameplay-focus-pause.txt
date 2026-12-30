@@ -1,0 +1,2 @@
+# Losing focus on the loading screen (prepared client resources).
+sunrise-client-gameplay game::client_side::pointer_capture::tests::losing_focus_pauses_only_once_the_level_has_loaded lib daily resources

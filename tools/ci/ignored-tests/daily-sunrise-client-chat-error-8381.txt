@@ -1,0 +1,2 @@
+# client_chat_error (#8381): a validation error reaches client_chat_error and not client_chat_received.
+sunrise-client cut_layout::game::remote::tests::chat_event_tests::validation_errors_are_told_by_client_chat_error_and_not_client_chat_received lib daily resources

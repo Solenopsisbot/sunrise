@@ -507,7 +507,9 @@ impl InterpolatedSampler {
         let next = |index: usize, size: usize| (index + 1).min(size - 1);
         let [cell_x, cell_y, cell_z] = self.cell_size;
         let [min_x, min_y, min_z] = volume.minimum();
-        let [first_x, first_y, first_z] = grid.first;
+        let [first_x, _, first_z] = grid.first;
+        let count_y = grid.counts[1].max(0) as usize;
+        let coarse_min_y = grid.coarse.minimum()[1];
         for z in 0..vz {
             let gz = (min_z
                 .wrapping_add(z as i32)
@@ -516,33 +518,22 @@ impl InterpolatedSampler {
             let gz1 = next(gz, cz);
             for x in 0..vx {
                 let col_base = (x + z * vx) * v_words;
+                let mask = &needed[col_base..col_base + v_words];
+                if mask.iter().all(|&w| w == 0) {
+                    continue;
+                }
                 let mut coarse_y = [0u64; MAX_MASK_WORDS];
-                let mut col_any = false;
-                for w in 0..v_words {
-                    let mut mask = needed[col_base + w];
-                    if mask == 0 {
-                        continue;
-                    }
-                    let y_base = w * 64;
-                    while mask != 0 {
-                        let bit = mask.trailing_zeros() as usize;
-                        mask &= mask - 1;
-                        let y = y_base + bit;
-                        if y >= vy {
-                            break;
-                        }
-                        col_any = true;
-                        let gy = (min_y
-                            .wrapping_add(y as i32)
-                            .div_euclid(cell_y)
-                            .wrapping_sub(first_y)) as usize;
+                for gy in 0..count_y {
+                    let offset = coarse_min_y
+                        .wrapping_add((gy as i32).wrapping_mul(cell_y))
+                        .wrapping_sub(min_y);
+                    let start = offset.max(0) as usize;
+                    let end = (offset.wrapping_add(cell_y) as usize).min(vy);
+                    if mask_has_any_in_range(mask, start, end - start) {
                         let gy1 = next(gy, cy);
                         coarse_y[gy >> 6] |= 1u64 << (gy & 63);
                         coarse_y[gy1 >> 6] |= 1u64 << (gy1 & 63);
                     }
-                }
-                if !col_any {
-                    continue;
                 }
                 let gx = (min_x
                     .wrapping_add(x as i32)

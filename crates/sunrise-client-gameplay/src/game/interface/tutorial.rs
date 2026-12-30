@@ -295,6 +295,7 @@ impl crate::game::ClientGame<'_> {
         if !self.admit_toast(
             lp,
             mod_api::ToastKind::Tutorial,
+            mod_api::ToastSource::Engine(mod_api::ToastKind::Tutorial),
             &mut title,
             &mut description,
         ) {

@@ -81,6 +81,7 @@ pub(crate) fn read_borrowed_target(
             m: &mut actor,
             base: &mut actor_base,
             synced: mobs::mob_synced_ref(&lp.common.lv.store, actor_key).unwrap(),
+            sync: sunrise_sim::store::entity_store::SyncBits::EMPTY,
             w: &world,
             host: &sunrise_gameplay::game::server_side::ServerAtRef { g: game, lp: &*lp },
         })
@@ -154,6 +155,7 @@ fn scoped_host_reads_live_other_mob_before_stale_snapshot() {
                 m: &mut actor,
                 base: &mut actor_base,
                 synced: actor_synced.read(),
+                sync: sunrise_sim::store::entity_store::SyncBits::EMPTY,
                 w: &world,
                 host: &sunrise_gameplay::game::server_side::ServerAtRef { g: game, lp: &*lp },
             };
@@ -352,6 +354,7 @@ fn scoped_host_resolves_other_real_players_from_the_game() {
                 m: &mut actor,
                 base: &mut actor_base,
                 synced: actor_synced.read(),
+                sync: sunrise_sim::store::entity_store::SyncBits::EMPTY,
                 w: &world,
                 host: &sunrise_gameplay::game::server_side::ServerAtRef { g: game, lp: &*lp },
             };
@@ -427,6 +430,7 @@ fn scoped_host_resolves_other_real_players_from_the_game() {
                 m: &mut actor,
                 base: &mut actor_base,
                 synced: actor_synced.read(),
+                sync: sunrise_sim::store::entity_store::SyncBits::EMPTY,
                 w: &world,
                 host: &sunrise_gameplay::game::server_side::ServerAtRef { g: game, lp: &*lp },
             };
@@ -577,7 +581,7 @@ fn body_yaw_targets_live_living_owners_and_respects_overrides() {
                 lp,
                 base,
                 ColdBase::new(),
-                armor_stand_from_nbt(&saved).unwrap().0,
+                armor_stand_from_nbt(&saved, &Default::default()).unwrap().0,
             );
             let stand = game.entity(lp, 50).unwrap();
             assert_eq!(
@@ -925,6 +929,7 @@ fn body_yaw_targets_live_living_owners_and_respects_overrides() {
                 m: &mut actor,
                 base: &mut actor_base,
                 synced: actor_synced.read(),
+                sync: sunrise_sim::store::entity_store::SyncBits::EMPTY,
                 w: &world,
                 host: &sunrise_gameplay::game::server_side::ServerAtRef { g: game, lp: &*lp },
             };
@@ -942,6 +947,7 @@ fn body_yaw_targets_live_living_owners_and_respects_overrides() {
                 m: &mut actor,
                 base: &mut actor_base,
                 synced: actor_synced.read(),
+                sync: sunrise_sim::store::entity_store::SyncBits::EMPTY,
                 w: &world,
                 host: &sunrise_gameplay::game::server_side::ServerAtRef { g: game, lp: &*lp },
             };
@@ -1054,6 +1060,7 @@ fn a_players_last_hurt_mob_resolves_the_mob_lent_to_its_tick() {
                     m: &mut actor,
                     base: &mut actor_base,
                     synced: mobs::mob_synced_ref(&lp.common.lv.store, zombie_key).unwrap(),
+                    sync: sunrise_sim::store::entity_store::SyncBits::EMPTY,
                     w: &world,
                     host: &sunrise_gameplay::game::server_side::ServerAtRef { g: game, lp: &*lp },
                 };

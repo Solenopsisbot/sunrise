@@ -260,6 +260,10 @@ name = "forced_chunks"
 path = "../sunrise-client/tests/forced_chunks.rs"
 
 [[test]]
+name = "fluid_animate_tick"
+path = "../sunrise-client/tests/fluid_animate_tick.rs"
+
+[[test]]
 name = "generation_saves"
 path = "../sunrise-client/tests/generation_saves.rs"
 

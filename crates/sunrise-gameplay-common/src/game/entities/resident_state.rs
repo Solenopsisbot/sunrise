@@ -11,7 +11,6 @@ use sunrise_sim::store::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LanAnim {
     pub epoch: u64,
-    pub hurt: i32,
     pub dead: bool,
     pub swing: Option<i32>,
 }
@@ -240,6 +239,11 @@ macro_rules! level_bodies {
 
             pub fn clear(&mut self) {
                 *self = Self::default();
+            }
+
+            /// Whether the family column still contains the holder named by this store key.
+            pub fn contains_body(&self,family:Family,key:EntityKey)->bool{
+               match family {$(Family::$family=>self.$field.get(key).is_some(),)*}
             }
 
             /// The attachment lifetime slot of the body `key` holds in `family`'s column; none for a kind without one or an empty slot.
@@ -618,7 +622,6 @@ mod tests {
             cold.credit = Some(crate::game::combat_common::PlayerCredit(7));
             cold.previous = Some(LanAnim {
                 epoch: 1,
-                hurt: 2,
                 dead: false,
                 swing: Some(3),
             });

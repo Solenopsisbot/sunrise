@@ -10,7 +10,9 @@ use sunrise_core::{
     geometry::{Aabb, Vec3, VoxelShape},
     random::RandomSource,
 };
-use sunrise_gameplay_common::game::{item_abilities::ability, mounts_common::steering_item};
+use sunrise_gameplay_common::game::{
+    boats_common::WIDTH as BOAT_WIDTH, item_abilities::ability, mounts_common::steering_item,
+};
 use sunrise_sim::lan::{PlayerBodies, PlayerRecords};
 use sunrise_sim::store::{
     base::EntityBase, key::EntityKey, occupant::ServerOccupant, riding::RidingGraph,
@@ -394,7 +396,6 @@ impl ServerGame<'_> {
                         Hand::Off => EquipmentSlot::OffHand,
                     };
                     self.player_equipment_broke(lp, equipment, &broken);
-                    self.award_stat(lp, "broken", &broken.item, 1);
                     self.player_item_destroyed(lp, &stack, Some(hand));
                     // hurtAndConvertOnBreak keeps the broken stick's components.
                     if self.common.stack_in(&lp.common, slot).is_none() {
@@ -982,16 +983,7 @@ impl ServerGame<'_> {
             return;
         };
         let (spot, pose) = self.mount_player_dismount(lp, &mount, lp.common.pl.yaw, p);
-        if let Some(p) = lp.common.pl.player.as_mut() {
-            p.position = spot;
-            p.velocity = Vec3::ZERO;
-            // LivingEntity.setPose: the dismount pose that fit.
-            if let Some(pose) = pose
-                && let Err(e) = p.set_pose(pose)
-            {
-                log::warn!("dismount pose: {e}");
-            }
-        }
+        set_down_player(lp, spot, pose);
     }
     /// Where `mount` lets a player in `p` facing `yaw` off, and the pose they take there.
     pub(in crate::game::server_side) fn mount_player_dismount(
@@ -1001,13 +993,37 @@ impl ServerGame<'_> {
         yaw: f32,
         p: &PlayerMotion,
     ) -> (Vec3, Option<Pose>) {
-        let rider = Rider {
+        dismount_location(
+            mount,
+            &self.player_rider(yaw, p),
+            &GameDismountWorld(self, lp),
+        )
+    }
+    /// A player in `p` facing `yaw`, as a dismount search reads them.
+    pub(in crate::game::server_side) fn player_rider(&self, yaw: f32, p: &PlayerMotion) -> Rider {
+        Rider {
             yaw,
             width: p.dimensions.width,
             poses: rider_poses(p),
             main_arm_left: self.server.settings.main_hand_left,
-        };
-        dismount_location(mount, &rider, &GameDismountWorld(self, lp))
+        }
+    }
+    /// The acting player facing `yaw`; with none in place, a player of the default scale.
+    pub(in crate::game::server_side) fn acting_rider(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        yaw: f32,
+    ) -> Rider {
+        if let Some(p) = lp.common.pl.player.as_ref() {
+            return self.player_rider(yaw, p);
+        }
+        log::warn!("no acting player to size a dismount by: using the default player scale");
+        Rider {
+            yaw,
+            width: Pose::Standing.dimensions(1.0).width,
+            poses: poses_at(1.0),
+            main_arm_left: self.server.settings.main_hand_left,
+        }
     }
 
     /// The same player search when the mount is lent out during a mob tick.
@@ -1436,19 +1452,55 @@ pub(in crate::game) fn on_top(m: &Mob, base: &EntityBase) -> Vec3 {
     let at = base.position();
     Vec3::new(at.x, at.y + f64::from(m.height()), at.z)
 }
-/// The rider getting off: `getYRot`, `getBbWidth`, and `getLocalBoundsForPose` for each of `Player.getDismountPoses`.
+/// Sets the acting player down at `spot` off its vehicle, in the dismount pose that fit there.
+pub(in crate::game) fn set_down_player(
+    lp: &mut crate::game::server_side::ServerTurn,
+    spot: Vec3,
+    pose: Option<Pose>,
+) {
+    let Some(p) = lp.common.pl.player.as_mut() else {
+        return;
+    };
+    p.position = spot;
+    p.velocity = Vec3::ZERO;
+    // LivingEntity.setPose: the dismount pose that fit.
+    if let Some(pose) = pose
+        && let Err(e) = p.set_pose(pose)
+    {
+        log::warn!("dismount pose: {e}");
+    }
+}
+/// The rider getting off: `getYRot`, `getBbWidth`, and `getLocalBoundsForPose` for each of its `getDismountPoses`.
 pub struct Rider {
     pub yaw: f32,
     pub width: f32,
     pub poses: Vec<(Pose, Dimensions)>,
     pub main_arm_left: bool,
 }
+impl Rider {
+    /// The mob `m` facing `yaw`: `LivingEntity.getDismountPoses` is standing alone.
+    pub(in crate::game) fn mob(m: &Mob, yaw: f32) -> Self {
+        let standing = Dimensions {
+            width: m.width(),
+            height: m.height(),
+            eye_height: m.eye_height() as f32,
+        };
+        Self {
+            yaw,
+            width: standing.width,
+            poses: vec![(Pose::Standing, standing)],
+            main_arm_left: false,
+        }
+    }
+}
 /// `Player.getDismountPoses`: standing, crouching, then crawling.
 pub const DISMOUNT_POSES: [Pose; 3] = [Pose::Standing, Pose::Crouching, Pose::Swimming];
 /// The rider's box in each dismount pose, at their `minecraft:scale`.
 pub(in crate::game::server_side) fn rider_poses(p: &PlayerMotion) -> Vec<(Pose, Dimensions)> {
     // EntityDimensions.scale: every player pose scales alike, so the standing width gives the scale without a mutable attribute lookup.
-    let scale = p.dimensions.width / Pose::Standing.dimensions(1.0).width;
+    poses_at(p.dimensions.width / Pose::Standing.dimensions(1.0).width)
+}
+fn poses_at(scale: f32) -> Vec<(Pose, Dimensions)> {
     DISMOUNT_POSES
         .iter()
         .map(|&pose| (pose, pose.dimensions(scale)))
@@ -1456,6 +1508,8 @@ pub(in crate::game::server_side) fn rider_poses(p: &PlayerMotion) -> Vec<(Pose, 
 }
 /// The level queries a dismount makes.
 pub trait DismountWorld {
+    /// `Level.isWaterAt(pos)`.
+    fn water(&self, p: [i32; 3]) -> bool;
     /// `getFluidState(pos).is(FluidTags.LAVA)`.
     fn lava(&self, p: [i32; 3]) -> bool;
     /// `BlockGetter.getBlockFloorHeight(pos)`.
@@ -1467,14 +1521,21 @@ pub(in crate::game) struct GameDismountWorld<'a, 'g>(
     pub(in crate::game) &'a crate::game::ServerGame<'g>,
     pub(in crate::game) &'a crate::game::server_side::ServerTurn,
 );
-impl DismountWorld for GameDismountWorld<'_, '_> {
-    fn lava(&self, p: [i32; 3]) -> bool {
-        let g = self.0;
-        g.res
+impl GameDismountWorld<'_, '_> {
+    fn fluid(&self, p: [i32; 3]) -> Fluid {
+        self.0
+            .res
             .facts()
             .get(self.1.common.lv.world.block(p[0], p[1], p[2]))
             .fluid
-            == Fluid::Lava
+    }
+}
+impl DismountWorld for GameDismountWorld<'_, '_> {
+    fn water(&self, p: [i32; 3]) -> bool {
+        self.fluid(p) == Fluid::Water
+    }
+    fn lava(&self, p: [i32; 3]) -> bool {
+        self.fluid(p) == Fluid::Lava
     }
     fn floor_height(&self, p: [i32; 3]) -> f64 {
         let shape = self.0.block_collision_shape(self.1, p);
@@ -1512,6 +1573,36 @@ pub fn dismount_location(
         ),
         None,
     )
+}
+/// `AbstractBoat.getDismountLocationForPassenger` of a boat at `position` whose box ends at `top`: out of its box along the rider's facing, onto the floor of the block at the boat's rim or of the one below it, in each of the rider's dismount poses. On top of the boat when that lower block is water or neither floor has room.
+pub fn boat_dismount_location(
+    position: Vec3,
+    top: f64,
+    rider: &Rider,
+    world: &impl DismountWorld,
+) -> (Vec3, Option<Pose>) {
+    // getBbWidth() * Mth.SQRT_OF_TWO, in floats.
+    let reach = f64::from(BOAT_WIDTH as f32 * std::f32::consts::SQRT_2);
+    let direction = escape_vector(reach, f64::from(rider.width), rider.yaw);
+    let (x, z) = (position.x + direction.x, position.z + direction.z);
+    let [bx, by, bz] = [x, top, z].map(|v| v.floor() as i32);
+    if !world.water([bx, by - 1, bz]) {
+        let floors = [by, by - 1].map(|y| (f64::from(y), world.floor_height([bx, y, bz])));
+        for (pose, dimensions) in &rider.poses {
+            for (y, floor) in floors {
+                // DismountHelper.isBlockFloorValid.
+                if floor.is_infinite() || floor >= 1.0 {
+                    continue;
+                }
+                let at = Vec3::new(x, y + floor, z);
+                if world.can_dismount_to(dimensions.bounds(at)) {
+                    return (at, Some(*pose));
+                }
+            }
+        }
+    }
+    // `super.getDismountLocationForPassenger`.
+    (Vec3::new(position.x, top, position.z), None)
 }
 /// `AbstractHorse.getDismountLocationForPassenger`: out of the horse's box to the main hand's side first, then the other, then its own position.
 pub(in crate::game::server_side) fn horse_dismount_location(
@@ -1725,6 +1816,9 @@ pub mod tests {
     }
     #[cfg(test)]
     impl DismountWorld for Sea {
+        fn water(&self, _: [i32; 3]) -> bool {
+            false
+        }
         fn lava(&self, p: [i32; 3]) -> bool {
             p[1] <= 30 && !self.solid(p)
         }

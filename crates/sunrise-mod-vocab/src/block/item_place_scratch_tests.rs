@@ -722,9 +722,16 @@ fn invalid_scratch_stack_and_unavailable_host_refuse_without_running_closure() {
     let (mut host, r) = host_with(&[
         ("minecraft:bucket", 16),
         ("minecraft:zero_max", 0),
-        ("minecraft:over_max", 100),
+        ("minecraft:raised_max", 500),
     ]);
-    let (bucket, zero_max, over_max) = (&r[0], &r[1], &r[2]);
+    let (bucket, zero_max, raised_max) = (&r[0], &r[1], &r[2]);
+    let with_max = |resource: &ItemResource, max| {
+        let mut stack = resource.to_stack(1).unwrap();
+        stack
+            .set_components([("minecraft:max_stack_size".into(), Tag::Int(max))].into())
+            .unwrap();
+        stack
+    };
 
     let unknown = ItemStack::new(ItemKey(u32::MAX), 1).unwrap();
     let cases = [
@@ -733,10 +740,8 @@ fn invalid_scratch_stack_and_unavailable_host_refuse_without_running_closure() {
             zero_max.to_stack(1).unwrap(),
             StackWriteError::InvalidMaximum,
         ),
-        (
-            over_max.to_stack(1).unwrap(),
-            StackWriteError::InvalidMaximum,
-        ),
+        (with_max(bucket, 100), StackWriteError::InvalidMaximum),
+        (with_max(raised_max, 501), StackWriteError::InvalidMaximum),
     ];
 
     for (invalid, expected) in &cases {
@@ -777,6 +782,19 @@ fn invalid_scratch_stack_and_unavailable_host_refuse_without_running_closure() {
     );
     assert_eq!(host.scratch_live_count(), 0);
     assert!(host.scratch_kept_frame_counts().is_empty());
+
+    // An item whose default is past vanilla's 99 stacks to that default, or to a lower patch.
+    for (stack, max) in [
+        (raised_max.to_stack(1).unwrap(), 500),
+        (with_max(raised_max, 200), 200),
+    ] {
+        let resource = ItemResource::of(&stack);
+        host.scratch_stack(stack, |host, tx, place| {
+            assert_eq!(place.insert(host, tx, &resource, 600), Ok(max - 1));
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    }
 
     // Oversized initial stacks are admitted and preserved (matching `StackItemAccess` /
     // `ItemStacksResourceHandler`), while further inserts cap at the item's max stack size.

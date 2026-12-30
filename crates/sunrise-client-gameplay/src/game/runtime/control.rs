@@ -1764,7 +1764,7 @@ impl crate::game::ClientGame<'_> {
             "carts": self.remote_carts().unwrap_or_else(|| lp.common.lv.bodies.carts.iter().filter_map(|(k, c)| {
                 let b = self.client.replica_store.base(k)?;
                 let (p, v) = (b.position(), b.velocity);
-                Some(serde_json::json!({"kind": c.kind.id(), "position": [p.x, p.y, p.z], "velocity": [v.x, v.y, v.z]}))
+                Some(serde_json::json!({"kind": c.id(), "position": [p.x, p.y, p.z], "velocity": [v.x, v.y, v.z]}))
             }).collect::<Vec<_>>()),
             "riding": self.local_vehicle(),
             "using": lp.common.pl.using,

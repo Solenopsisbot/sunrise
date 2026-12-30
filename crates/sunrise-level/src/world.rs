@@ -315,6 +315,12 @@ impl WatchedWrite {
     }
 }
 
+/// The codec and biome generation rules of the generator selected for this level.
+pub struct LevelGenerator {
+    pub id: Identifier,
+    pub biome_settings: sunrise_world::worldgen::live::GeneratorBiomeSettings,
+}
+
 pub struct World {
     // Initialized only for a logical server level, then borrowed by every AI worker.
     path_type_cache: OnceLock<path_type_cache::PathTypeCache>,
@@ -322,6 +328,8 @@ pub struct World {
     pub infiniburn: Option<Arc<sunrise_world::level::data::BlockSet>>,
     /// `sunrise:golem_heads`, resolved with the mods' and data packs' members at entry and on every tag install.
     pub golem_heads: Option<Arc<sunrise_world::level::data::BlockSet>>,
+    /// The item catalog, set with `golem_heads`: it settles the stacks of a chunk's block entities as they arrive.
+    pub item_catalog: Arc<sunrise_items::items::Items>,
     /// Server-owned mod data attached to this dimension.
     pub attachments: sunrise_mod_runtime::attachments::Attachments,
     /// Mod-owned watered areas; never serialized with the world.
@@ -339,9 +347,8 @@ pub struct World {
     /// chunks hold `shape.column()`.
     pub shape: LevelShape,
     pub fast_lava: bool,
-    /// The id of the chunk generator the server built this level with, as
-    /// `BuiltInRegistries.CHUNK_GENERATOR` names its codec; None on a client.
-    pub generator_type: Option<Identifier>,
+    /// The server's active generator, absent on a client.
+    pub generator: Option<LevelGenerator>,
     pub chunks: crate::chunk_map::ChunkMap,
     /// The light the columns that left the level keep (`light_border.rs`).
     pub(crate) border: crate::fast_hash::FxHashMap<(i32, i32), crate::light_border::Border>, // LOOKUP
@@ -573,7 +580,11 @@ impl World {
     /// kept for them.
     pub fn install_chunk_block_entities(&mut self, chunk: &mut crate::chunk::Chunk) {
         let key = (chunk.x, chunk.z);
-        self.load_chunk_block_entities(key, std::mem::take(&mut chunk.block_entities));
+        let mut entities = std::mem::take(&mut chunk.block_entities);
+        for (_, entity) in &mut entities {
+            entity.settle_stacks(&self.item_catalog);
+        }
+        self.load_chunk_block_entities(key, entities);
         if let Some(extras) = &chunk.saved {
             for (pos, attachments) in &extras.block_entity_attachments {
                 self.block_entities
@@ -595,6 +606,7 @@ impl World {
             path_type_cache: OnceLock::new(),
             infiniburn: None,
             golem_heads: None,
+            item_catalog: Default::default(),
             shape: LevelShape::OVERWORLD,
             chunks: Default::default(),
             border: Default::default(),
@@ -603,7 +615,7 @@ impl World {
             revision: 0,
             air,
             fast_lava: false,
-            generator_type: None,
+            generator: None,
             dirty_sections: Default::default(),
             dirty_light: Default::default(),
             light_edits: Vec::new(),
@@ -1523,25 +1535,71 @@ impl World {
     /// without, as the tag it was loaded or set with carries it (Sunrise's
     /// model holds no field for it).
     pub fn block_lock(&self, key: (i32, i32, i32)) -> Option<&sunrise_core::nbt::Tag> {
+        self.block_source(key)?.get("lock")
+    }
+    /// The tag the block entity at `key` was loaded or set with.
+    fn block_source(&self, key: (i32, i32, i32)) -> Option<&sunrise_core::nbt::Tag> {
         self.chunks
             .get(&(key.0 >> 4, key.2 >> 4))?
             .saved
             .as_ref()?
             .block_entity_sources
             .iter()
-            .find(|(p, _)| *p == key)?
-            .1
-            .get("lock")
+            .find(|(p, _)| *p == key)
+            .map(|(_, tag)| tag)
     }
     /// `LockCode.addToTag` for a tag a command gives a container (`setblock`,
     /// `data merge`): the tag it was set with keeps the lock, so `data get`
-    /// shows it, a player's open checks it and the save writes it.
+    /// shows it, a player's open checks it and the save writes it. A block entity
+    /// type that reads no lock, or a mod type that is not lockable, gets none.
     pub fn set_block_lock(&mut self, key: (i32, i32, i32), tag: &sunrise_core::nbt::Tag) {
+        let lockable = !matches!(
+            self.block_entities.get(&key),
+            Some(crate::containers::BlockEntity::Mod(entity)) if !entity.lockable()
+        );
+        let lock = sunrise_game_data::block_entity_nbt::lock(tag)
+            .filter(|_| lockable)
+            .cloned();
+        self.keep_block_field(key, tag, "lock", lock);
+    }
+    /// `BlockEntity.setComponents` with those of `tag`, the block entity as it is saved, for the
+    /// types whose model holds none. Whether they changed.
+    pub fn set_block_components(
+        &mut self,
+        key: (i32, i32, i32),
+        tag: &sunrise_core::nbt::Tag,
+    ) -> bool {
+        use crate::containers::BlockEntity;
         use sunrise_core::nbt::Tag;
-        let lock = tag.get("lock").and_then(|lock| match lock {
-            Tag::Compound(_) => Some(lock.clone()),
+        if matches!(
+            self.block_entities.get(&key),
+            None | Some(
+                BlockEntity::Banner(_) | BlockEntity::CopperGolemStatue(_) | BlockEntity::Mod(_)
+            )
+        ) {
+            return false;
+        }
+        let given = match tag.get("components") {
+            Some(Tag::Compound(map)) => read_components(map),
             _ => None,
-        });
+        };
+        let kept = self.block_source(key).and_then(|tag| tag.get("components"));
+        let changed = kept != given.as_ref();
+        if changed {
+            self.keep_block_field(key, tag, "components", given);
+        }
+        changed
+    }
+    /// Keeps `value` beside the block entity at `key` as `field` of its source, which is `tag`
+    /// when it has none, or drops the field.
+    fn keep_block_field(
+        &mut self,
+        key: (i32, i32, i32),
+        tag: &sunrise_core::nbt::Tag,
+        field: &str,
+        value: Option<sunrise_core::nbt::Tag>,
+    ) {
+        use sunrise_core::nbt::Tag;
         let mut tag = tag.clone();
         if let Tag::Compound(map) = &mut tag {
             map.remove_str("LootTable");
@@ -1555,12 +1613,12 @@ impl World {
             match at {
                 Some(i) => {
                     if let Tag::Compound(source) = &mut extras.block_entity_sources[i].1 {
-                        match lock {
-                            Some(lock) => {
-                                source.insert("lock".into(), lock);
+                        match value {
+                            Some(value) => {
+                                source.insert(field.into(), value);
                             }
                             None => {
-                                source.remove_str("lock");
+                                source.remove_str(field);
                             }
                         }
                     }
@@ -1568,8 +1626,12 @@ impl World {
                 // A container set at runtime has no source yet: the tag the
                 // command gave is the one it was set with, `id` and position
                 // included (the save checks the id before merging).
-                None if lock.is_some() => extras.block_entity_sources.push((key, tag.clone())),
-                None => {}
+                None => {
+                    if let (Some(value), Tag::Compound(map)) = (value, &mut tag) {
+                        map.insert(field.into(), value);
+                        extras.block_entity_sources.push((key, tag));
+                    }
+                }
             }
         });
     }
@@ -1711,8 +1773,55 @@ impl Default for HealthRules {
     }
 }
 
+/// `components` as a block entity reads them: each under its full id and as its codec writes it,
+/// without the ones that no codec takes. `None` when none is left.
+fn read_components(components: &sunrise_core::nbt::Compound) -> Option<sunrise_core::nbt::Tag> {
+    let mut read = sunrise_core::nbt::Compound::new();
+    for (key, value) in components {
+        let mut id = key.to_string_lossy();
+        if !id.contains(':') {
+            id.insert_str(0, "minecraft:");
+        }
+        let value = if sunrise_protocol::item::custom::id(&id).is_some() {
+            Some(value.clone())
+        } else {
+            sunrise_world::component_value::source::recoded_component_tag(&id, value).ok()
+        };
+        // Two spellings of one id: the first that reads is kept.
+        if let Some(value) = value
+            && read.get_str(&id).is_none()
+        {
+            read.insert(id.as_str().into(), value);
+        }
+    }
+    (!read.is_empty()).then_some(sunrise_core::nbt::Tag::Compound(read))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_block_entity_drops_the_components_no_codec_takes() {
+        let read = |text: &str| {
+            let (tag, _) = sunrise_core::nbt::parse_snbt(text).unwrap();
+            let sunrise_core::nbt::Tag::Compound(map) = tag else {
+                panic!("{text}");
+            };
+            super::read_components(&map)
+        };
+        let written = |text: &str| Some(sunrise_core::nbt::parse_snbt(text).unwrap().0);
+        assert_eq!(
+            read("{max_stack_size:7b,\"minecraft:rarity\":\"none\",\"minecraft:nothing\":1}"),
+            written("{\"minecraft:max_stack_size\":7}")
+        );
+        // The map gives `minecraft:custom_data` first, as Java's does.
+        assert_eq!(
+            read("{\"minecraft:custom_data\":{kept:1},custom_data:{a:1}}"),
+            written("{\"minecraft:custom_data\":{kept:1}}")
+        );
+        assert_eq!(read("{\"!minecraft:rarity\":{}}"), None);
+        assert_eq!(read("{}"), None);
+    }
+
     use super::{DirtySections, Weather, WeatherParams, World};
     use crate::chunk::{Chunk, MIN_Y, SECTIONS};
     use std::sync::Arc;

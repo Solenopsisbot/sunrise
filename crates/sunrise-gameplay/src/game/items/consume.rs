@@ -116,9 +116,10 @@ impl crate::game::ServerGame<'_> {
         {
             return;
         }
-        if let Some(remainder) =
-            sunrise_sim::item_sync::use_remainder(used, self.items().get(&used.item))
+        let items = self.items();
+        if let Some(remainder) = sunrise_sim::item_sync::use_remainder(used, items.get(&used.item))
         {
+            let remainder = remainder.created(items);
             if self.common.held(&lp.common).is_none() {
                 *self.common.held_mut(&mut lp.common) = Some(remainder);
             } else if let Some(rest) = self.add_stack_to_inventory(lp, remainder) {
@@ -255,8 +256,8 @@ impl crate::game::ServerGame<'_> {
             ) else {
                 return Ok(false);
             };
-            let info = game.common.res.items().get(&decision.stack.item);
-            Ok(decision.finish(m, base, synced, base.position(), info))
+            let items = game.common.res.items();
+            Ok(decision.finish(m, base, synced, base.position(), Some(items)))
         });
         result.unwrap_or(false)
     }

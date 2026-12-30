@@ -1,5 +1,6 @@
 //! Initial block-state providers, bound to immutable block and tag identities.
 mod catalog;
+pub mod mod_providers;
 mod noise;
 pub use catalog::StateProviderCatalog;
 pub(crate) mod properties;
@@ -259,6 +260,9 @@ enum Node {
         values: IntProvider,
         properties: Arc<StateProperties>,
     },
+    /// A mod-registered block state provider (`Registries.BLOCK_STATE_PROVIDER_TYPE`),
+    /// resolved once at decode.
+    Mod(Arc<dyn mod_providers::ModBlockStateProvider>),
 }
 #[derive(Debug)]
 pub enum StateProviderError<E> {
@@ -297,7 +301,7 @@ impl BlockStateProvider {
     ) -> Result<Self, DecodeError> {
         Self::decode(json, bindings, 0, &mut 65536, None)
     }
-    fn decode_holder(
+    pub(crate) fn decode_holder(
         json: &str,
         bindings: &StateProviderBindings<'_>,
         depth: usize,
@@ -334,10 +338,19 @@ impl BlockStateProvider {
             bindings.state(json, true),
             Self::decode_typed(json, bindings, depth, remaining, catalog),
         ) {
+            // A mod's config may hold an `id` of its own: its refusal is not a plain state.
+            (Ok(_), Err(error)) if Self::names_mod_type(json) => Err(error),
             (Ok(state), Err(_)) => Ok(Self(Node::Simple(state))),
             (Err(_), Ok(provider)) => Ok(provider),
-            _ => Err(DecodeError::Field("exclusive state or provider")),
+            (Ok(_), Ok(_)) => Err(DecodeError::Field("exclusive state or provider")),
+            (Err(_), Err(error)) => Err(error),
         }
+    }
+    fn names_mod_type(json: &str) -> bool {
+        serde_json::from_str::<serde_json::Value>(json)
+            .ok()
+            .and_then(|value| identifier(value.get("type")?.as_str()?).ok())
+            .is_some_and(|kind| mod_providers::mod_block_state_provider_type(&kind).is_some())
     }
     fn decode_typed(
         json: &str,
@@ -449,7 +462,18 @@ impl BlockStateProvider {
                 values: IntProvider::decode(required(&object, "values")?, depth + 1, remaining)?,
                 properties: bindings.properties()?,
             },
-            _ => return Err(DecodeError::Field("block state provider type")),
+            other => {
+                if let Some(ty) = mod_providers::mod_block_state_provider_type(other) {
+                    let value: serde_json::Value = serde_json::from_str(json)?;
+                    let scope = mod_providers::ProviderDecodeScope::new(
+                        depth, *remaining, bindings, catalog,
+                    );
+                    let provider = ty.decode(&value, &scope).map_err(DecodeError::Registry)?;
+                    *remaining = scope.remaining();
+                    return Ok(Self(Node::Mod(provider)));
+                }
+                return Err(DecodeError::Field("block state provider type"));
+            }
         }))
     }
     pub fn get_optional_state<W: FeatureWorld + PlacementContext>(
@@ -531,7 +555,22 @@ impl BlockStateProvider {
                     Some(state)
                 }
             }
+            Node::Mod(provider) => provider
+                .get_state(
+                    &mut mod_providers::ProviderRunContext::new(world),
+                    &mut super::mod_random::EngineRandom(random),
+                    position,
+                )
+                .map_err(|e| StateProviderError::Query(PlacementQueryError::Failed(e)))?,
         })
+    }
+    /// Returns the mod provider implementation if this provider was decoded from
+    /// a mod-registered type.
+    pub fn as_mod(&self) -> Option<&Arc<dyn mod_providers::ModBlockStateProvider>> {
+        match &self.0 {
+            Node::Mod(provider) => Some(provider),
+            _ => None,
+        }
     }
     pub fn get_state<W: FeatureWorld + PlacementContext>(
         &self,

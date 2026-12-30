@@ -5,11 +5,10 @@ use sunrise_gameplay_common::game::minecarts::cart_seat;
 use sunrise_gameplay_common::game::native_hooks::rider_position::GameHooks as _;
 use sunrise_gameplay_common::game::passengers_common::{
     boat_seat_facing, player_box_top, seat_position_on_cushion, seat_position_on_tnt,
-    vehicle_box_width,
+    turn_mob_in_boat, vehicle_box_width,
 };
 use sunrise_gameplay_common::game::seats_common::Seat;
 use sunrise_gameplay_common::minecart_seat::cart_seat_offset;
-use sunrise_level::camera_math::wrap_degrees;
 use sunrise_level::fast_hash::FxHashMap;
 use sunrise_sim::mobs::MobRides as _;
 use sunrise_sim::mobs::drops::is_animal;
@@ -204,7 +203,6 @@ impl ClientGame<'_> {
         b.previous_yaw = old_yaw;
         let b = &*b;
         let full = count == b.max_passengers();
-        let delta = b.delta_rotation;
         let boat_box = b.bounds_at(base.position());
         let ridden = sunrise_sim::motion::RiddenBoat {
             under_water: b.under_water(),
@@ -246,13 +244,10 @@ impl ClientGame<'_> {
             let Some((body, previous_body)) = facing else {
                 continue;
             };
-            m.head_yaw += delta;
-            m.body_yaw = body;
+            // `isLocalInstanceAuthoritative` is false here: the server turns the head with the boat.
+            turn_mob_in_boat(m, None, body);
             self.turn_replica(key, body, previous_body);
             self.set_old_body_yaw(key, previous_body);
-            let limit = m.kind.max_head_y_rot;
-            let d = wrap_degrees(body - m.head_yaw);
-            m.head_yaw += d - d.clamp(-limit, limit);
             if let Some(pose) = self.client.replicas.live_pose_mut(key) {
                 pose.head_yaw = m.head_yaw;
             }

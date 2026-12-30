@@ -8,6 +8,58 @@
 use super::Vertex;
 use glam::Mat4;
 
+const QUAD_ATTRIBUTES: [wgpu::VertexAttribute; 5] =
+    wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Uint32,3=>Unorm8x4,4=>Uint32];
+const LINE_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
+    wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Unorm8x4,3=>Float32];
+
+fn primitive_vertex_buffer_layouts() -> (
+    wgpu::VertexBufferLayout<'static>,
+    wgpu::VertexBufferLayout<'static>,
+) {
+    (
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &QUAD_ATTRIBUTES,
+        },
+        wgpu::VertexBufferLayout {
+            array_stride: 32,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &LINE_ATTRIBUTES,
+        },
+    )
+}
+
+fn begin_pack_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    label: &'static str,
+    color: &'a wgpu::TextureView,
+    depth: &'a wgpu::TextureView,
+) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: color,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    })
+}
+
 /// Initial per-view line and quad pre-reservation hint; buffers grow dynamically as needed.
 pub const DEFAULT_CAPACITY: u32 = 4096;
 
@@ -484,20 +536,9 @@ impl WorldPrimitives {
             bind_group_layouts: &[Some(layout)],
             ..Default::default()
         });
-        let quad_attributes =
-            wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Uint32,3=>Unorm8x4,4=>Uint32];
-        let line_attributes =
-            wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Unorm8x4,3=>Float32];
-        let quad_buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &quad_attributes,
-        })];
-        let line_buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: 32,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &line_attributes,
-        })];
+        let (quad_buffer, line_buffer) = primitive_vertex_buffer_layouts();
+        let quad_buffers = [Some(quad_buffer)];
+        let line_buffers = [Some(line_buffer)];
         let pipeline = |label: &str,
                         entry: [&str; 2],
                         buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
@@ -591,20 +632,9 @@ impl WorldPrimitives {
             label: Some("World primitives OIT"),
             source: wgpu::ShaderSource::Wgsl(oit_shader().into()),
         });
-        let quad_attributes =
-            wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Uint32,3=>Unorm8x4,4=>Uint32];
-        let line_attributes =
-            wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Unorm8x4,3=>Float32];
-        let quad_buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &quad_attributes,
-        })];
-        let line_buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: 32,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &line_attributes,
-        })];
+        let (quad_buffer, line_buffer) = primitive_vertex_buffer_layouts();
+        let quad_buffers = [Some(quad_buffer)];
+        let line_buffers = [Some(line_buffer)];
         let stages = [
             (super::oit::Stage::DepthBounds, "bounds"),
             (super::oit::Stage::Transmittance, "transmittance"),
@@ -778,6 +808,31 @@ impl WorldPrimitives {
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..4, range);
             }
+        }
+    }
+
+    fn draw_primitive_streams(
+        pass: &mut wgpu::RenderPass<'_>,
+        indices: &wgpu::Buffer,
+        pipelines: &PrimitivePipelines,
+        quads: &VertexPages,
+        lines: &VertexPages,
+        quad_ranges: [std::ops::Range<u32>; 2],
+        line_ranges: [std::ops::Range<u32>; 2],
+    ) {
+        for (through, (quad_range, line_range)) in
+            quad_ranges.into_iter().zip(line_ranges).enumerate()
+        {
+            Self::draw_pages(
+                pass,
+                indices,
+                (
+                    &pipelines.quad_pipelines[through],
+                    &pipelines.line_pipelines[through],
+                ),
+                (quads, 0, quad_range),
+                (lines, 0, line_range),
+            );
         }
     }
 
@@ -967,27 +1022,7 @@ impl WorldPrimitives {
         {
             return false;
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Prepared classic pack world stage"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: color,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        });
+        let mut pass = begin_pack_pass(encoder, "Prepared classic pack world stage", color, depth);
         self.draw_prepared_ranges(
             &mut pass,
             PreparedPass::Pack {
@@ -1064,45 +1099,18 @@ impl WorldPrimitives {
         if !has_primitives && !has_pipelines {
             return false;
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Classic pack custom geometry"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: color,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        });
+        let mut pass = begin_pack_pass(encoder, "Classic pack custom geometry", color, depth);
         if has_primitives {
             pass.set_bind_group(0, group, &[]);
-            for (through, (quad_range, line_range)) in
-                [(quads, lines), (quads_through, lines_through)]
-                    .into_iter()
-                    .enumerate()
-            {
-                Self::draw_pages(
-                    &mut pass,
-                    &self.indices,
-                    (
-                        &pipelines.quad_pipelines[through],
-                        &pipelines.line_pipelines[through],
-                    ),
-                    (&self.quads, 0, quad_range),
-                    (&self.lines, 0, line_range),
-                );
-            }
+            Self::draw_primitive_streams(
+                &mut pass,
+                &self.indices,
+                pipelines,
+                &self.quads,
+                &self.lines,
+                [quads, quads_through],
+                [lines, lines_through],
+            );
         }
         if has_pipelines {
             self.pipelines
@@ -1164,34 +1172,21 @@ impl WorldPrimitives {
         } else {
             (&self.quads, &self.lines, self.counts)
         };
-        let PrimitivePipelines {
-            quad_pipelines,
-            line_pipelines,
-        } = pipelines;
         let mut drew = false;
         for draw in draws {
             let [q, qt, l, lt] = draw.primitives.clone();
             if !(q.is_empty() && qt.is_empty() && l.is_empty() && lt.is_empty()) {
                 drew = true;
                 pass.set_bind_group(0, group, &[]);
-                for (i, (qr, lr)) in [
-                    (q, l),
-                    (
-                        counts[0] + qt.start..counts[0] + qt.end,
-                        counts[2] + lt.start..counts[2] + lt.end,
-                    ),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    Self::draw_pages(
-                        pass,
-                        &self.indices,
-                        (&quad_pipelines[i], &line_pipelines[i]),
-                        (quads, 0, qr),
-                        (lines, 0, lr),
-                    );
-                }
+                Self::draw_primitive_streams(
+                    pass,
+                    &self.indices,
+                    pipelines,
+                    quads,
+                    lines,
+                    [q, counts[0] + qt.start..counts[0] + qt.end],
+                    [l, counts[2] + lt.start..counts[2] + lt.end],
+                );
             }
         }
         drew
@@ -1218,22 +1213,15 @@ impl WorldPrimitives {
             {
                 let stage_pipelines = &oit_pipelines[stage_index];
                 pass.set_bind_group(0, group, &[]);
-                for (through, (quad_range, line_range)) in
-                    [(quads, lines), (quads_through, lines_through)]
-                        .into_iter()
-                        .enumerate()
-                {
-                    Self::draw_pages(
-                        pass,
-                        &self.indices,
-                        (
-                            &stage_pipelines.quad_pipelines[through],
-                            &stage_pipelines.line_pipelines[through],
-                        ),
-                        (&self.oit_quads, 0, quad_range),
-                        (&self.oit_lines, 0, line_range),
-                    );
-                }
+                Self::draw_primitive_streams(
+                    pass,
+                    &self.indices,
+                    stage_pipelines,
+                    &self.oit_quads,
+                    &self.oit_lines,
+                    [quads, quads_through],
+                    [lines, lines_through],
+                );
             }
         }
         self.pipelines.draw_oit(pass, stage, &self.indices);
@@ -1263,21 +1251,15 @@ impl WorldPrimitives {
         {
             pass.set_bind_group(0, group, &[]);
         }
-        for (through, (quad_range, line_range)) in [(quads, lines), (quads_through, lines_through)]
-            .into_iter()
-            .enumerate()
-        {
-            Self::draw_pages(
-                pass,
-                &self.indices,
-                (
-                    &self.pipelines_standard.quad_pipelines[through],
-                    &self.pipelines_standard.line_pipelines[through],
-                ),
-                (&self.quads, 0, quad_range),
-                (&self.lines, 0, line_range),
-            );
-        }
+        Self::draw_primitive_streams(
+            pass,
+            &self.indices,
+            &self.pipelines_standard,
+            &self.quads,
+            &self.lines,
+            [quads, quads_through],
+            [lines, lines_through],
+        );
         self.pipelines
             .draw_excluding(pass, &self.indices, first, last, &self.bound_mod_slots);
     }

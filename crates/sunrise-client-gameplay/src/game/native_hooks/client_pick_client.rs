@@ -288,7 +288,7 @@ impl crate::game::ClientGame<'_> {
                 .client_pick_body(&bodies.boats, id)?
                 .1
                 .entity_type_name(),
-            Target::Cart(id) => self.client_pick_body(&bodies.carts, id)?.1.kind.id(),
+            Target::Cart(id) => self.client_pick_body(&bodies.carts, id)?.1.id(),
             Target::Other(id) => {
                 if self.client.interactions.contains_key(&(id as i32)) {
                     "minecraft:interaction"

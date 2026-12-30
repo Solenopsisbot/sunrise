@@ -302,7 +302,8 @@ public final class VanillaEntityDeathLootOracle {
             case "arrow" -> {
                 var arrow = new net.minecraft.world.entity.projectile.arrow.Arrow(EntityTypes.ARROW, level);
                 arrow.setPos(1.5, 64.0, 0.5);
-                yield sources.arrow(arrow, killer);
+                // AbstractArrow.onHitEntity passes the arrow itself when getOwner() is null.
+                yield sources.arrow(arrow, killer == null ? arrow : killer);
             }
             case "fireball" -> {
                 var fireball = new net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball(EntityTypes.FIREBALL, level);
@@ -314,6 +315,15 @@ public final class VanillaEntityDeathLootOracle {
             case "fire" -> sources.onFire();
             default -> sources.generic();
         };
+        if (c.containsKey("holders")) {
+            if (killer != null) killer.setUUID(new java.util.UUID(0, 41));
+            Entity direct = source.getDirectEntity();
+            if (direct != null && direct != killer) direct.setUUID(new java.util.UUID(0, 72));
+            Entity cause = source.getEntity();
+            level.out.add("holders " + (cause == null ? "-" : cause.getScoreboardName())
+                + " " + (direct == null ? "-" : direct.getScoreboardName()));
+            return;
+        }
         victim.getRandom().setSeed(rand);
         Entity sourceEntity = source.getEntity();
         if (sourceEntity == null || sourceEntity.killedEntity(level, victim, source)) dropAll.invoke(victim, level, source);

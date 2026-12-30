@@ -80,7 +80,9 @@ fn reusable_entity_lifetimes_cover_clone_moves_and_vec_destruction() {
             ]),
         ),
     ]);
-    exercise(entity_nbt::item_entity_from_nbt(&saved, Vec3::ZERO, 0.0).unwrap());
+    exercise(
+        entity_nbt::item_entity_from_nbt(&saved, Vec3::ZERO, 0.0, &Default::default()).unwrap(),
+    );
     exercise(ExperienceOrb::new(Vec3::ZERO, 1));
     exercise(ArmorStand::new(Vec3::ZERO, 0.0));
     exercise(Painting {
@@ -95,7 +97,7 @@ fn reusable_entity_lifetimes_cover_clone_moves_and_vec_destruction() {
         ticks: 0,
     });
     exercise(entity_nbt::cushion_from_nbt(&saved).unwrap());
-    exercise(entity_nbt::item_frame_from_nbt(&saved).unwrap());
+    exercise(entity_nbt::item_frame_from_nbt(&saved, &Default::default()).unwrap());
     exercise(Mob::new(crate::mobs::sensor_scan_tests::kind(), 0.0));
     exercise(Projectile::new(ProjectileKind::Snowball, Vec3::ZERO, None));
 }

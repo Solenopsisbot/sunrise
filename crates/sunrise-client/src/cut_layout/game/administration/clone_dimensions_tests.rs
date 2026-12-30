@@ -167,8 +167,10 @@ fn block_in(
 #[test]
 #[ignore = "daily"]
 fn a_clone_to_another_dimension_lands_in_that_world_and_comes_back() {
+    let world = tempfile::tempdir().unwrap();
     let mut game_resources = None;
     let mut game = game(&mut game_resources);
+    game.server.session.install_fixture_root(world.path());
     game.with_turn(|game, lp| {
         let here = lp.common.lv.dim();
         assert_eq!(here, Dim::Overworld);

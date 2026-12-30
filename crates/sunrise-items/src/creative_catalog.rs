@@ -579,4 +579,96 @@ mod tests {
         assert_eq!(result[1].search, result[1].display);
         assert_eq!(result[3].search, vec![stack("test:next")]);
     }
+
+    /// The catalog build fires the edit callback for a declared tab with an
+    /// empty build; filling parent and search lists shows in both and in the
+    /// Search merge, a second injection composes, and two builds keep order.
+    #[test]
+    fn a_declared_tab_builds_from_the_contents_hook_and_stays_in_order() {
+        let catalog = Catalog::parse(&json!({
+            "schema":4,"item_features":{},"potion_features":{},"tabs":[
+                {"id":"minecraft:building_blocks","title":"Building Blocks","type":"CATEGORY","build":[]},
+                {"id":"example:cedar_works","title":"Cedar Works","type":"CATEGORY","build":[]},
+                {"id":"minecraft:search","title":"Search","type":"SEARCH","build":[]}
+            ]
+        }))
+        .unwrap();
+        let params = Parameters {
+            features: &[],
+            operator: false,
+            holders: &Default::default(),
+            items: &Items::empty(),
+        };
+        let fill =
+            |tab: &TabRecipe, _: &[std::sync::Arc<TabContents>], current: &mut TabContents| {
+                if tab.id == "example:cedar_works" {
+                    current.display.push(ItemStack::new("example:cedar_log", 1));
+                    current.search.push(ItemStack::new("example:cedar_log", 1));
+                }
+                if tab.id == "example:cedar_works" {
+                    current
+                        .display
+                        .push(ItemStack::new("example:cedar_planks", 1));
+                    current
+                        .search
+                        .push(ItemStack::new("example:cedar_planks", 1));
+                }
+            };
+        let first = catalog.build(params, None, fill);
+        let second = catalog.build(params, None, fill);
+        assert_eq!(
+            catalog
+                .tabs()
+                .iter()
+                .map(|tab| tab.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "minecraft:building_blocks",
+                "example:cedar_works",
+                "minecraft:search"
+            ]
+        );
+        assert_eq!(
+            first[1]
+                .display
+                .iter()
+                .map(|stack| stack.item.as_ref())
+                .collect::<Vec<_>>(),
+            ["example:cedar_log", "example:cedar_planks"]
+        );
+        assert_eq!(first[1].search, first[1].display);
+        assert!(
+            catalog
+                .search_display(&first)
+                .iter()
+                .any(|stack| &*stack.item == "example:cedar_log")
+        );
+        assert_eq!(
+            first[1]
+                .display
+                .iter()
+                .map(|stack| stack.item.as_ref())
+                .collect::<Vec<_>>(),
+            second[1]
+                .display
+                .iter()
+                .map(|stack| stack.item.as_ref())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            catalog
+                .tabs()
+                .iter()
+                .map(|tab| tab.id.as_str())
+                .collect::<Vec<_>>(),
+            second
+                .iter()
+                .enumerate()
+                .map(|(i, _)| catalog.tabs()[i].id.as_str())
+                .collect::<Vec<_>>()
+        );
+        let empty = catalog.build(params, None, |_, _, _| {});
+        assert!(empty[1].display.is_empty());
+        assert_eq!(catalog.tabs()[1].id, "example:cedar_works");
+    }
 }

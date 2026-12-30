@@ -38,6 +38,7 @@ impl ParsedStationRecipe {
     pub(crate) fn parse(
         id: String,
         v: &Value,
+        items: &crate::items::Items,
         ingredient: impl Fn(&Value) -> Option<Ingredient>,
     ) -> Option<Self> {
         match v["type"].as_str().unwrap_or("") {
@@ -53,7 +54,7 @@ impl ParsedStationRecipe {
                     template: parse_optional("template")?,
                     base: ingredient(&v["base"])?,
                     addition: parse_optional("addition")?,
-                    result: Template::parse(&v["result"])?,
+                    result: Template::parse(&v["result"], items)?,
                 }))
             }
             "minecraft:smithing_trim" => Some(Self::Smithing(Smithing::Trim {
@@ -80,7 +81,7 @@ impl ParsedStationRecipe {
             "minecraft:stonecutting" => Some(Self::Stonecutting(Stonecutting {
                 id,
                 input: ingredient(&v["ingredient"])?,
-                result: Template::parse(&v["result"])
+                result: Template::parse(&v["result"], items)
                     .filter(|template| template.item.is_some())?
                     .create(),
             })),

@@ -8,13 +8,14 @@ use crate::game::ServerGame;
 use crate::game::server_side::creatures_server::borrowed_tick::drain_effect_latches;
 use sunrise_core::{geometry::Vec3, random::RandomSource};
 use sunrise_sim::{
+    minecart_types::behavior_spec,
     mobs::Who,
     projectiles::{Projectile, ProjectileKind, Turn},
     store::{
         base::{BaseFlags, SHARED_FLAG_ON_FIRE, u128_to_uuid, uuid_to_u128},
         classes_generated::{
             AbstractArrowC, ArrowC, ClassId, EntityC, FireballC, ThrowableItemProjectileC,
-            WitherSkullC, kind_spec,
+            WitherSkullC,
         },
         key::EntityKey,
         occupant::ServerOccupant,
@@ -316,7 +317,7 @@ impl ServerGame<'_> {
         let base = lp.common.lv.store.base(key);
         let holds_item = with_item
             && base
-                .and_then(|base| kind_spec(base.kind))
+                .and_then(|base| behavior_spec(base.kind))
                 .is_some_and(|spec| {
                     spec.has_class(ClassId::Fireball)
                         || spec.has_class(ClassId::ThrowableItemProjectile)

@@ -512,11 +512,14 @@ pub fn prepare<'a>(
                 });
         }
     }
-    let generated = if sdk.runtime_role().is_some() {
-        api_gen::patch::generate(&source, CRATE, &targets, &extras, &index)
-    } else {
-        api_gen::patch::generate_for_main_sdk(&source, CRATE, &targets, &extras, &index)
-    };
+    let generated = api_gen::patch::generate_for_sdk(
+        &source,
+        CRATE,
+        &targets,
+        &extras,
+        &index,
+        sdk.runtime_role().is_none(),
+    );
     let refusals: Vec<String> = match &generated {
         Ok(_) => Vec::new(),
         Err(refused) => refused

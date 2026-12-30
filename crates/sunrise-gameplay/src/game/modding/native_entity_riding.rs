@@ -207,7 +207,7 @@ impl crate::game::ServerGame<'_> {
                 .riding_wire_key(lp, vehicle_id)
                 .filter(|&key| lp.common.lv.bodies.boats.contains(key))
             {
-                Some(self.boat_dismount_target(lp, key, f64::from(rider.mob.width()), rider_yaw))
+                Some(self.boat_mob_dismount_target(lp, key, rider.mob, rider_yaw))
             } else if let Some((mount, mount_base)) = vehicle {
                 Some(
                     self.horse_dismount_mobs(lp, (mount, mount_base), (rider.mob, rider.synced))

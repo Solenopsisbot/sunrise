@@ -1,0 +1,1 @@
+sunrise-gameplay game::server_side::commands::data::summoned_base_tests::rotate_and_tp_turn_every_entity lib daily resources

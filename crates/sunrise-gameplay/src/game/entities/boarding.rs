@@ -19,8 +19,8 @@ use sunrise_gameplay_common::game::side_ops::world::WorldSideGameExt as _;
 use sunrise_sim::lan::{
     BodyParts, BodyState, PlayerBodies as _, PlayerKey, player_record::PlayerBody,
 };
+use sunrise_sim::minecart_types::behavior_spec;
 use sunrise_sim::store::{
-    classes_generated::kind_spec,
     entity_store::StoreView,
     family::Family,
     level_lifetime::{LevelInstance, LevelPin, LevelRegistryPin as _},
@@ -569,7 +569,7 @@ impl ServerGame<'_> {
         let on_mob = vehicle
             .entity_key()
             .and_then(|key| lp.common.lv.store.base(key))
-            .and_then(|base| kind_spec(base.kind))
+            .and_then(|base| behavior_spec(base.kind))
             .is_some_and(|spec| spec.family == Family::Mob);
         if !on_mob {
             return;

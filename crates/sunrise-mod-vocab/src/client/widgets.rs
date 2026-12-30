@@ -912,6 +912,24 @@ pub trait ScreenWidget: Send + 'static {
     }
 }
 
+/// What kind of control a [`ScreenChild`] is, so a mod can tell text fields from buttons
+/// without guessing from order, rectangle, or message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+// no wire: live screen-local child snapshot classification.
+#[non_exhaustive]
+pub enum ScreenChildKind {
+    /// A single-line or multiline text field (`EditBox` / `MultiLineEditBox`).
+    TextField,
+    /// A push or cycle button (`AbstractButton`).
+    Button,
+    /// A checkbox (`Checkbox`).
+    Checkbox,
+    /// A slider (`AbstractSliderButton`).
+    Slider,
+    /// Anything else, including a mounted custom widget.
+    Other,
+}
+
 /// An initialized child listed by [`ScreenWidgets::children`].
 #[derive(Clone, Debug, PartialEq)]
 // no wire: live screen-local child snapshot containing an opaque ScreenWidgetId.
@@ -919,6 +937,8 @@ pub trait ScreenWidget: Send + 'static {
 pub struct ScreenChild {
     /// The screen-local handle used to inspect, mutate, press, or remove the child.
     pub id: ScreenWidgetId,
+    /// What kind of control this child is.
+    pub kind: ScreenChildKind,
     /// `[x, y, width, height]` in GUI pixels, reflecting any live bounds override.
     pub rect: [f32; 4],
     /// The child's vanilla message (`AbstractWidget.getMessage`), or `None` when the widget has
@@ -948,6 +968,7 @@ impl ScreenChild {
     pub fn new(id: ScreenWidgetId, rect: [f32; 4], message: Option<Text>) -> Self {
         Self {
             id,
+            kind: ScreenChildKind::Other,
             rect,
             message,
             active: true,
@@ -1067,6 +1088,38 @@ pub trait ScreenWidgets {
     ///
     /// Rejects stale ids or malformed text trees (`false`, no change). Does not change `id`.
     fn set_message(&mut self, id: ScreenWidgetId, message: Text) -> bool;
+
+    /// Write the whole value at once into text field `id` (`EditBox.setValue`); an empty
+    /// `value` clears it.
+    ///
+    /// Single-line values truncate to the field maximum in UTF-16 code units without splitting
+    /// a character; the cursor moves to the end and any selection clears. Newlines and control
+    /// characters follow the engine value setter, not typing filters. Multiline dialog fields
+    /// follow the engine character and line limits; a value that would overflow the line limit
+    /// is refused whole (`false`, no change).
+    ///
+    /// Returns `false`, changing nothing, for a stale or unknown id, a non-field child, a
+    /// read-only field, a removed or suppressed engine child, and engine text fields outside a
+    /// server dialog (chat, anvil, sign, book and similar keep returning `false` in this scope).
+    /// Server dialog text inputs and mounted mod text fields are the supported targets. On the
+    /// staging registrar (`Hooks::screen_init_pre` / `screen_init_post`) only a mounted field
+    /// added on that registrar can be set; engine children return `false` there, so use live
+    /// [`ClientHost::screen_widgets`] for dialog fields.
+    ///
+    /// When the stored value of a mounted mod field changes, its [`TextField::on_change`] runs
+    /// once with the new value before this returns, as it does for typing. Writing the value the
+    /// field already holds does not run it. From inside a field's own callback, setting that same
+    /// field returns `false`. While the field is only staged (on the registrar that added it,
+    /// before the screen mounts it), the value is written as its starting value and `on_change`
+    /// does not run, then or on mounting. Dialog inputs have no mod callback.
+    ///
+    /// Does not itself submit, press a button, close the screen, or move focus.
+    /// There is deliberately no value read-back: a password stays write-only through this API.
+    ///
+    /// The default, for a host that keeps no text fields, sets nothing and returns `false`.
+    fn set_text_value(&mut self, _id: ScreenWidgetId, _value: &str) -> bool {
+        false
+    }
 
     /// Enable or disable `id` (`AbstractWidget.active`).
     fn set_active(&mut self, id: ScreenWidgetId, active: bool) -> bool;

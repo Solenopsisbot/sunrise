@@ -52,7 +52,7 @@ impl crate::game::ServerGame<'_> {
                 position: None,
                 direct_type: None,
             },
-            |(damage, _)| mob_source(&damage, &attack),
+            |hit| mob_source(&hit.damage, &attack),
         );
         let source = accepted.map_or(fallback, |hit| hit.source());
         let weapon = accepted

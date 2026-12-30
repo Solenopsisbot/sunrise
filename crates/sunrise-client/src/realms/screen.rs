@@ -4799,21 +4799,8 @@ impl Screen {
                 return Outcome::None;
             }
         }
-        // `RealmsResetWorldScreen`'s tiles are drawn, not widgets: the click is a rectangle.
-        if let SubScreen::ResetWorld { reset, .. } = &self.subscreen {
-            if reset.is_some() {
-                return Outcome::None;
-            }
-            let cx = (w / 2.0).floor();
-            let top = reset_content_y(h);
-            // `FrameButton` is 60 wide and 69 tall (its label is part of the control).
-            let tile = (0..6).find(|i| {
-                let (tx, ty) = reset_tile(cx, top, *i);
-                x >= tx && x < tx + 60.0 && y >= ty && y < ty + 69.0
-            });
-            if let Some(tile) = tile {
-                return self.click(Some(70 + tile as u8), x, y, (w, h));
-            }
+        // `RealmsResetWorldScreen` has no list: its tiles arrive as button ids.
+        if matches!(self.subscreen, SubScreen::ResetWorld { .. }) {
             return Outcome::None;
         }
         // `Entry.mouseClicked` checks its two link buttons before the list; the question
@@ -5889,6 +5876,13 @@ impl Screen {
                         None,
                     ));
                 } else {
+                    // `RealmsResetWorldScreen.init`: the six frame controls are registered
+                    // before Back, matching their draw and keyboard navigation order.
+                    let top = reset_content_y(h);
+                    for (i, (label, _)) in RESET_TILES.iter().enumerate() {
+                        let (x, y) = reset_tile(cx, top, i);
+                        buttons.push((x, y, 60.0, t(label), true, 70 + i as u8, None));
+                    }
                     buttons.push((cx - 75.0, h - 27.0, 150.0, t("gui.back"), true, 76, None));
                 }
             }
@@ -6115,6 +6109,16 @@ impl Screen {
             }
         }
         buttons
+    }
+
+    /// The picture for a reset frame button, while that screen accepts its six actions.
+    pub(crate) fn reset_tile_image(&self, id: u8) -> Option<&'static str> {
+        if !matches!(self.subscreen, SubScreen::ResetWorld { reset: None, .. }) {
+            return None;
+        }
+        RESET_TILES
+            .get(usize::from(id.checked_sub(70)?))
+            .map(|(_, image)| *image)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8202,7 +8206,8 @@ impl Screen {
                 ..
             }) => {
                 self.draw_main(batch, atlas, cursor, w, h, false);
-                batch.fill_target(atlas, rgba(16, 16, 16, 192));
+                // `Screen.extractTransparentBackground`, as for the popups below.
+                batch.fill_gradient_target(atlas, 0xC010_1010, 0xD010_1010);
                 let lines = if message.is_empty() {
                     Vec::new()
                 } else {
@@ -8592,58 +8597,6 @@ impl Screen {
                         for (i, line) in wrap_lines(e, atlas, w - 40.0).iter().enumerate() {
                             centered(batch, atlas, line, cx, h - 56.0 + i as f32 * 10.0, RED);
                         }
-                    }
-                    // `RealmsResetWorldScreen.init`'s tiles: Generate New World, Upload, the
-                    // four groups. Generate New World opens Create New World
-                    // (`RealmsCreateWorldFlow.createWorld`) and uploads what it made.
-                    let tiles = [
-                        ("mco.reset.world.generate", "gui/realms/new_world"),
-                        ("mco.upload.select.world.title", "gui/realms/upload"),
-                        ("mco.reset.world.template", "gui/realms/survival_spawn"),
-                        ("mco.reset.world.adventure", "gui/realms/adventure"),
-                        ("mco.reset.world.experience", "gui/realms/experience"),
-                        ("mco.reset.world.inspiration", "gui/realms/inspiration"),
-                    ];
-                    let content_y = reset_content_y(h);
-                    for (i, (label, image)) in tiles.iter().enumerate() {
-                        let (x, y) = reset_tile(cx, content_y, i);
-                        // The control is 60x69: the frame plus its label.
-                        let hover = crate::ui::hovered(cursor, x, y, 60.0, 69.0);
-                        let frame = if hover { 0xFF90_9090 } else { u32::MAX };
-                        batch.fill(atlas, x + 2.0, y + 2.0, 56.0, 56.0, 0xFF20_2020);
-                        // `FrameButton`: the picture inside `widget/slot_frame`.
-                        crate::ui::nine_slice(
-                            batch,
-                            atlas,
-                            image,
-                            x + 2.0,
-                            y + 2.0,
-                            56.0,
-                            56.0,
-                            frame,
-                        );
-                        crate::ui::nine_slice(
-                            batch,
-                            atlas,
-                            "widget/slot_frame",
-                            x,
-                            y,
-                            60.0,
-                            60.0,
-                            frame,
-                        );
-                        let color = if hover { GREY } else { u32::MAX };
-                        let text = t(label);
-                        let width = HudBatch::text_width(atlas, &text);
-                        // `FrameButton.extractContents`: `centeredText(..., x + 28, y - 14)`.
-                        batch.text(
-                            atlas,
-                            &text,
-                            x + 28.0 - (width / 2.0).floor(),
-                            y - 14.0,
-                            color,
-                            true,
-                        );
                     }
                 }
             }

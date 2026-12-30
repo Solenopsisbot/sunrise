@@ -7,6 +7,12 @@ pub trait Hooks {
     /// insertion if the entity snapshot, block state or offered stack cannot be represented.
     /// Face, input-slot and stack limits still apply.
     ///
+    /// `face` is the face of this block the stack comes in through, the one vanilla gives
+    /// `WorldlyContainer.canPlaceItemThroughFace`: a hopper, dropper or crafter above the block
+    /// and facing down inserts through `Up`. `ITEMS` and `STORAGE` inserts give the side the
+    /// handler was taken from. `None` when the insert has no direction, as for `/loot insert`,
+    /// `/loot replace block` and a handler with no side.
+    ///
     /// This is a read-only query on the entity's position, block state, saved data and
     /// current slots, with no Host. The state is the block at this entity's own position,
     /// not the block of the hopper, dropper or other caller.
@@ -25,7 +31,7 @@ pub trait Hooks {
         receiver = "associated",
         dispatch = "flat",
         side = "server",
-        version = 2,
+        version = 3,
         contract = "replace",
         out = "allowed",
         scope = "block_entity",
@@ -38,6 +44,7 @@ pub trait Hooks {
         state: mod_api::BlockState,
         slot: usize,
         stack: &mod_api::ItemStack,
+        face: Option<Direction>,
         allowed: &mut Option<bool>,
     );
 }

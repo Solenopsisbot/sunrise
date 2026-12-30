@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare shulker bullet origin, stand-on checks, and 26.3 tick rotation against vanilla."""
+"""Compare shulker bullet origin, collisions, stand-on checks, and tick rotation against vanilla."""
 import argparse
 import json
 import os
@@ -82,6 +82,14 @@ def turn_cases():
     return rows
 
 
+def hit_cases():
+    """A block or entity hit still leaves the bullet at its full-move destination."""
+    return [
+        dict(mode=mode, seed=1, cells=[], velocity=[f64_hex(v) for v in (1.5, 0.0, 0.0)])
+        for mode in ('hit_block', 'hit_entity')
+    ]
+
+
 def make_input(build):
     rows = []
     for position in ([0.5, 64.0, 0.5], [-7.5, -3.0, 12.5]):
@@ -97,6 +105,7 @@ def make_input(build):
                 rows.append(dict(mode='stand', seed=1, cells=[], pos=pos, block='minecraft:' + block,
                                  y=pos[1] + above))
     rows.extend(turn_cases())
+    rows.extend(hit_cases())
     path = build / 'inputs.jsonl'
     path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
     return path, len(rows)
@@ -191,7 +200,8 @@ def main():
     harness.differential(
         'rust-shulker-bullet-parity', 'VanillaShulkerBulletOracle', 'shulker_bullet_probe', make_input,
         'The real 26.3 ShulkerBullet(level, shulker, target, axis) constructor, Level.loadedAndEntityCanStandOn, '
-        'and ShulkerBullet.tick rotation via ProjectileUtil.rotateTowardsMovement(this, 0.5F) including Breeze deflection.',
+        'ShulkerBullet.tick block and entity hit destinations, and tick rotation via '
+        'ProjectileUtil.rotateTowardsMovement(this, 0.5F) including Breeze deflection.',
         sources=[lab.ROOT / 'crates/sunrise-sim/src/mobs/shulker.rs',
                  lab.ROOT / 'crates/sunrise-sim/src/projectiles.rs',
                  lab.ROOT / 'crates/sunrise-level/src/collisions.rs',

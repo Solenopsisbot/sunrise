@@ -602,7 +602,6 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     pub(crate) fn tripwire_check_pressed(&mut self, pos: BlockPos) {
         let b = self.b;
         let state = self.state(pos);
-        let was = b.table.bool(state, b.props.powered);
         let top = if b.table.bool(state, b.props.attached) {
             2.5 / 16.0
         } else {
@@ -624,6 +623,14 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             .level
             .count_entities(area, super::EntityQuery::Everything)
             > 0;
+        self.tripwire_set_pressed(pos, pressed);
+    }
+    /// `TripWireBlock.checkPressed(level, pos, entities)`, where `pressed` tells
+    /// whether one of the entities doesn't ignore block triggers.
+    pub(crate) fn tripwire_set_pressed(&mut self, pos: BlockPos, pressed: bool) {
+        let b = self.b;
+        let state = self.state(pos);
+        let was = b.table.bool(state, b.props.powered);
         let block = b.block(state);
         if pressed != was {
             let next = b.table.set_bool(state, b.props.powered, pressed);

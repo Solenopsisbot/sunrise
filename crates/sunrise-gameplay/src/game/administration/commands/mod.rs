@@ -12,7 +12,7 @@ pub(in crate::game) mod effects;
 pub mod execute;
 pub(in crate::game) mod extra;
 pub(in crate::game) mod give;
-pub(in crate::game) mod item_count;
+pub(in crate::game) mod item_tests;
 pub mod items;
 pub(in crate::game) mod misc;
 pub(in crate::game) mod modprofile;
@@ -38,10 +38,7 @@ use sunrise_command::{
     args::{BlockInput, Coordinates, ItemInput, Selector},
     vanilla::DIFFICULTIES,
 };
-use sunrise_core::{
-    fast_hash::FxHashMap, java_number::float_to_string, java_string::java_trim,
-    random::RandomSource,
-};
+use sunrise_core::{fast_hash::FxHashMap, java_number::float_to_string, random::RandomSource};
 use sunrise_game_data::gamerules::{self, Value};
 use sunrise_gameplay_common::game::api_values::block_edit::block_predicate_matches_state;
 use sunrise_protocol::packets::play::{self, Clientbound as C};
@@ -123,8 +120,8 @@ impl crate::game::ServerGame<'_> {
         }
     }
     pub(in crate::game::server_side) fn position_arg(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         ctx: &Context,
         name: &str,
     ) -> Option<[f64; 3]> {
@@ -238,68 +235,15 @@ impl crate::game::ServerGame<'_> {
                 }
                 if s.delta.iter().any(Option::is_some) {
                     let d = s.delta.map(|v| v.unwrap_or(0.0));
-                    if let Some(bounds) = self.selector_target_bounds(lp, t) {
-                        if !selector_bounds::selector_box(origin, d).intersects(bounds) {
-                            return None;
-                        }
-                    } else {
-                        // Unmodeled boxes retain their previous point fallback.
-                        for i in 0..3 {
-                            let (a, b) = (
-                                origin[i].min(origin[i] + d[i]),
-                                origin[i].max(origin[i] + d[i]) + 1.0,
-                            );
-                            if p[i] < a || p[i] >= b {
-                                return None;
-                            }
-                        }
+                    let bounds = self.selector_target_bounds(lp, t)?;
+                    if !selector_bounds::selector_box(origin, d).intersects(bounds) {
+                        return None;
                     }
                 }
                 Some((t, d2))
             })
             .collect()
     }
-    /// `EntityLookup.getEntities`: insertion order for the joined families in
-    /// unbounded arbitrary queries. Spatial queries keep their existing path;
-    /// their section membership order is a separate traversal.
-    /// With only the `Entity::isAlive` ones when `alive_only` (`@e` and `@n`).
-    pub(in crate::game) fn global_selector_candidates(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
-        alive_only: bool,
-    ) -> Vec<Target> {
-        let original = self.level_candidates(lp, alive_only);
-        let mut remaining = FxHashMap::<Target, usize>::default(); // LOOKUP: counts candidates
-        let mut by_id = FxHashMap::<i32, Target>::default(); // LOOKUP: finds candidates by id
-        for target in &original {
-            *remaining.entry(*target).or_default() += 1;
-            if let Some(id) = target.non_player_entity_id() {
-                by_id.entry(id).or_insert(*target);
-            }
-        }
-        let mut ordered = Vec::with_capacity(original.len());
-        let store = &lp.common.lv.store;
-        for occupant in store.tick_list().iter_live() {
-            if let ServerOccupant::Entity(key) = occupant
-                && let Some(base) = store.base(key)
-                && let Some(&target) = by_id.get(&base.id.wire())
-                && let Some(count) = remaining.get_mut(&target)
-                && *count > 0
-            {
-                *count -= 1;
-                ordered.push(target);
-            }
-        }
-        for target in original {
-            let count = remaining.get_mut(&target).expect("an original candidate");
-            if *count > 0 {
-                *count -= 1;
-                ordered.push(target);
-            }
-        }
-        ordered
-    }
-
     /// `ServerLevel.getEntityOrPart` for a part: the `EnderDragonPart` of the
     /// level in place with this network id. `level_entity` does not find it,
     /// as `Level.getEntity` does not: no selector or command reaches a part.
@@ -358,6 +302,28 @@ impl crate::game::ServerGame<'_> {
         let dim = self.resident_target_dimension(lp, t)?;
         let id = LevelId::loaded(lp, self, dim)?;
         self.run_in_level(lp, id, f).ok()
+    }
+    /// `target_name` of an entity in any level; a player's needs none in place.
+    pub(in crate::game) fn target_name_in_own_level(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        t: Target,
+    ) -> Text {
+        if t.is_player() {
+            return self.target_name(lp, t);
+        }
+        self.in_target_level(lp, t, |g, lp| g.target_name(lp, t))
+            .unwrap_or_else(|| self.target_name(lp, t))
+    }
+    /// Where an entity stands and looks, in any level.
+    pub(in crate::game) fn target_pose(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        t: Target,
+    ) -> Option<([f64; 3], [f32; 2])> {
+        self.in_target_level(lp, t, |g, lp| {
+            Some((g.target_position(lp, t)?, g.target_rotation(lp, t)))
+        })?
     }
     /// EntityArgument.getEntities / getPlayers / getEntity / getPlayer.
     pub(in crate::game) fn entities(
@@ -516,6 +482,12 @@ impl crate::game::ServerGame<'_> {
         {
             self.native_entity_teleport(lp, lp.common.lv.dim().id(), entity as u32, from, to);
         }
+        // `ItemEntity.teleport`: it joins the stacks where it lands at once.
+        if let Target::Item(id) = t
+            && let Some(key) = entity_key_of(&lp.common.lv.store, id)
+        {
+            self.merge_item_neighbours(lp, key, false);
+        }
     }
 
     /// `ServerPlayer.teleport` via `ServerGamePacketListenerImpl.teleport`: place the acting
@@ -546,6 +518,7 @@ impl crate::game::ServerGame<'_> {
                 lp.common.pl.pitch = pitch.clamp(-90.0, 90.0);
             }
         }
+        self.sync_acting_player_store_body(lp);
         from
     }
 
@@ -762,9 +735,7 @@ impl crate::game::ServerGame<'_> {
                 if let Some(key) = entity_key_of(&lp.common.lv.store, id)
                     && lp.common.lv.bodies.fangs.contains(key)
                 {
-                    let angles = rotation
-                        .filter(|r| r[0].is_finite())
-                        .and_then(|[yaw, _]| Some([yaw, lp.common.lv.store.base(key)?.pitch]));
+                    let angles = base_angles(lp, key, rotation);
                     self.teleport_store_pose(lp, key, v, angles);
                 }
             }
@@ -783,6 +754,7 @@ impl crate::game::ServerGame<'_> {
                     }
                     let angles = rotation.map(|_| [o.yaw, o.pitch]);
                     self.teleport_store_pose(lp, key, v, angles);
+                    self.attach_to_block(lp, key, v);
                 }
             }
             Target::Crystal(id) => {
@@ -791,7 +763,12 @@ impl crate::game::ServerGame<'_> {
                 {
                     (c.position, c.fall.0) = (v, true); // performTeleport: setOnGround(true)
                     c.previous = v;
-                    self.teleport_store_pose(lp, key, v, None);
+                    let angles = rotation.map(|r| {
+                        c.rotation = teleport_angles(c.rotation, r);
+                        c.rotation
+                    });
+                    self.edit_mob_velocity(lp, key, |v| teleport_velocity(v, relative, false));
+                    self.teleport_store_pose(lp, key, v, angles);
                 }
             }
             Target::Dragon(id) => {
@@ -800,7 +777,11 @@ impl crate::game::ServerGame<'_> {
                 {
                     d.position = v;
                     d.previous = v;
-                    self.teleport_store_pose(lp, key, v, None);
+                    let angles = rotation.map(|r| teleport_angles([d.yaw, d.pitch], r));
+                    if let Some(rotation) = angles {
+                        crate::game::server_side::vehicle_teleport::turn_body(lp, key, rotation);
+                    }
+                    self.teleport_store_pose(lp, key, v, angles);
                 }
             }
             Target::Tnt(id) => {
@@ -819,18 +800,15 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             Target::Cushion(id) => {
-                // BlockAttachedEntity.setPos: the block it rests on follows the position.
-                if let Some(key) = entity_key_of(&lp.common.lv.store, id)
-                    && let Some(c) = lp.common.lv.bodies.cushions.get_mut(key)
-                {
-                    c.pos = [v.x.floor() as i32, v.y.floor() as i32, v.z.floor() as i32];
-                    if let Some(r) = rotation {
-                        c.yaw = r[0];
+                if let Some(key) = entity_key_of(&lp.common.lv.store, id) {
+                    let angles = base_angles(lp, key, rotation);
+                    if let Some(c) = lp.common.lv.bodies.cushions.get_mut(key)
+                        && let Some([yaw, _]) = angles
+                    {
+                        c.yaw = yaw;
                     }
-                    let yaw = c.yaw;
-                    let angles =
-                        rotation.and_then(|_| Some([yaw, lp.common.lv.store.base(key)?.pitch]));
                     self.teleport_store_pose(lp, key, v, angles);
+                    self.attach_to_block(lp, key, v);
                 }
             }
             Target::Falling(id) => {
@@ -879,7 +857,8 @@ impl crate::game::ServerGame<'_> {
                 if let Some(key) = entity_key_of(&lp.common.lv.store, id)
                     && lp.common.lv.bodies.ominous_spawners.contains(key)
                 {
-                    self.teleport_store_pose(lp, key, v, None);
+                    let angles = base_angles(lp, key, rotation);
+                    self.teleport_store_pose(lp, key, v, angles);
                 }
             }
             Target::Eye(id) => {
@@ -895,7 +874,8 @@ impl crate::game::ServerGame<'_> {
                     && let Some(c) = lp.common.lv.bodies.clouds.get_mut(key)
                 {
                     c.at = pos;
-                    self.teleport_store_pose(lp, key, v, None);
+                    let angles = base_angles(lp, key, rotation);
+                    self.teleport_store_pose(lp, key, v, angles);
                 }
             }
             Target::Bolt(id) => {
@@ -907,7 +887,13 @@ impl crate::game::ServerGame<'_> {
                 }
             }
             // A hook follows its own tick and a dragon part its dragon's.
-            Target::Frame(_) | Target::Painting(_) => self.teleport_hanging(lp, t, v),
+            Target::Frame(id) | Target::Painting(id) => {
+                if let Some(key) = entity_key_of(&lp.common.lv.store, id) {
+                    let angles = base_angles(lp, key, rotation);
+                    self.teleport_store_pose(lp, key, v, angles);
+                    self.attach_to_block(lp, key, v);
+                }
+            }
             Target::Hook(_) | Target::DragonPart(_) | Target::Knot(_) => {}
         }
         if !matches!(t, Target::Player | Target::Guest(_) | Target::Mob(_))
@@ -1381,9 +1367,11 @@ impl crate::game::ServerGame<'_> {
         // The command clears the old block entity without its side effects
         // (UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS); the new block gets a fresh one.
         let key = (pos[0], pos[1], pos[2]);
-        if old != new {
+        if old != new
+            && let Some(sunrise_level::containers::BlockEntity::Jukebox(_)) =
+                lp.common.lv.world.block_entities.remove(&key)
+        {
             self.jukebox_removed(lp, pos);
-            lp.common.lv.world.block_entities.remove(&key);
         }
         if strict {
             self.with_level(lp, |b, level, ticks| {
@@ -2056,117 +2044,6 @@ impl crate::game::ServerGame<'_> {
         }
         predicate.id == item
     }
-    /// `ItemPredicateArgument`: the item test and its `[...]` component
-    /// tests (presence, `=` equality, `!` negation, `|` alternatives).
-    pub fn stack_matches(&self, predicate: &ItemInput, stack: &ItemStack) -> bool {
-        if !self.item_matches(predicate, &stack.item) {
-            return false;
-        }
-        let Some(tests) = predicate.components.as_deref() else {
-            return true;
-        };
-        let inner = java_trim(tests)
-            .strip_prefix('[')
-            .and_then(|t| t.strip_suffix(']'))
-            .unwrap_or("");
-        let components = sunrise_items::item_data::effective_components(stack, self.items());
-        let test = |term: &str| -> bool {
-            let term = java_trim(term);
-            let (negated, term) = match term.strip_prefix('!') {
-                Some(t) => (true, java_trim(t)),
-                None => (false, term),
-            };
-            let split = term.find(['=', '~']).unwrap_or(term.len());
-            let id = java_trim(&term[..split]);
-            let id = if id.contains(':') {
-                id.to_owned()
-            } else {
-                format!("minecraft:{id}")
-            };
-            let present = components.get(&id.as_str().into());
-            let result = match term[split..].chars().next() {
-                // Both count wrappers in `ItemPredicateArgument` use the live
-                // stack count and the same integer bounds matcher.
-                Some('=' | '~') if id == "minecraft:count" => {
-                    let value = sunrise_core::nbt::parse_snbt(java_trim(&term[split + 1..]));
-                    value.is_ok_and(|(v, _)| item_count::matches(stack.count, &v))
-                }
-                Some('=') => {
-                    let value = sunrise_core::nbt::parse_snbt(java_trim(&term[split + 1..]))
-                        .ok()
-                        .map(|(t, _)| t);
-                    match (present, value) {
-                        (Some(have), Some(want)) => {
-                            sunrise_world::loot::component_value_equals(&id, &want, have)
-                        }
-                        _ => false,
-                    }
-                }
-                Some('~') => {
-                    // Component sub-predicates.
-                    let value = sunrise_core::nbt::parse_snbt(java_trim(&term[split + 1..]))
-                        .ok()
-                        .map(|(t, _)| t);
-                    match (id.as_str(), value) {
-                        // `DamagePredicate.matches`: effective DAMAGE presence is required;
-                        // durability is `max_damage.unwrap_or(0) - damage`.
-                        ("minecraft:damage", Some(v)) => {
-                            let damage = match present {
-                                Some(tag) => sunrise_game_data::nbt_value::number(Some(tag))
-                                    .map(|n| n as i32),
-                                None if self.stack_component_present(stack, "minecraft:damage") => {
-                                    Some(stack.damage as i32)
-                                }
-                                None => None,
-                            };
-                            damage.is_some_and(|damage| {
-                                let max_damage = components
-                                    .get(&"minecraft:max_damage".into())
-                                    .and_then(|tag| sunrise_game_data::nbt_value::number(Some(tag)))
-                                    .map_or(0, |n| n as i32);
-                                sunrise_command::item::damage_predicate(&v)
-                                    .is_ok_and(|predicate| predicate.matches(damage, max_damage))
-                            })
-                        }
-                        ("minecraft:enchantments" | "minecraft:stored_enchantments", Some(v)) => {
-                            let levels: Vec<_> =
-                                sunrise_world::loot::item_predicates::enchantment_levels(present)
-                                    .into_iter()
-                                    .map(|(id, level)| (id.into(), level.max(0) as u32))
-                                    .collect();
-                            self.stack_component_present(stack, &id)
-                                && self.enchantments_predicate(&v, &levels)
-                        }
-                        (_, Some(v)) => present.is_some_and(|have| {
-                            sunrise_game_data::nbt_path::compare_nbt(&v, Some(have))
-                        }),
-                        _ => false,
-                    }
-                }
-                // Count is a pseudo-component, not a catalog component.
-                _ if id == "minecraft:count" => present.is_some(),
-                _ => self.stack_component_present(stack, &id),
-            };
-            result != negated
-        };
-        split_top_level(inner, ',')
-            .iter()
-            .filter(|t| !java_trim(t).is_empty())
-            .all(|term| split_top_level(term, '|').iter().any(|alt| test(alt)))
-    }
-    fn enchantments_predicate(
-        &self,
-        entries: &sunrise_core::nbt::Tag,
-        levels: &[(std::sync::Arc<str>, u32)],
-    ) -> bool {
-        sunrise_command::item::enchantment_predicates(entries).is_ok_and(|predicates| {
-            predicates.iter().all(|predicate| {
-                predicate.contained_in(levels, |tag, id| {
-                    self.registry_tag_contains("enchantment", tag, id)
-                })
-            })
-        })
-    }
     /// `ItemPredicateArgument.createComponentExistencePredicate`: the stack's
     /// effective component presence, with its patch ahead of its prototype.
     pub(in crate::game) fn stack_component_present(&self, stack: &ItemStack, id: &str) -> bool {
@@ -2243,7 +2120,8 @@ impl crate::game::ServerGame<'_> {
     }
     /// Inventory.clearOrCountMatchingItems for the player in place: `max`
     /// of the matching items go (all when negative, none and only counted
-    /// when 0). Returns how many matched.
+    /// when 0), then `InventoryMenu.slotsChanged` makes the 2x2 grid's result
+    /// again. Returns how many matched.
     pub(in crate::game) fn clear_matching(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -2259,19 +2137,23 @@ impl crate::game::ServerGame<'_> {
             let mut v: Vec<Option<ItemStack>> = lp.common.pl.inventory.clone();
             v.extend(lp.common.pl.armor.iter().rev().cloned());
             v.push(lp.common.pl.offhand.clone());
-            v.extend(lp.common.pl.craft_grid.iter().cloned());
+            v.extend(lp.pl.craft2.iter().cloned());
             v.push(lp.common.pl.carried.clone());
             v
         };
+        let tests = self.item_tests(predicate);
         let matching: Vec<bool> = all(self)
             .iter()
-            .map(|s| s.as_ref().is_some_and(|s| self.stack_matches(predicate, s)))
+            .map(|s| {
+                s.as_ref()
+                    .is_some_and(|s| self.stack_passes(predicate, &tests, s))
+            })
             .collect();
         let mut slots: Vec<&mut Option<ItemStack>> = Vec::new();
         slots.extend(lp.common.pl.inventory.iter_mut());
         slots.extend(lp.common.pl.armor.iter_mut().rev());
         slots.push(&mut lp.common.pl.offhand);
-        slots.extend(lp.common.pl.craft_grid.iter_mut());
+        slots.extend(lp.pl.craft2.iter_mut());
         slots.push(&mut lp.common.pl.carried);
         for (slot, matches) in slots.into_iter().zip(matching) {
             if !matches {
@@ -2294,6 +2176,9 @@ impl crate::game::ServerGame<'_> {
                     break;
                 }
             }
+        }
+        if !counting && let Some(conn) = self.server.players.actor_conn() {
+            self.guest_craft_result(lp, conn);
         }
         removed
     }
@@ -2578,7 +2463,7 @@ impl crate::game::ServerGame<'_> {
                         if i > 0 {
                             text.push(", ");
                         }
-                        text.push(self.target_name(lp, *t));
+                        text.push(self.target_name_in_own_level(lp, *t));
                     }
                     rest = &rest[at + reader.cursor..];
                 }

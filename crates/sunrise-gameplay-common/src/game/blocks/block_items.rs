@@ -4,6 +4,7 @@
 //! placed item gives its block entity.
 use crate::game::api_values::TryIntoApi;
 use crate::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+use crate::game::tables::GameItems as _;
 use sunrise_core::nbt::{Compound, JavaString, Tag};
 use sunrise_game_data::block_entity_nbt;
 use sunrise_items::{item_data, items::ItemStack};
@@ -118,13 +119,18 @@ pub fn components(stack: &ItemStack) -> Compound {
 }
 
 /// `patch`'s components onto `stack`, over its own.
-pub(in crate::game) fn apply_patch(stack: &mut ItemStack, patch: Compound) {
+pub(in crate::game) fn apply_patch(
+    stack: &mut ItemStack,
+    patch: Compound,
+    items: &sunrise_items::items::Items,
+) {
     if patch.is_empty() {
         return;
     }
     let mut all = components(stack);
     all.extend(patch);
     (stack.damage, stack.extra) = item_data::decode_components(Some(&Tag::Compound(all)));
+    stack.settle(items);
 }
 
 /// `BlockState.getCloneItemStack`'s item: the block's own item, unless the
@@ -191,7 +197,7 @@ impl crate::game::CommonGame<'_> {
 
     /// The `CustomName` a block entity loads from `tag`
     /// (`BaseContainerBlockEntity.loadAdditional`): kept beside the model in
-    /// `block_names`, and dropped when the tag has none. Banners and signs
+    /// `block_names`, and dropped when the tag has none or its type reads none. Banners
     /// keep their name themselves. True when the name changed.
     pub fn load_block_name(
         &mut self,
@@ -200,23 +206,33 @@ impl crate::game::CommonGame<'_> {
         entity: &BlockEntity,
         tag: &Tag,
     ) -> bool {
-        if matches!(entity, BlockEntity::Banner(_) | BlockEntity::Sign(_)) {
-            return false;
-        }
-        let name = tag.get("CustomName").and_then(block_entity_nbt::component);
-        if lp.lv.world.block_names.get(&key) == name.as_ref() {
-            return false;
-        }
-        match name {
-            Some(name) => lp.lv.world.block_names.insert(key, name),
-            None => lp.lv.world.block_names.remove(&key),
-        };
-        true
+        load_custom_name(&mut lp.lv.world, key, entity, tag)
     }
 }
 
+/// [`Game::load_block_name`] over the world alone.
+pub fn load_custom_name(
+    world: &mut sunrise_level::world::World,
+    key: (i32, i32, i32),
+    entity: &BlockEntity,
+    tag: &Tag,
+) -> bool {
+    if matches!(entity, BlockEntity::Banner(_)) {
+        return false;
+    }
+    let name = block_entity_nbt::custom_name(tag);
+    if world.block_names.get(&key) == name.as_ref() {
+        return false;
+    }
+    match name {
+        Some(name) => world.block_names.insert(key, name),
+        None => world.block_names.remove(&key),
+    };
+    true
+}
+
 pub trait BlockItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
-    /// The block entity at `key` as vanilla saves it, with its custom name.
+    /// The block entity at `key` as vanilla saves it, with its custom name and lock.
     fn saved_block_entity(
         &self,
         lp: &crate::game::Turn<Self::TurnSide>,
@@ -234,10 +250,13 @@ pub trait BlockItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         } else {
             save::block_entity_encode::encode(key, entity, block, self.res.items())
         };
-        if let (Some(name), Tag::Compound(map)) =
-            (lp.common.lv.world.block_names.get(&key), &mut tag)
-        {
-            map.insert("CustomName".into(), name.clone());
+        if let Tag::Compound(map) = &mut tag {
+            if let Some(name) = lp.common.lv.world.block_names.get(&key) {
+                map.insert("CustomName".into(), name.clone());
+            }
+            if let Some(lock) = lp.common.lv.world.block_lock(key) {
+                map.insert("lock".into(), lock.clone());
+            }
         }
         if matches!(entity, BlockEntity::Mod(_)) {
             // The mod owns its serializer; the vanilla canonicalizer only knows
@@ -285,6 +304,7 @@ pub trait BlockItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                     defaults,
                     collected.as_ref(),
                 ),
+                self.res.items(),
             );
         }
     }
@@ -395,20 +415,20 @@ pub trait BlockItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             }
             patch.extend(picked);
         }
-        apply_patch(&mut stack, patch);
+        apply_patch(&mut stack, patch, self.res.items());
         Some(stack)
     }
 
     /// Shared `BlockItem.updateCustomBlockEntityTag` / `updateBlockEntityComponents`
-    /// decode and install path; returns `Some(custom_data_loaded)` when the block
-    /// entity was replaced.
+    /// decode and install path; returns the placed tag and whether custom data loaded
+    /// when the block entity was replaced.
     fn apply_placed_item_common(
         &mut self,
         lp: &mut crate::game::Turn<Self::TurnSide>,
         pos: [i32; 3],
         stack: &ItemStack,
         game_master: bool,
-    ) -> Option<bool> {
+    ) -> Option<(Tag, bool)> {
         let key = (pos[0], pos[1], pos[2]);
         self.pending.clear(pos);
         let saved = self.saved_block_entity(lp, key, false)?;
@@ -490,17 +510,24 @@ pub trait BlockItemsGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         let block = lp.common.lv.world.block(pos[0], pos[1], pos[2]);
         let name = &self.res.facts().get(block).name;
         let previous = lp.common.lv.world.block_entities.get(&key);
-        let (_, mut entity) = save::decode_block_entity_replacing(&placed, name, previous)?;
-        // The new crafter's state flag (CrafterBlock.newBlockEntity), which
-        // its saved data has no part of.
-        if let (BlockEntity::Crafter(new), Some(BlockEntity::Crafter(old))) =
-            (&mut entity, previous)
-        {
-            new.state_triggered = old.state_triggered;
+        let (_, mut entity) = save::decode_block_entity_replacing(
+            &placed,
+            name,
+            previous,
+            &lp.common.lv.world.item_catalog,
+        )?;
+        // The client only reads its own block entity back, so a song it cannot resolve stays.
+        if server {
+            crate::game::jukebox_common::settle_loaded_song(&mut entity, previous, self.items());
         }
         self.load_block_name(&mut lp.common, key, &entity, &placed);
         lp.common.lv.world.block_entities.insert(key, entity);
-        Some(custom_data_loaded)
+        // `BaseContainerBlockEntity.applyImplicitComponents`: the item's lock or none.
+        if lp.common.lv.world.block_lock(key) != placed.get("lock") {
+            lp.common.lv.world.set_block_lock(key, &placed);
+        }
+        lp.common.lv.world.set_block_components(key, &placed);
+        Some((placed, custom_data_loaded))
     }
 }
 impl<'__sg, G: crate::game::SideGame<'__sg>> BlockItemsGameExt1<'__sg> for G {}

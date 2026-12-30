@@ -1,7 +1,7 @@
 AbstractNautilus.createAttributes	skip:data		attributes come from the entity type table (MobType in mobs.rs)
 AbstractNautilus.canBeAffected	port	crates/sunrise-sim/src/mobs.rs::Mob::can_be_affected	poison, for the nautilus and its zombie
 AbstractNautilus.checkNautilusSpawnRules	port	crates/sunrise-sim/src/mobs/spawn_rules.rs::check_spawn_rules	S::Nautilus arm: sea level minus 25 to minus 5, water below and above; only the nautilus has a placement (the zombie nautilus has none of its own)
-AbstractNautilus.canUseSlot	port	crates/sunrise-gameplay/src/dispense_rules.rs::mob_can_use_slot	saddle and body slots need an alive, grown, tame nautilus
+AbstractNautilus.canUseSlot	port	crates/sunrise-sim/src/mobs/equipment_slot.rs::mob_can_use_slot	saddle and body slots need an alive, grown, tame nautilus
 AbstractNautilus.canDispenserEquipIntoSlot	port	crates/sunrise-gameplay/src/dispense_rules.rs::mob_can_dispenser_equip	body and saddle always, other slots only with pick_up_loot
 AbstractNautilus.getControllingPassenger	port	crates/sunrise-sim/src/mobs/nautilus.rs::controlled	a rider on a saddled nautilus
 AbstractNautilus.getRiddenSpeed	inline	crates/sunrise-sim/src/mobs/nautilus.rs::ridden	0.0325 in water, 0.02 on land, times the movement speed
@@ -78,7 +78,7 @@ Pig.defineSynchedData	skip:other		synched boost time, variant and sound variant;
 Pig.addAdditionalSaveData	port	crates/sunrise-sim/src/entity_nbt/mob_write.rs::mob_to_nbt	variant, sound_variant and the saddle in equipment
 Pig.readAdditionalSaveData	port	crates/sunrise-sim/src/entity_nbt/mob_load.rs::mob_from_nbt	variant, sound_variant and the saddle
 Pig.mobInteract	port	crates/sunrise-gameplay/src/game/mobs/mounts.rs::Game::interact_steerable	gap: player: a saddled pig is mounted even when the click holds its food, so it cannot be fed or bred while saddled (vanilla feeds first)
-Pig.canUseSlot	port	crates/sunrise-gameplay/src/dispense_rules.rs::mob_can_use_slot	the saddle needs an alive, grown pig
+Pig.canUseSlot	port	crates/sunrise-sim/src/mobs/equipment_slot.rs::mob_can_use_slot	the saddle needs an alive, grown pig
 Pig.canDispenserEquipIntoSlot	port	crates/sunrise-gameplay/src/dispense_rules.rs::mob_can_dispenser_equip	the saddle always
 Pig.getEquipSound	port	crates/sunrise-gameplay/src/dispense_rules.rs::equip_sound	entity.pig.saddle
 Pig.thunderHit	port	crates/sunrise-gameplay/src/game/entities/lightning_server.rs::Game::thunder_hit	a pig outside peaceful becomes a zombified piglin

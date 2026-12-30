@@ -1,0 +1,3 @@
+ids = ["method:LevelTicksHost::cancel_block_tick"]
+why = "LevelTicksHost can now remove a waiting block tick from the same queue used by schedule_block_tick. This lets block hooks replace a queued tick by cancelling it and using the existing schedule method, while leaving fluid ticks and a tick already being handled alone."
+migrate = "When replacing a block tick, call cancel_block_tick(pos, block) and then schedule_block_tick or schedule_block_tick_with_priority. Inside a transaction, cancellation is applied at commit. Existing schedule calls made inside a transaction are now applied at commit too, so a tick the block schedules for itself in the same transaction can win over the mod's."

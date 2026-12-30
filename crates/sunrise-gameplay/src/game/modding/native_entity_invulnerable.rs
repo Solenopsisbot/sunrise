@@ -325,10 +325,12 @@ impl crate::game::ServerGame<'_> {
         ) else {
             return;
         };
+        static KEY: std::sync::LazyLock<sunrise_core::nbt::JavaString> =
+            std::sync::LazyLock::new(|| "invulnerable_time".into());
         if !matches!(
             lp.common.lv.store.raw(key),
             Some(sunrise_core::nbt::Tag::Compound(map))
-                if matches!(map.get_str("invulnerable_time"), Some(sunrise_core::nbt::Tag::Int(ticks)) if *ticks > 0)
+                if matches!(map.get(&KEY), Some(sunrise_core::nbt::Tag::Int(ticks)) if *ticks > 0)
         ) {
             return;
         }

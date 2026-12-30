@@ -127,6 +127,7 @@ impl PlayerMotion {
             blocking_item_used: false,
             fully_blocked: false,
             block_sound: false,
+            damage_broadcast: false,
             knocked: false,
             canceled: false,
             dealt: 0.0,
@@ -222,8 +223,8 @@ impl PlayerMotion {
                 None
             };
         }
-        if outcome.hurt {
-            h.hurt_animation_time = h.hurt.hurt_time;
+        if hit.damage_broadcast {
+            h.hurt_animation_time = 10;
         }
         // `dealDefaultKnockback` ends in `indicateDamage` unless blocked: a
         // hit with no direction of its own (`xd` and `zd` zero) is sent as
@@ -317,6 +318,7 @@ impl PlayerMotion {
             blocking_item_used: hit.blocking_item_used,
             fully_blocked: hit.fully_blocked,
             block_sound: hit.block_sound,
+            damage_broadcast: hit.damage_broadcast,
             knocked: hit.knocked,
             protection: None,
             canceled: hit.canceled,
@@ -339,6 +341,7 @@ impl PlayerMotion {
         hit.blocking_item_used = environment.blocking_item_used;
         hit.fully_blocked = environment.fully_blocked;
         hit.block_sound = environment.block_sound;
+        hit.damage_broadcast = environment.damage_broadcast;
         hit.knocked = environment.knocked;
         hit.canceled = environment.canceled;
         hit.dealt = environment.dealt;

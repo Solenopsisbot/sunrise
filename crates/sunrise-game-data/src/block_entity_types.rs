@@ -22,11 +22,13 @@ pub struct RegisteredBlockEntityType {
     /// The typed binding for each side, present only when a Part ticks on that side.
     pub server_ticker: Option<BlockEntityTypeKey>,
     pub client_ticker: Option<BlockEntityTypeKey>,
+    /// Whether its block entities keep the container `lock`.
+    pub lockable: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct BlockEntityTypes {
-    blocks: BTreeMap<String, BlockMembership>, // LOOKUP
+    blocks: FxHashMap<String, BlockMembership>, // LOOKUP
     /// Names in protocol order: a reload may not change numeric wire IDs either.
     wire: Vec<Arc<str>>,
     keys: BTreeSet<Arc<str>>, // LOOKUP
@@ -57,6 +59,7 @@ impl BlockEntityTypes {
                         numeric_id,
                         server_ticker: None,
                         client_ticker: None,
+                        lockable: true,
                     },
                 )
             })
@@ -93,6 +96,13 @@ impl BlockEntityTypes {
         // ORDER-FREE: each entry bound from its own id
         for (id, kind) in &mut self.registered {
             (kind.server_ticker, kind.client_ticker) = bind(id);
+        }
+    }
+
+    /// Set whether block entities of the registered type `id` keep the container `lock`.
+    pub fn set_lockable(&mut self, id: &str, lockable: bool) {
+        if let Some(kind) = self.registered.get_mut(id) {
+            kind.lockable = lockable;
         }
     }
 
@@ -159,10 +169,17 @@ impl BlockEntityTypes {
         Some(entry.valid.contains(entry.factory_kind.as_deref()?))
     }
 
+    /// The memberships in block id order.
+    fn sorted_blocks(&self) -> impl Iterator<Item = (&String, &BlockMembership)> {
+        // ORDER-FREE: sorted before use
+        let mut sorted: Vec<_> = self.blocks.iter().collect();
+        sorted.sort_unstable_by_key(|(block, _)| *block);
+        sorted.into_iter()
+    }
+
     /// Deterministic validity entries for connection identity and startup validation.
     pub fn memberships(&self) -> impl Iterator<Item = (&str, &str)> {
-        // ORDER-FREE: sorted keys
-        self.blocks.iter().flat_map(|(block, entry)| {
+        self.sorted_blocks().flat_map(|(block, entry)| {
             entry
                 .valid
                 .iter()
@@ -172,8 +189,7 @@ impl BlockEntityTypes {
 
     /// Memberships that contribute beyond the built-in vanilla table.
     pub fn identity_memberships(&self) -> impl Iterator<Item = (&str, &str)> {
-        // ORDER-FREE: sorted keys
-        self.blocks.iter().flat_map(|(block, entry)| {
+        self.sorted_blocks().flat_map(|(block, entry)| {
             entry
                 .valid
                 .iter()
@@ -376,7 +392,7 @@ mod tests {
 
     #[test]
     fn declaration_lookup_keeps_vanilla_types_and_block_ids_out() {
-        let types = BlockEntityTypes::new(
+        let mut types = BlockEntityTypes::new(
             [
                 ("test:press".into(), "test:machine".into()),
                 ("test:mill".into(), "test:machine".into()),
@@ -399,6 +415,15 @@ mod tests {
         assert_eq!(types.numeric_id("test:empty"), Some(3));
         assert_eq!(types.numeric_id("test:press"), None);
         assert_eq!(types.numeric_id(""), None);
+        assert!(
+            ["minecraft:chest", "test:machine", "test:single"]
+                .iter()
+                .all(|id| types.registered(id).unwrap().lockable)
+        );
+        types.set_lockable("test:single", false);
+        types.set_lockable("test:press", false);
+        assert!(types.registered("test:machine").unwrap().lockable);
+        assert!(!types.registered("test:single").unwrap().lockable);
         for (id, declared) in [
             ("test:machine", true),
             ("test:single", true),

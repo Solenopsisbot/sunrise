@@ -10,7 +10,7 @@ use sunrise_sim::{
     store::codec::{Provenance, RecordOrigin, SectionLedger},
 };
 
-/// A load tree after feature-disabled branches have been removed.
+/// A load tree without the branches `EntityType.canSpawn` refuses.
 pub struct StagedEntityTree(Tag);
 
 impl StagedEntityTree {
@@ -186,7 +186,7 @@ fn owner_at(
 
 impl crate::game::ServerGame<'_> {
     pub(in crate::game) fn stage_entity_tree(&self, mut tag: Tag) -> Option<StagedEntityTree> {
-        self.retain_feature_eligible_entity_tree(&mut tag)
+        self.retain_spawnable_entity_tree(&mut tag)
             .then_some(StagedEntityTree(tag))
     }
 

@@ -48,8 +48,7 @@ impl Goal for BlazeAttack {
     }
     #[inline]
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        m.ai.target
-            .and_then(|t| cx.w.target_info(t))
+        m.target_info(cx.w)
             .is_some_and(|t| t.alive && !(t.is_player && t.creative))
     }
     #[inline]
@@ -166,7 +165,7 @@ pub fn blaze_server_ai_step(m: &mut Mob, cx: &mut Cx) {
         m.extra.counter = 100;
         m.extra.vector[0] = triangle(m, 0.5, 6.891);
     }
-    if let Some(t) = m.ai.target.and_then(|t| cx.w.target_info(t))
+    if let Some(t) = m.target_info(cx.w)
         && t.alive
         && !(t.is_player && t.creative)
         && t.eye_y > m.eye_y(cx.base) + m.extra.vector[0]
@@ -339,7 +338,7 @@ impl Goal for GhastLook {
     }
     #[inline]
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
-        match m.ai.target.and_then(|t| cx.w.target_info(t)) {
+        match m.target_info(cx.w) {
             None => {
                 let v = cx.base.velocity;
                 cx.base.yaw = -(sunrise_core::geometry::trig::atan2(v.x, v.z) as f32) * ghast_deg();

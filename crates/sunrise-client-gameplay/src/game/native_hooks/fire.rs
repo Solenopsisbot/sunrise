@@ -1,4 +1,5 @@
 use crate::game::native_mob_draw::{MobRender, PlayerRender};
+use mod_api::ParticleOptionsEdit;
 use mod_api::{
     ActiveEffect, Answered, BlockEntityDataSource, BlockEntityDataView, BlockRim,
     ClientMiningPrediction, ClientPacket, ClientReloadListeners, ColoredLight,

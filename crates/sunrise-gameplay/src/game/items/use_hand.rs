@@ -392,7 +392,8 @@ impl crate::game::ServerGame<'_> {
                         if server_only {
                             self.swing_arm(lp);
                         } else {
-                            self.swing_arm_predicted(lp);
+                            let animation = self.item_interact_animation(before);
+                            self.swing_arm_predicted_as(lp, animation);
                         }
                     }
                     return Ok(true);
@@ -708,14 +709,15 @@ impl crate::game::ServerGame<'_> {
         let pos = placed.context.pos;
         let target = [pos.x, pos.y, pos.z];
         // BlockItem.place's SUCCESS: the client swings with its own prediction.
-        self.swing_arm_predicted(lp);
+        let animation = self.item_interact_animation(&stack);
+        self.swing_arm_predicted_as(lp, animation);
         self.server_process_level_events(lp)?;
         self.award_stat(lp, "used", &stack.item, 1);
         self.check_golem_spawn(lp, target)?;
         self.consume_placed(lp, &stack);
         // ItemStack.useOn applies the pre-use stack's component side effects
         // after the successful placement and its hand replacement.
-        self.apply_use_cooldown(lp, &stack);
+        self.apply_after_use_components(lp, &stack);
         Ok(true)
     }
 }

@@ -2571,3 +2571,80 @@ fn loader_records_typed_program_and_compute_stage_outcomes() {
             .any(|note| note == "composite1_a: skipped")
     );
 }
+
+/// Verifies a `dh_terrain` request resolves a pack vertex stage that reads undeclared `dhMaterialId`.
+#[test]
+fn a_dh_terrain_request_resolves_a_program_reading_dh_material_id() {
+    let vsh = "#version 130\nflat out int mat;\nvoid main() {\n    gl_Position = vec4(1.0);\n    mat = dhMaterialId;\n}\n";
+    let fsh = "#version 130\nflat in int mat;\nvoid main() {\n    gl_FragData[0] = vec4(float(mat == DH_BLOCK_WATER));\n}\n";
+    let pack = Pack::from_zip_bytes(
+        "dh-terrain-pack",
+        crate::pack::tests::zip(&[
+            ("shaders/dh_terrain.vsh", vsh),
+            ("shaders/dh_terrain.fsh", fsh),
+        ]),
+    )
+    .unwrap();
+    let inputs = GameInputs {
+        mod_programs: vec![ModPackProgramRequest {
+            slot: 0,
+            programs: vec!["dh_terrain".into()],
+            group: Group::Gbuffers,
+            default_blend: None,
+            inputs: GbuffersInputs::default(),
+        }],
+        ..GameInputs::default()
+    };
+    let post = load_post(
+        &pack,
+        "",
+        &Properties::default(),
+        &Macros::standard(),
+        &inputs,
+    );
+    assert_eq!(
+        post.mod_programs[0]
+            .program
+            .as_ref()
+            .map(|p| p.name.as_str()),
+        Some("dh_terrain"),
+        "notes: {:?}",
+        post.notes
+    );
+}
+
+/// Verifies a `dh_shadow` request resolves when the shadow pass is active and reads undeclared `dhMaterialId`.
+#[test]
+fn a_dh_shadow_request_resolves_a_program_reading_dh_material_id() {
+    let vsh = "#version 130\nflat out int mat;\nvoid main() {\n    gl_Position = vec4(1.0);\n    mat = dhMaterialId;\n}\n";
+    let fsh = "#version 130\nflat in int mat;\nvoid main() {\n    gl_FragData[0] = vec4(float(mat == DH_BLOCK_LEAVES));\n}\n";
+    let pack = Pack::from_zip_bytes(
+        "dh-shadow-pack",
+        crate::pack::tests::zip(&[
+            ("shaders/dh_shadow.vsh", vsh),
+            ("shaders/dh_shadow.fsh", fsh),
+        ]),
+    )
+    .unwrap();
+    let properties = Properties::parse("shadow.enabled = true\n", &Macros::standard());
+    let inputs = GameInputs {
+        mod_programs: vec![ModPackProgramRequest {
+            slot: 0,
+            programs: vec!["dh_shadow".into()],
+            group: Group::Shadow,
+            default_blend: None,
+            inputs: GbuffersInputs::default(),
+        }],
+        ..GameInputs::default()
+    };
+    let post = load_post(&pack, "", &properties, &Macros::standard(), &inputs);
+    assert_eq!(
+        post.mod_programs[0]
+            .program
+            .as_ref()
+            .map(|p| p.name.as_str()),
+        Some("dh_shadow"),
+        "notes: {:?}",
+        post.notes
+    );
+}

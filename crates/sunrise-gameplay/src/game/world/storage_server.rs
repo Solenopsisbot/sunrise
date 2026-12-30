@@ -1,10 +1,16 @@
 use crate::game::ServerGame;
+use sunrise_core::nbt::Tag;
 use sunrise_core::random::RandomSource;
 use sunrise_game_data::text::Text;
 use sunrise_gameplay_common::chests::facing_step;
 use sunrise_gameplay_common::chests::is_shulker_box;
 use sunrise_gameplay_common::game::LevelEntities;
+use sunrise_gameplay_common::game::api_values::{TryIntoApi, TryIntoEngine};
+use sunrise_gameplay_common::game::block_items::BlockItemsGameExt1;
+use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1;
+use sunrise_gameplay_common::game::native_level_signals::ReadLevel;
 use sunrise_level::containers::{BlockEntity, is_chest_block};
+use sunrise_sim::{lan::data::component_nbt, save};
 
 /// `close_ender_chest` for a player's own box, which a turn closes while another player's boxes are in place.
 pub(in crate::game) fn close_ender_chest_of(
@@ -15,6 +21,44 @@ pub(in crate::game) fn close_ender_chest_of(
 }
 
 impl ServerGame<'_> {
+    /// Bind the menu to the entities it opened, with the clicked half first.
+    pub fn record_open_container(
+        &self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        key: (i32, i32, i32),
+    ) -> Option<u64> {
+        lp.common.pl.container = Some(key);
+        let parts = self.common.container_parts(&lp.common);
+        let mut openers = [None; 2];
+        for &(part, _) in &parts {
+            openers[usize::from(part != key)] = lp
+                .common
+                .lv
+                .world
+                .block_entities
+                .generation(&part)
+                .map(|generation| (part, generation));
+        }
+        lp.pl.open_container_slots = Some(crate::game::server_side::OpenContainer {
+            key,
+            slots: parts.iter().map(|p| p.1).sum(),
+            openers,
+        });
+        openers[0].map(|(_, generation)| generation)
+    }
+
+    pub(in crate::game) fn host_container_holds(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        pos: (i32, i32, i32),
+        generation: u64,
+    ) -> bool {
+        lp.pl.open_container_slots.is_some_and(|open| {
+            lp.common.pl.container == Some(open.key)
+                && open.openers.contains(&Some((pos, generation)))
+        })
+    }
+
     /// Closing it keeps the block entity, as vanilla's `EnderChestBlockEntity` persists across
     /// open/close; the items never leave the player's record.
     pub fn close_ender_chest(&mut self, lp: &mut crate::game::server_side::ServerTurn) {
@@ -35,7 +79,7 @@ impl ServerGame<'_> {
                 &lp.common.lv,
                 key,
             );
-        lp.common.pl.container = Some(key);
+        self.record_open_container(lp, key);
     }
     /// `ServerPlayerGameMode.useItemOn` for a spectator: the block's menu
     /// (`BlockState.getMenuProvider`) opens, and nothing else happens. The
@@ -43,9 +87,7 @@ impl ServerGame<'_> {
     /// `ContainerOpenersCounter`, which spectators never join
     /// (`ChestBlockEntity.startOpen`); the stat, the piglins' anger and the
     /// shulker box's room check are `useWithoutItem`'s, which is not called.
-    /// Only the block containers whose clicks the server takes back from a
-    /// spectator (`handleContainerClick`) open here: storage, the furnaces,
-    /// the brewing stand and the crafter.
+    /// `handleContainerClick` takes a spectator's clicks back.
     pub fn spectator_open_menu(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -62,12 +104,14 @@ impl ServerGame<'_> {
             .get(lp.common.lv.world.block(pos[0], pos[1], pos[2]))
             .name
             .clone();
+        if self.spectator_open_station(lp, pos, &name) {
+            return;
+        }
         let container = is_shulker_box(&name)
+            || is_chest_block(&name)
             || matches!(
                 name.trim_start_matches("minecraft:"),
-                "chest"
-                    | "trapped_chest"
-                    | "barrel"
+                "barrel"
                     | "hopper"
                     | "dispenser"
                     | "dropper"
@@ -77,27 +121,39 @@ impl ServerGame<'_> {
                     | "brewing_stand"
                     | "crafter"
             );
+        // BaseEntityBlock.getMenuProvider: a mod block's entity provides a menu
+        // only when its container declares one.
+        let mod_container = !container
+            && self.common.mod_menu_at(&lp.common, key).is_some()
+            && matches!(
+                lp.common.lv.world.block_entities.get(&key),
+                Some(BlockEntity::Mod(_))
+            );
         // ChestBlock.getMenuProvider: none while either half is blocked.
-        if !container || self.chest_menu_blocked(lp, key, &name) {
+        if !(container || mod_container) || self.chest_menu_blocked(lp, key, &name) {
             return;
         }
         // BaseContainerBlockEntity.canOpen: a spectator opens no container that still
-        // has a loot table to unpack (it clears while it rolls, on first open).
+        // has a loot table to unpack (it clears while it rolls, on first open), nor a
+        // double chest of which either half has one.
         // ServerPlayer.openMenu sends the refused spectator a red action bar.
-        if lp
-            .common
-            .lv
-            .world
-            .chunks
-            .get(&(key.0 >> 4, key.2 >> 4))
-            .and_then(|c| c.saved.as_ref())
-            .is_some_and(|s| s.pending_loot.contains_key(&key))
+        let half = self.common.chest_other_half(&lp.common, key);
+        if self.block_loot_pending(lp, key)
+            || half.is_some_and(|half| self.block_loot_pending(lp, half))
         {
+            if let Some(conn) = self.server.players.actor_conn() {
+                self.guest_close_before_menu(lp, conn);
+            }
             self.server_send_overlay_message(
                 lp,
                 Text::translate("container.spectatorCantOpen", &[])
                     .with_color(sunrise_game_data::text::RED),
             );
+            return;
+        }
+        if mod_container {
+            self.record_open_container(lp, key);
+            self.server_set_acting_use(lp, false);
             return;
         }
         let Some(entity) = BlockEntity::for_block(&name) else {
@@ -108,9 +164,62 @@ impl ServerGame<'_> {
             .world
             .block_entities
             .get_or_insert_with(key, || entity);
-        lp.common.pl.container = Some(key);
-        self.server.open_container_slots = Some((key, self.common.open_container_size(&lp.common)));
+        self.record_open_container(lp, key);
+
         self.server_set_acting_use(lp, false);
+    }
+    /// The crafting table, the workstations and a lectern with a book, for a spectator;
+    /// false for any other block.
+    fn spectator_open_station(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        pos: [i32; 3],
+        name: &str,
+    ) -> bool {
+        match name {
+            "minecraft:crafting_table" => {
+                lp.common.pl.craft_size = 3;
+                lp.pl.craft_table = Some(pos);
+            }
+            "minecraft:lectern" => {
+                self.request_lectern_menu(lp, pos);
+                return true;
+            }
+            _ if !self.show_station(lp, pos, name) => return false,
+            // Station menus whose block has a block entity, not a container.
+            "minecraft:beacon" | "minecraft:enchanting_table" => {
+                let blocks = &mut lp.common.lv.world.block_entities;
+                blocks.get_or_insert_with(pos.into(), || {
+                    BlockEntity::for_block(name).unwrap_or(BlockEntity::Chest(Vec::new()))
+                });
+            }
+            _ => {}
+        }
+        self.server_set_acting_use(lp, false);
+        true
+    }
+    /// What a spectator's click on an entity does: an entity that provides a menu, a chest boat or a
+    /// container minecart, shows it. Nothing else of its use happens.
+    pub(in crate::game) fn spectator_open_vehicle(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        id: i32,
+    ) {
+        let Some(key) = u32::try_from(id)
+            .ok()
+            .and_then(|id| crate::game::commands::entity_key_of(&lp.common.lv.store, id))
+        else {
+            return;
+        };
+        let bodies = &lp.common.lv.bodies;
+        if bodies.boats.get(key).is_some_and(|boat| boat.chest) {
+            self.show_chest_boat_container(lp, key);
+        } else if bodies.carts.get(key).is_some_and(|cart| {
+            use sunrise_gameplay_common::game::minecarts::CartKind;
+            matches!(cart.kind, CartKind::Chest | CartKind::Hopper)
+        }) {
+            self.show_cart_container(lp, key);
+        }
     }
     /// `Container.stillValidBlockEntity`: the open block container closes once
     /// the player's eyes are out of reach of any of its blocks (a 4-block buffer).
@@ -134,13 +243,12 @@ impl ServerGame<'_> {
         // part, and a part that went away (`getBlockEntity(pos) != this`) ends
         // it. A double chest whose other half broke would otherwise show a
         // shorter container.
-        if self
-            .server
-            .open_container_slots
-            .is_some_and(|(open, slots)| {
-                lp.common.pl.container == Some(open)
-                    && self.common.open_container_size(&lp.common) < slots
-            })
+        if let Some(open) = lp.pl.open_container_slots
+            && lp.common.pl.container == Some(open.key)
+            && (self.common.open_container_size(&lp.common) < open.slots
+                || open.openers.into_iter().flatten().any(|(pos, generation)| {
+                    lp.common.lv.world.block_entities.generation(&pos) != Some(generation)
+                }))
         {
             self.close_container_server(lp);
             return;
@@ -249,6 +357,80 @@ impl ServerGame<'_> {
                 .is_some_and(|(other, _)| fences.locks_cell(&[other.0, other.1, other.2]))
     }
 
+    /// The key of `getDefaultName` for the block entity menu at `key`: a mod block's
+    /// container is named after its block (`Block.getDescriptionId`). None without a menu.
+    pub(in crate::game) fn default_menu_name_key(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        key: (i32, i32, i32),
+        name: &str,
+    ) -> Option<String> {
+        match sunrise_level::containers::default_name_key(name) {
+            Some(key) => Some(key.to_owned()),
+            None => self
+                .common
+                .mod_menu_at(&lp.common, key)
+                .map(|_| format!("block.{}", name.replace(':', "."))),
+        }
+    }
+
+    /// `MenuProvider.getDisplayName` of a mod block entity whose type names its own menu
+    /// (`BlockEntityTypeBuilder::menu_title`). None keeps the default title.
+    pub(in crate::game) fn mod_menu_title(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        key: (i32, i32, i32),
+    ) -> Option<Tag> {
+        let world = &lp.common.lv.world;
+        let state = world.block(key.0, key.1, key.2);
+        let block = &self.common.res.facts().get(state).name;
+        let id = save::block_entity_id(world.block_entities.get(&key)?, block);
+        let registration = mod_api::__private::block_entity_menu_title(id)?;
+        let refused = |error: &dyn std::fmt::Display| {
+            log::warn!("block entity {id} at {key:?}: naming its menu failed: {error}");
+        };
+        let kind = mod_api::__private::block_entity_type_key(id)?;
+        let state = state
+            .try_into_api()
+            .inspect_err(|error| refused(&format_args!("{error:?}")))
+            .ok()?;
+        let Some(Tag::Compound(data)) = self.saved_block_entity(lp, key, true) else {
+            return None;
+        };
+        let custom_name = world
+            .block_names
+            .get(&key)
+            .map(|name| sunrise_game_data::component::name_text(name).try_into_api())
+            .transpose()
+            .inspect_err(|error| refused(error))
+            .ok()?;
+        let level = self.level(lp, lp.common.lv.dim().id())?;
+        let host = ReadLevel::new(lp, self, level, world);
+        let event = mod_api::BlockEntityMenuTitleEvent::new(
+            [key.0, key.1, key.2],
+            state,
+            kind,
+            &data,
+            custom_name.as_ref(),
+        );
+        let title = registration
+            .owner
+            .call("block entity menu title", "title", || {
+                registration.title.title(&host, &event)
+            })
+            .inspect_err(|error| refused(error))
+            .ok()?;
+        let title = title
+            .try_into_engine(self)
+            .inspect_err(|error| refused(error))
+            .ok()?;
+        let title = component_nbt(&title.component());
+        sunrise_protocol::buf::check_network_nbt(&title)
+            .inspect_err(|error| refused(error))
+            .ok()?;
+        Some(title)
+    }
+
     /// `BaseContainerBlockEntity.createMenu` (and `ChestBlock`'s provider for
     /// a double chest, which asks both halves' `canOpen`): a `lock` the opener
     /// cannot unlock refuses the menu with `sendChestLockedNotifications` -
@@ -260,7 +442,7 @@ impl ServerGame<'_> {
         key: (i32, i32, i32),
         name: &str,
     ) -> bool {
-        let Some(default_key) = sunrise_level::containers::default_name_key(name) else {
+        let Some(default_key) = self.default_menu_name_key(lp, key, name) else {
             return false;
         };
         // `LockCode.canUnlock` reads `Player.getMainHandItem`, whichever
@@ -288,11 +470,13 @@ impl ServerGame<'_> {
                 self.common.block_name_plain(&lp.common, first).as_deref(),
                 self.common.block_name_plain(&lp.common, second).as_deref(),
             ),
-            (Some(one), None) => sunrise_level::containers::display_name(
-                self.common.block_name_plain(&lp.common, one).as_deref(),
-                default_key,
-            ),
-            _ => sunrise_level::containers::display_name(None, default_key),
+            (Some(one), None) => self.mod_menu_title(lp, one).unwrap_or_else(|| {
+                sunrise_level::containers::display_name(
+                    self.common.block_name_plain(&lp.common, one).as_deref(),
+                    &default_key,
+                )
+            }),
+            _ => sunrise_level::containers::display_name(None, &default_key),
         };
         let title = sunrise_game_data::component::name_text(&title);
         self.server_send_overlay_message(lp, Text::translate("container.isLocked", &[title]));

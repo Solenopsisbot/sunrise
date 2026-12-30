@@ -187,8 +187,7 @@ fn piston_push_reaction_position_state_opens_ticks_and_saves() {
                 [3, 64, 2],
                 sunrise_level::block_entity_ticks::Bell::default(),
             );
-            lp.common.pl.container = Some(from);
-            game.server.open_container_slots = Some((from, 27));
+            game.record_open_container(lp, from);
             if case == "same-scope" {
                 let far = (5, 64, 2);
                 let air = registry.default_state("minecraft:air").unwrap();
@@ -253,7 +252,8 @@ fn piston_push_reaction_position_state_opens_ticks_and_saves() {
             lp.common.lv.world.block_entities.discard_carried(&to);
             let mut extras = sunrise_sim::save::ChunkExtras::default();
             extras.block_entities.push(saved);
-            game.restore_moving_piston(&mut lp.common, at, moving, Some(&extras));
+            let items = game.res.shared_items();
+            game.restore_moving_piston(&mut lp.common, at, moving, Some(&extras), &items);
             for _ in 0..10 {
                 game.level_data.game_time += 1;
                 game.with_level(lp, |b, level, ticks| b.client_tick_block_entities(level, ticks));
@@ -372,14 +372,14 @@ fn piston_push_reaction_position_state_opens_ticks_and_saves() {
                 assert_eq!(tag.get("LootTableSeed"), Some(&Tag::Long(37)));
             } else if case == "furnace" {
                 let (_, BlockEntity::Furnace(saved_furnace)) =
-                    sunrise_sim::save::decode_block_entity(tag).unwrap()
+                    sunrise_sim::save::decode_block_entity(tag, &Default::default()).unwrap()
                 else {
                     panic!()
                 };
                 assert_eq!(saved_furnace.lit_remaining, 99);
             } else {
                 let (_, BlockEntity::Chest(saved_slots)) =
-                    sunrise_sim::save::decode_block_entity(tag).unwrap()
+                    sunrise_sim::save::decode_block_entity(tag, &Default::default()).unwrap()
                 else {
                     panic!()
                 };

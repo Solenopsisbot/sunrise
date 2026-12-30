@@ -105,6 +105,19 @@ fn family_of(base: &EntityBase) -> Option<Family> {
     store_family(base.kind)
 }
 
+/// Whether the kind's tick runs `Entity.baseTick`, whose `processPortalCooldown` counts `PortalCooldown` down.
+fn counts_portal_cooldown(family: Family) -> bool {
+    !matches!(
+        family,
+        Family::ItemFrame
+            | Family::Painting
+            | Family::Cushion
+            | Family::Knot
+            | Family::Other
+            | Family::General
+    )
+}
+
 /// The store key of entity `id` in the level in place.
 fn entity_key_here(lp: &crate::game::server_side::ServerTurn, id: u32) -> Option<EntityKey> {
     match lp.common.lv.store.by_id(EntityId::new(id)?)? {
@@ -1432,6 +1445,15 @@ impl crate::game::ServerGame<'_> {
             key,
             |e| { (e.sweeps_portals(), e.portal_from().is_none()) }
         ) else {
+            // The kinds no portal takes here still count down (`Entity.processPortalCooldown`).
+            if counts_portal_cooldown(family)
+                && let Some(state) = lp.lv.portal_states.entities.get_mut(&id)
+            {
+                state.handle(false, 0, 0);
+                if state.cooldown == 0 && state.process.is_none() {
+                    lp.lv.portal_states.entities.remove(&id);
+                }
+            }
             return;
         };
         if sweeps && from_before {
@@ -1578,25 +1600,54 @@ impl crate::game::ServerGame<'_> {
             .map_or(0, |s| s.cooldown);
         sunrise_sim::nether_portal::put_portal_cooldown(tag, cooldown);
     }
-    /// `Entity.saveWithoutId`: the modeled non-arrow projectile codecs
-    /// share the live cooldown between command reads and chunk writes.
-    pub(in crate::game::server_side) fn save_projectile_portal_cooldown(
+    /// `Entity.saveWithoutId` of one live entity: the `PortalCooldown` it has left. A kind whose tick
+    /// has no `Entity.baseTick` never counts and keeps the one it was loaded with; a mob's tree writes its own.
+    pub(in crate::game::server_side) fn save_live_portal_cooldown(
         &self,
         lp: &crate::game::server_side::ServerTurn,
-        id: u32,
-        projectile: &sunrise_sim::projectiles::Projectile,
+        key: EntityKey,
         tag: &mut Tag,
     ) {
-        if projectile.arrow.is_none()
-            && let Tag::Compound(fields) = tag
-        {
-            let cooldown = lp
-                .lv
-                .portal_states
-                .entities
-                .get(&id)
-                .map_or(0, |portal| portal.cooldown);
-            fields.insert("PortalCooldown".into(), Tag::Int(cooldown));
+        let Some(base) = lp.common.lv.store.base(key) else {
+            return;
+        };
+        match family_of(base) {
+            None | Some(Family::Mob) => {}
+            Some(Family::Falling) => {
+                if let Some(block) = lp.common.lv.bodies.falling.get(key) {
+                    sunrise_sim::nether_portal::put_portal_cooldown(tag, block.portal.cooldown);
+                }
+            }
+            Some(family) if counts_portal_cooldown(family) => {
+                self.save_portal_cooldown(lp, base.id.get(), tag);
+            }
+            Some(_) => {}
+        }
+    }
+    /// `Entity.load` on one live entity (`/data merge`), for the kinds [`Self::save_live_portal_cooldown`] writes.
+    pub(in crate::game::server_side) fn load_live_portal_cooldown(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        key: EntityKey,
+        tag: &Tag,
+    ) {
+        let Some(base) = lp.common.lv.store.base(key) else {
+            return;
+        };
+        let id = base.id.get();
+        match family_of(base) {
+            Some(Family::Falling) => {
+                if let Some(block) = lp.common.lv.bodies.falling.get_mut(key) {
+                    block.portal.cooldown = tag
+                        .get("PortalCooldown")
+                        .and_then(sunrise_game_data::nbt_path::int_value)
+                        .unwrap_or(0);
+                }
+            }
+            Some(family) if counts_portal_cooldown(family) => {
+                self.merge_portal_cooldown(lp, id, tag);
+            }
+            _ => {}
         }
     }
     /// `Entity.getDimensionChangingDelay`, by class: boats and minecarts
@@ -1697,7 +1748,14 @@ impl crate::game::ServerGame<'_> {
             lp: &*lp,
         };
         let w = mob_at.mob_world_base(&[]);
-        if !spawn_rules::is_valid_spawn(Species::ZombifiedPiglin, &w, pos[0], y, pos[2]) {
+        if !spawn_rules::is_valid_spawn(
+            "minecraft:zombified_piglin",
+            Species::ZombifiedPiglin,
+            &w,
+            pos[0],
+            y,
+            pos[2],
+        ) {
             return;
         }
         let at = [
@@ -1989,11 +2047,7 @@ impl crate::game::ServerGame<'_> {
         lp: &crate::game::server_side::ServerTurn,
         sections: &mut sunrise_sim::portal_sections::PortalSections,
     ) -> bool {
-        lp.common.lv.world.chunks.iter().any(|(&key, chunk)| {
-            !sections
-                .get(key, chunk, |v| self.is_portal_state(v))
-                .is_empty()
-        })
+        sections.any(&lp.common.lv.world.chunks, |v| self.is_portal_state(v))
     }
     /// A nether or End portal state, by its id in a palette.
     pub(in crate::game::server_side) fn is_portal_state(&self, v: u32) -> bool {

@@ -926,7 +926,23 @@ class SdkAssetTests(unittest.TestCase):
                 os.utime(path, (0, 0))
             prebuilt_game.tar_xz(root, prebuilt_game.tree(root), root / "fixture.tar.xz")
             fixture = prebuilt_game.ROOT / "crates/sunrise-mod-package/src/sdk/fixture.tar.xz"
-            self.assertEqual((root / "fixture.tar.xz").read_bytes(), fixture.read_bytes())
+
+            def archive_entries(archive: Path) -> list[tuple[str, int, bytes | None]]:
+                with tarfile.open(archive, "r:xz") as tar:
+                    entries = []
+                    for member in tar.getmembers():
+                        self.assertTrue(member.isdir() or member.isfile(), member.name)
+                        contents = tar.extractfile(member).read() if member.isfile() else None
+                        entries.append((member.name, member.mode, contents))
+                    return entries
+
+            expected = [
+                (".", 0o755, None),
+                ("./deps", 0o755, None),
+                ("./deps/a.rmeta", 0o644, b"metadata"),
+            ]
+            self.assertEqual(archive_entries(root / "fixture.tar.xz"), expected)
+            self.assertEqual(archive_entries(fixture), expected)
 
 
 class ToolBuildTests(unittest.TestCase):

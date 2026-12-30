@@ -9,13 +9,12 @@ use std::{
     path::Path,
     sync::Arc,
 };
-use sunrise_assets::resource_source::ResourceSource;
 use sunrise_items::{
     LootCandidate,
     items::Items,
     loot_caps::{ItemCaps, LootCandidateList},
 };
-use sunrise_level::fast_hash::FxHashMap;
+use sunrise_level::{datapack::DataPack, fast_hash::FxHashMap};
 use sunrise_world::{
     loot::{
         self,
@@ -258,8 +257,7 @@ impl mod_api::RandomSource for RollAdapter<'_, '_> {
     }
 }
 
-/// Root resources are lowest, then passive content, native contributions and
-/// the enabled packs. Readers run only after the loader selects each winning id.
+/// Root resources are lowest, then the layers of [`PackStack::ordered_layers`](super::function_pack_stack::PackStack::ordered_layers). Readers run only after the loader selects each winning id.
 pub fn files(
     root: &Path,
     stack: &super::function_pack_stack::PackStack,
@@ -293,14 +291,18 @@ pub fn files(
             });
         }
     }
-    append_pack(&mut files, &stack.content.id, stack.content.source());
-    files.extend(contributed);
-    for pack in stack.enabled_packs() {
-        append_pack(&mut files, &pack.id, pack.source());
-    }
+    let above = [pack_files(&stack.content), contributed];
+    files.extend(
+        stack
+            .ordered_layers(above, pack_files)
+            .into_iter()
+            .flatten(),
+    );
     files
 }
-fn append_pack(files: &mut Vec<ModifierFile>, pack: &str, source: &ResourceSource) {
+fn pack_files(pack: &DataPack) -> Vec<ModifierFile> {
+    let source = pack.source();
+    let mut files = Vec::new();
     for path in source.list_under("data", &["loot_modifiers"]) {
         let Some((namespace, rest)) = path
             .strip_prefix("data/")
@@ -319,11 +321,12 @@ fn append_pack(files: &mut Vec<ModifierFile>, pack: &str, source: &ResourceSourc
         let read_path = path.clone();
         files.push(ModifierFile {
             id,
-            pack: pack.into(),
+            pack: pack.id.clone(),
             path,
             read: Box::new(move || source.read(&read_path).map_err(|error| error.to_string())),
         });
     }
+    files
 }
 /// Preserve native contributions even though DataStore does not interpret this
 /// independently discovered resource folder. Their existing order is priority.

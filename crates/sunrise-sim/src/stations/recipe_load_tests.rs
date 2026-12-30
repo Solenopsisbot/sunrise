@@ -585,10 +585,9 @@ fn brewing_recipes_decode_once_by_type_preserving_potions_and_result_components(
     fs::write(root.path().join("items.json"), b"{}").unwrap();
     let defaults = sunrise_world::item_defaults::read(root.path()).unwrap();
     let stations = crate::stations::StationData::from_sources(
-        root.path(),
         &items,
-        &PackOverlay::NONE,
         crate::banner::Banners::load(root.path(), &defaults),
+        crate::merchant::Trades::load(root.path(), &PackOverlay::NONE).unwrap(),
         (&sources, &recipes),
     )
     .unwrap();
@@ -659,7 +658,7 @@ fn recipe_rule_views_share_station_and_crafting_parses() {
         else {
             panic!("missing stonecutting rule")
         };
-        assert_eq!(input.order, ["minecraft:stone"]);
+        assert_eq!(*input.order, ["minecraft:stone"]);
         assert_eq!(result.count, 2);
         assert_eq!(stations.stonecutting[0].result, *result);
         let smith = &serialized(&recipes, "minecraft:smithing_transform")[0];
@@ -667,7 +666,7 @@ fn recipe_rule_views_share_station_and_crafting_parses() {
         else {
             panic!("missing smithing rule")
         };
-        assert_eq!(base.order, ["minecraft:stone"]);
+        assert_eq!(*base.order, ["minecraft:stone"]);
         assert_eq!(result.item.as_deref(), Some("minecraft:diamond"));
         assert!(
             smith.results.is_empty(),
@@ -702,7 +701,7 @@ fn recipe_rule_views_share_station_and_crafting_parses() {
         assert!(
             matches!(pattern, crate::crafting::RecipeTrimPattern::Reference(id) if id == "minecraft:coast")
         );
-        assert_eq!(addition.order, ["minecraft:iron_ingot"]);
+        assert_eq!(*addition.order, ["minecraft:iron_ingot"]);
         assert!(trim.results.is_empty());
         assert!(
             transmute.results.is_empty(),

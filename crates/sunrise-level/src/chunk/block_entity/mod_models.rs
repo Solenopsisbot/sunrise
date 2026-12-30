@@ -188,6 +188,11 @@ impl ModBlockEntity {
         self.registered_type.map(|kind| kind.numeric_id)
     }
 
+    /// Whether it keeps the container `lock`; `true` for a type the game has not registered.
+    pub fn lockable(&self) -> bool {
+        self.registered_type.is_none_or(|kind| kind.lockable)
+    }
+
     /// The resolved route for a resident server tick, only when its type subscribes.
     pub fn tick_kind(&self) -> Option<mod_api::BlockEntityTypeKey> {
         self.registered_type?.server_ticker

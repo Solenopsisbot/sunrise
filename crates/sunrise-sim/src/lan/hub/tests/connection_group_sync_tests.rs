@@ -175,7 +175,24 @@ fn chunk_send_keeps_the_vanilla_body_for_both_kinds_of_unnegotiated_peer() {
         hub.ticks = 10;
         let mut world = grouped_world();
         let level = hub.register_level(sunrise_core::level_key::LevelKey::OVERWORLD);
-        in_tick(level, &mut world, |ctx| hub.update_chunks(ctx, &mut slab));
+        in_tick(level, &mut world, |ctx| {
+            hub.update_chunks(ctx, &mut slab);
+            assert!(bodies(&rx_sunrise).iter().all(|body| !matches!(
+                decode(body),
+                C::LevelChunkWithLight(_) | C::ChunkBatchStart(_) | C::ChunkBatchFinished(_)
+            )));
+            assert!(bodies(&rx_plain).iter().all(|body| !matches!(
+                decode(body),
+                C::LevelChunkWithLight(_) | C::ChunkBatchStart(_) | C::ChunkBatchFinished(_)
+            )));
+            hub.send_chunk_batches(
+                ctx.level,
+                ctx.world,
+                ctx.streaming,
+                ctx.ticking.as_ref(),
+                &mut slab,
+            );
+        });
         let ours = bodies(&rx_sunrise);
         let plain = bodies(&rx_plain);
         let group = ours.iter().position(|body| matches!(decode(body), C::CustomPayload(p) if p.channel == connection_groups::CHANNEL)).unwrap();
@@ -198,6 +215,48 @@ fn chunk_send_keeps_the_vanilla_body_for_both_kinds_of_unnegotiated_peer() {
                 .any(|body| matches!(decode(body), C::ChunkBatchFinished(_)))
         );
     }
+}
+
+#[test]
+fn end_of_tick_batch_contains_block_changes_to_a_pending_chunk() {
+    let (mut hub, _, rx, mut slab) = hub_with_sunrise_and_vanilla();
+    let level = hub.register_level(sunrise_core::level_key::LevelKey::OVERWORLD);
+    let shape = hub.row(level).shape();
+    let mut world = grouped_world();
+    world.open_block_log();
+    let (x, y, z) = (3, 64, 5);
+    let state = sunrise_world::registry::BlockStateId(2);
+    in_tick(level, &mut world, |ctx| {
+        hub.update_chunks(ctx, &mut slab);
+        // Both the pending view and the block change precede the send step.
+        ctx.world
+            .set_with_notification(x, y, z, state, true)
+            .unwrap();
+        hub.broadcast_block_changes(level, ctx.world);
+        assert!(bodies(&rx).iter().all(|body| !matches!(
+            decode(body),
+            C::LevelChunkWithLight(_) | C::BlockUpdate(_) | C::SectionBlocksUpdate(_)
+        )));
+        hub.send_chunk_batches(
+            level,
+            ctx.world,
+            ctx.streaming,
+            ctx.ticking.as_ref(),
+            &mut slab,
+        );
+    });
+
+    let chunk = bodies(&rx)
+        .into_iter()
+        .find_map(|body| match decode(&body) {
+            C::LevelChunkWithLight(p) if (p.x, p.z) == (0, 0) => Some(p.chunk),
+            _ => None,
+        })
+        .expect("the end-of-tick batch contains the changed column");
+    let sections = chunk.sections(shape.section_count(), 15, 6).unwrap();
+    let section = &sections[((y >> 4) - shape.min_section()) as usize];
+    let cell = (((y & 15) << 8) | (z << 4) | x) as usize;
+    assert_eq!(section.states.get(cell), state.0 as i32);
 }
 
 #[test]
@@ -379,7 +438,14 @@ fn viewed_group_bundle_keeps_a_normal_scoped_run_first_and_omits_metadata_withou
     let level = hub.register_level(sunrise_core::level_key::LevelKey::NETHER);
     let mut world = grouped_world();
     in_tick(level, &mut world, |ctx| {
-        assert!(hub.viewed_pass(ctx, TrackPhase::Scheduled, &mut slab))
+        assert!(hub.viewed_pass(ctx, TrackPhase::Scheduled, &mut slab));
+        hub.send_chunk_batches(
+            ctx.level,
+            ctx.world,
+            ctx.streaming,
+            ctx.ticking.as_ref(),
+            &mut slab,
+        );
     });
     let scoped = |body: &[u8]| {
         let C::CustomPayload(cp) = decode(body) else {

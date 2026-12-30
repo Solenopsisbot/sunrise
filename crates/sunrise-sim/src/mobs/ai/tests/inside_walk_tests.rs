@@ -85,13 +85,21 @@ fn install_walk_hooks() {
         bounce_on: |_, _, _, _, _| {},
         // The production binding's own shape: each part's callback staged into its own collector and absorbed only on normal return.
         inside_fire: |_level, _dimension, _entity, _kind, _state, at, _precise, effects| {
-            effects.stage("mob-inside-walk-test", |staged| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    fire_like_a_part(at, staged);
-                }))
-                .is_ok()
-            });
+            effects.stage(
+                mod_api::HookId::EntityInside,
+                "entity_inside",
+                "mob-inside-walk-test",
+                |staged| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        fire_like_a_part(at, staged);
+                    }))
+                    .is_ok()
+                },
+            );
         },
+        any_fluid_inside: || false,
+        fluid_inside_listens: |_| false,
+        fluid_inside_fire: |_, _, _, _| {},
         state_to_api: |_| None,
         state_to_engine: |_| None,
     });

@@ -37,8 +37,11 @@ pub fn section_for_position(pos: Vec3) -> u64 {
     pack_section(SectionPos::new(sx, sy, sz))
 }
 
-/// How far an entity's box may reach past its section (vanilla `EntitySectionStorage`'s 2.0 query margin).
+/// How far an entity's box may reach past its section horizontally (vanilla `EntitySectionStorage`'s 2.0 margin).
 pub const MAX_ENTITY_RADIUS: f64 = 2.0;
+
+/// How far an entity's box may extend upward past the section of its feet (vanilla `EntitySectionStorage`'s 4.0 `minY` margin, covering Happy Ghasts).
+pub const MAX_ENTITY_HEIGHT: f64 = 4.0;
 
 #[inline]
 fn section_coord(v: f64) -> i32 {
@@ -64,6 +67,26 @@ pub fn section_bounds_for_aabb_inflated(bounds: Aabb, radius: f64) -> (SectionPo
             section_coord(max.x + radius),
             section_coord(max.y + radius),
             section_coord(max.z + radius),
+        ),
+    )
+}
+
+/// The section corners `EntitySectionStorage.forEachAccessibleNonEmptySection` visits:
+/// `x`/`z` inflated by [`MAX_ENTITY_RADIUS`], `min.y` lowered by [`MAX_ENTITY_HEIGHT`],
+/// and `max.y` uninflated because entities are seated at their feet.
+pub fn section_bounds_for_entity_query(bounds: Aabb) -> (SectionPos, SectionPos) {
+    let min = bounds.min_position();
+    let max = bounds.max_position();
+    (
+        SectionPos::new(
+            section_coord(min.x - MAX_ENTITY_RADIUS),
+            section_coord(min.y - MAX_ENTITY_HEIGHT),
+            section_coord(min.z - MAX_ENTITY_RADIUS),
+        ),
+        SectionPos::new(
+            section_coord(max.x + MAX_ENTITY_RADIUS),
+            section_coord(max.y),
+            section_coord(max.z + MAX_ENTITY_RADIUS),
         ),
     )
 }
@@ -276,7 +299,7 @@ impl<O: Occupant> SectionIndex<O> {
         bounds: Aabb,
         visit: impl FnMut(O) -> QueryControl,
     ) -> QueryControl {
-        let (min, max) = section_bounds_for_aabb_inflated(bounds, MAX_ENTITY_RADIUS);
+        let (min, max) = section_bounds_for_entity_query(bounds);
         self.visit_sections_in_box(min, max, visit)
     }
 }
@@ -563,7 +586,7 @@ mod tests {
                 Vec3::new(0.0, y - 10.0, 0.0),
                 Vec3::new(100.0, y + 40.0, 20.0),
             );
-            let (min, max) = section_bounds_for_aabb_inflated(bounds, MAX_ENTITY_RADIUS);
+            let (min, max) = section_bounds_for_entity_query(bounds);
             let dense = collect(|visit| {
                 index.visit_dense_in_box(min, max, visit);
             });
@@ -630,5 +653,35 @@ mod tests {
                 "box y {low}..={high} stopping at the first"
             );
         }
+    }
+
+    #[test]
+    fn entity_query_uses_vanilla_asymmetric_y_margin() {
+        let mut index = SectionIndex::<EntityKey>::new();
+        // Happy Ghast seated at y = 15.5 (section 0, box extends up to y = 19.5).
+        let ghast = EntityKey::from_parts(0, 0);
+        index.insert(ghast, section_for_position(Vec3::new(0.0, 15.5, 0.0)));
+        // Entity seated at y = 16.0 (section 1).
+        let above = EntityKey::from_parts(1, 0);
+        index.insert(above, section_for_position(Vec3::new(0.0, 16.0, 0.0)));
+
+        // Query starting at minY = 19.0 must reach down 4.0 blocks into section 0.
+        let top_query = Aabb::new(Vec3::new(-0.5, 19.0, -0.5), Vec3::new(0.5, 20.0, 0.5));
+        let mut found = Vec::new();
+        index.visit_sections_in_aabb(top_query, |k| {
+            found.push(k);
+            QueryControl::Continue
+        });
+        assert!(found.contains(&ghast));
+
+        // Query ending at maxY = 15.5 must not inflate upward into section 1.
+        let below_query = Aabb::new(Vec3::new(-0.5, 14.0, -0.5), Vec3::new(0.5, 15.5, 0.5));
+        found.clear();
+        index.visit_sections_in_aabb(below_query, |k| {
+            found.push(k);
+            QueryControl::Continue
+        });
+        assert!(found.contains(&ghast));
+        assert!(!found.contains(&above));
     }
 }

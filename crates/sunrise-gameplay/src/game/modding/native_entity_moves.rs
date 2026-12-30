@@ -983,6 +983,46 @@ pub(in crate::game) mod tests {
     #[cfg(test)]
     use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
 
+    /// A teleported item merges with its neighbours where it lands: the smaller stack goes into the larger, into the other on a tie.
+    #[test]
+    #[ignore = "daily"]
+    fn a_teleported_item_joins_the_stack_where_it_lands() {
+        use super::{Target, entity_key_of};
+        use crate::game::native_entity_refs::tests::with_resident_game;
+
+        with_resident_game(|game| {
+            game.with_turn(|game, lp| {
+                for (waiting, moved, left) in [
+                    (1, 1, [None, Some(2)]),
+                    (2, 5, [Some(7), None]),
+                    (40, 40, [Some(40), Some(40)]),
+                ] {
+                    let mut item = |x: f64, count: u32| {
+                        let own = format!("{{Item:{{id:\"minecraft:coal\",count:{count}}}}}");
+                        match game.summon_with_nbt(lp, "minecraft:item", [x, 64.0, 4.5], &own) {
+                            Ok(Some(target @ Target::Item(_))) => target,
+                            _ => panic!("no item"),
+                        }
+                    };
+                    let (waiting, moved) = (item(4.5, waiting), item(9.5, moved));
+                    game.teleport_to(lp, moved, [4.5, 64.0, 4.5], None, true);
+                    let count = |t| {
+                        let Target::Item(id) = t else { unreachable!() };
+                        let key = entity_key_of(&lp.common.lv.store, id)?;
+                        Some(lp.common.lv.bodies.items.get(key)?.stack.count)
+                    };
+                    assert_eq!([moved, waiting].map(count), left);
+                    for t in [moved, waiting] {
+                        let Target::Item(id) = t else { unreachable!() };
+                        if let Some(key) = entity_key_of(&lp.common.lv.store, id) {
+                            game.discard_item_body(lp, key, "discarded");
+                        }
+                    }
+                }
+            });
+        });
+    }
+
     #[test]
     #[ignore = "daily"]
     fn native_move_set_pos_files_a_crossing_independent_of_spatial_reads() {

@@ -86,6 +86,10 @@ pub trait ModapiHooksSideGameExt<'__sg>: crate::game::SideGame<'__sg> {
         <Self::State as SideOps>::side_player_capture(lp, self, uuid)
     }
 
+    fn side_click_sneaking(&mut self, lp: &crate::game::Turn<Self::TurnSide>) -> bool {
+        <Self::State as SideOps>::side_click_sneaking(lp, self)
+    }
+
     fn side_clicker(&mut self, lp: &mut crate::game::Turn<Self::TurnSide>) -> (u128, i32) {
         <Self::State as SideOps>::side_clicker(lp, self)
     }
@@ -156,6 +160,10 @@ pub trait SideOps: Sized + crate::game::HasTurn {
         game: &mut Self::Game<'_>,
         uuid: u128,
     ) -> Option<PlayerCapture>;
+    fn side_click_sneaking(
+        lp: &crate::game::Turn<Self::TurnSide>,
+        game: &mut Self::Game<'_>,
+    ) -> bool;
     fn side_clicker(
         lp: &mut crate::game::Turn<Self::TurnSide>,
         game: &mut Self::Game<'_>,

@@ -3,9 +3,9 @@ use mod_api::{EntityId, EntityTypeKey};
 use sunrise_core::geometry::Aabb;
 
 use super::{
-    base::EntityBase, classes_generated::kind_spec, column::OccupantKey, entity_store::StoreView,
-    family::Family, key::EntityKey,
+    base::EntityBase, column::OccupantKey, entity_store::StoreView, family::Family, key::EntityKey,
 };
+use crate::minecart_types::behavior_spec;
 
 /// The entity test of a typed query (vanilla `EntityTypeTest`).
 pub trait KindTest {
@@ -37,7 +37,7 @@ pub struct FamilyTest(pub Family);
 impl KindTest for FamilyTest {
     #[inline]
     fn matches(&self, base: &EntityBase) -> bool {
-        kind_spec(base.kind).is_some_and(|spec| spec.family == self.0)
+        behavior_spec(base.kind).is_some_and(|spec| spec.family == self.0)
     }
 }
 

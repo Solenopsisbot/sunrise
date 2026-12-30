@@ -583,6 +583,83 @@ fn registered_persistent_components_keep_the_stored_value_fallback() {
 }
 
 #[test]
+fn item_predicates_test_a_registered_components_value_presence_and_absence() {
+    let registry = component_command_reg("example:stored", true);
+    let dispatcher = vanilla::dispatcher();
+    let parse = |test: &str| {
+        let input = format!("execute if items entity @s container.* stone[{test}]");
+        dispatcher
+            .parse(&input, &registry)
+            .executable()
+            .map(|_| ())
+            .map_err(|error| error.key)
+    };
+    for test in [
+        "example:stored={custom:[1,2,{deep:3b}]}",
+        "example:stored",
+        "!example:stored",
+        "!example:stored=1",
+        "example:stored~{}",
+        "example:stored=1|!example:stored",
+    ] {
+        assert_eq!(parse(test), Ok(()), "{test}");
+    }
+    for (test, key) in [
+        ("example:missing=1", "arguments.item.component.unknown"),
+        ("example:missing", "arguments.item.component.unknown"),
+        ("!example:missing", "arguments.item.component.unknown"),
+        ("example:missing~{}", "arguments.item.component.unknown"),
+    ] {
+        assert_eq!(parse(test), Err(key.to_owned()), "{test}");
+    }
+    let mut suggestions = SuggestionsBuilder::new("stone[example:", 0);
+    item::suggest_predicate(&mut suggestions, &registry);
+    assert!(
+        suggestions
+            .out
+            .iter()
+            .any(|entry| entry.text == "example:stored")
+    );
+}
+
+#[test]
+fn a_component_existence_predicate_takes_only_a_map() {
+    let dispatcher = vanilla::dispatcher();
+    for id in ["example:stored", "minecraft:max_damage"] {
+        let registry = component_command_reg(id, true);
+        for (value, shown) in [
+            ("1", "1"),
+            ("1b", "1b"),
+            ("\"x\"", "\"x\""),
+            ("[]", "[]"),
+            ("[{}]", "[{}]"),
+            ("[I;1]", "[I;1]"),
+        ] {
+            for negation in ["", "!"] {
+                let input = format!("clear @s *[{negation}{id}~{value}]");
+                let parse = dispatcher.parse(&input, &registry);
+                let error = parse.executable().unwrap_err();
+                assert_eq!(error.key, "arguments.item.predicate.malformed", "{input}");
+                let message = error.message.source_component().unwrap();
+                assert_eq!(message["with"][0]["text"].as_str(), Some(id), "{input}");
+                assert_eq!(
+                    message["with"][1]["text"].as_str(),
+                    Some(format!("Not a map: {shown}").as_str()),
+                    "{input}"
+                );
+            }
+        }
+        for value in ["{}", "{any:1}"] {
+            let input = format!("clear @s *[{id}~{value}]");
+            assert!(
+                dispatcher.parse(&input, &registry).executable().is_ok(),
+                "{input}"
+            );
+        }
+    }
+}
+
+#[test]
 fn nested_stack_and_exact_predicate_components_require_persistence() {
     let dispatcher = vanilla::dispatcher();
     for (component, payload, reason) in [
@@ -2652,12 +2729,8 @@ fn text_literals_custom_data_and_tooltip_type_names_remain_opaque() {
 #[test]
 fn partial_collection_predicates_refuse_nested_transient_exact_values() {
     let dispatcher = vanilla::dispatcher();
-    for component in [
-        "minecraft:container",
-        "minecraft:bundle_contents",
-        "minecraft:charged_projectiles",
-    ] {
-        let mut registry = reg();
+    for component in ["minecraft:container", "minecraft:bundle_contents"] {
+        let mut registry = component_command_reg("minecraft:creative_slot_lock", false);
         registry
             .by_registry
             .entry("minecraft:data_component_predicate_type".into())
@@ -2670,7 +2743,10 @@ fn partial_collection_predicates_refuse_nested_transient_exact_values() {
         assert_eq!(error.key, "arguments.item.predicate.malformed", "{input}");
         assert_eq!(
             error.message.source_component().unwrap()["with"][1]["text"].as_str(),
-            Some("'minecraft:creative_slot_lock' is not a persistent component"),
+            Some(
+                "Encountered transient component minecraft:creative_slot_lock; Encountered transient \
+                 component minecraft:creative_slot_lock missed input: {creative_slot_lock:{}}"
+            ),
             "{input}"
         );
     }

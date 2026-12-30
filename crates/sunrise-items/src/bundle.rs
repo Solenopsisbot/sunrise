@@ -82,6 +82,47 @@ pub(crate) fn max_stack(items: &Items, stack: &ItemStack) -> u32 {
         .max(1) as u32
 }
 
+/// `ItemStack.validateStrict` for `count` of `stack`: why no item may be this stack.
+pub(crate) fn validate_whole(items: &Items, stack: &ItemStack, count: i64) -> Result<(), String> {
+    let info = items.get(&stack.item);
+    let maximum = max_stack(items, stack);
+    if !sunrise_world::item_template::durability_allows_stack_size(
+        stack.carries_component(info, "minecraft:max_damage"),
+        i64::from(maximum),
+    ) {
+        return Err("Item cannot be both damageable and stackable".into());
+    }
+    let sizes = |contents: &mut dyn Iterator<Item = &ItemStack>| {
+        for inside in contents {
+            let maximum = max_stack(items, inside);
+            if inside.count > maximum {
+                let count = inside.count;
+                return Err(format!(
+                    "Item stack with count of {count} was larger than maximum: {maximum}"
+                ));
+            }
+        }
+        Ok(())
+    };
+    let holding = |id| stack.component_data(info, id);
+    if let Some(data) = holding("minecraft:container") {
+        sizes(&mut data.container.iter().map(|(_, inside)| inside))?;
+    }
+    if let Some(data) = holding(VANILLA_COMPONENT) {
+        sizes(&mut data.bundle_contents.iter())?;
+        resolved_weight(items, data).map_err(|_| "Excessive total bundle weight".to_owned())?;
+    }
+    if let Some(data) = holding("minecraft:charged_projectiles") {
+        sizes(&mut data.charged.iter())?;
+    }
+    if count > i64::from(maximum) {
+        return Err(format!(
+            "Item stack with stack size of {count} was larger than maximum: {maximum}"
+        ));
+    }
+    Ok(())
+}
+
 /// The exact weight of a contents list, resolved once (`BundleContents` computes `weight` in its
 /// constructor and keeps it in the component). A [`StackData`] holds it for its own list and drops
 /// it when it is handed out for editing (`ItemStack::data_mut`) or cloned, so the bar and
@@ -107,6 +148,12 @@ impl std::fmt::Debug for WeightCache {
 /// `!minecraft:bundle_contents`, otherwise the item prototype's default.
 fn effective<'a>(items: &'a Items, stack: &'a ItemStack) -> Option<&'a StackData> {
     stack.component_data(items.get(&stack.item), VANILLA_COMPONENT)
+}
+
+/// Vanilla's own answer to what fits in an item: a shulker box can't go inside an item that
+/// holds items (`ShulkerBoxBlock` items answer false).
+pub fn vanilla_fits_inside_container_items(stack: &ItemStack) -> bool {
+    !stack.item.ends_with("shulker_box")
 }
 
 /// The stack's effective `minecraft:bundle_contents` (see [`effective`]).
@@ -262,6 +309,14 @@ fn try_custom_contents_of(
         Some(tag) => try_decode_custom_tag(items, tag).map(Some),
         None => Ok(Some(Vec::new())),
     }
+}
+
+/// The stacks of a bundle as `BundleContents.asMutable` makes them.
+fn created(items: &Items, inside: &[ItemStack]) -> Vec<ItemStack> {
+    inside
+        .iter()
+        .map(|stack| stack.clone().created(items))
+        .collect()
 }
 
 /// The stacks a container stack holds: its `minecraft:bundle_contents` (vanilla's
@@ -451,7 +506,7 @@ pub(crate) fn stack_bar(items: &Items, stack: &ItemStack) -> Option<ItemBar> {
 /// effective empty component and no selected index.
 pub fn destroyed(items: &Items, stack: &mut ItemStack) -> Vec<ItemStack> {
     let spilled = match contents_of(items, stack) {
-        Some(inside) if !inside.is_empty() => inside.to_vec(),
+        Some(inside) if !inside.is_empty() => created(items, inside),
         _ => return Vec::new(),
     };
     // `set(BUNDLE_CONTENTS, BundleContents.EMPTY)`.
@@ -588,8 +643,13 @@ impl CustomBundleContents {
             };
             let weight = resolved_weight(items, data)?;
             let selected = stack.data().map_or(-1, |d| d.bundle_selected.0);
-            return Self::with_weight(spec, data.bundle_contents.clone(), weight, selected)
-                .map(Some);
+            return Self::with_weight(
+                spec,
+                created(items, &data.bundle_contents),
+                weight,
+                selected,
+            )
+            .map(Some);
         }
         let Some(inside) = try_custom_contents_of(items, stack, spec.component)? else {
             return Ok(None);
@@ -1327,6 +1387,34 @@ mod custom_bundle_tests {
         let catalog = Items::catalog(&root, &PackOverlay::NONE, &defaults).unwrap();
         fs::remove_dir_all(&root).unwrap();
         catalog
+    }
+
+    #[test]
+    fn a_stack_out_of_another_is_settled() {
+        let items = test_catalog("settled");
+        let pearls = |patched: bool| {
+            let mut stack = ItemStack::new("minecraft:ender_pearl", 2);
+            if patched {
+                let own = Some(Tag::Int(16));
+                stack.data_mut().set_other("minecraft:max_stack_size", own);
+            }
+            stack
+        };
+        let holding = || {
+            let mut bundle = ItemStack::new("minecraft:bundle", 1);
+            bundle.data_mut().bundle_contents = vec![pearls(true)];
+            bundle.data_mut().container = vec![(0, pearls(true))];
+            bundle
+        };
+        let mut contents = Contents::of(&items, &holding()).unwrap();
+        assert_eq!(contents.try_insert(&items, &mut pearls(false), true), 2);
+        assert_eq!(contents.items().len(), 1);
+        let mut together = pearls(false);
+        together.count = 4;
+        assert_eq!(contents.remove_one(&items), Some(together));
+        assert_eq!(destroyed(&items, &mut holding()), [pearls(false)]);
+        let spilt = crate::item_data::destroyed_container(&items, &mut holding());
+        assert_eq!(spilt, [pearls(false)]);
     }
 
     #[test]
@@ -2366,7 +2454,7 @@ mod custom_bundle_tests {
             Ok(())
         );
         assert!(
-            crate::item_nbt::item_from_nbt(&refused)
+            crate::item_nbt::item_from_nbt_as_written(&refused)
                 .unwrap()
                 .has_refused_consume_effects()
         );

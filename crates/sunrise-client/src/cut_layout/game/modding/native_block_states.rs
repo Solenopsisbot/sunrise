@@ -149,6 +149,98 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn can_occlude_reads_modded_and_vanilla_blocks() {
+        use mod_api::{self, Hooks, Host, HostBlockStates, prelude::BlockStatesHost};
+        use std::sync::Arc;
+        use {
+            sunrise_gameplay::game::native_entity_refs::tests::run_fresh_cases,
+            sunrise_gameplay::game::native_entity_refs::tests::with_game_at,
+        };
+
+        const CHILD: &str = "SUNRISE_CAN_OCCLUDE_MOD_CHILD";
+        if run_fresh_cases(
+            "cut_layout::game::native_block_states::tests::can_occlude_reads_modded_and_vanilla_blocks",
+            CHILD,
+            &["game"],
+        ) {
+            return;
+        }
+        const OCCLUDING: &str = "occlude_test:occluding_glass";
+        const NON_OCCLUDING: &str = "occlude_test:non_occluding_stone";
+        struct TestMod;
+        #[mod_api::__subscriptions]
+        impl Hooks for TestMod {
+            fn blocks(
+                &self,
+                _context: &mod_api::RegistrationContext,
+                event: &mut mod_api::BlocksEvent<'_>,
+            ) {
+                let mut occluding = mod_api::Block::new(OCCLUDING, "minecraft:glass");
+                occluding.properties.occludes = Some(true);
+                event.register(occluding).unwrap();
+
+                let mut non_occluding = mod_api::Block::new(NON_OCCLUDING, "minecraft:stone");
+                non_occluding.properties.occludes = Some(false);
+                event.register(non_occluding).unwrap();
+            }
+        }
+        let mods: mod_api::Mods =
+            Arc::from([mod_api::ModEntry::new("occlude_test", Box::new(TestMod))]);
+        mod_platform::__private::install(mods.clone());
+        sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+        let base = crate::prepared_test_root::prepared_root(&[
+            sunrise_core::prepared_test_support::SERVER_INPUTS,
+        ]);
+        let root = sunrise_gameplay_common::game::mods::content_root(&base, &Default::default())
+            .unwrap()
+            .prepared()
+            .to_path_buf();
+        with_game_at(root, |game| {
+            game.with_turn(|game, lp| {
+                let at = sunrise_gameplay::game::server_side::ServerAtRef { g: game, lp: &*lp };
+                let host: &dyn Host = &at;
+                let facts = host.block_states();
+                let state = |name: &str| BlockStatesHost::block_state_id(&at, name).unwrap();
+
+                // Full opaque cube.
+                let stone = state("minecraft:stone");
+                assert_eq!(facts.can_occlude(stone), Some(true));
+                assert_eq!(facts.is_solid_render(stone), Some(true));
+
+                // Non-full cubes that occlude (unlike is_solid_render).
+                for name in ["minecraft:lectern", "minecraft:stone_slab"] {
+                    let s = state(name);
+                    assert_eq!(facts.can_occlude(s), Some(true), "{name} can_occlude");
+                    assert_eq!(
+                        facts.is_solid_render(s),
+                        Some(false),
+                        "{name} is_solid_render"
+                    );
+                }
+
+                // Non-occluding vanilla blocks.
+                for name in [
+                    "minecraft:air",
+                    "minecraft:glass",
+                    "minecraft:torch",
+                    "minecraft:oak_leaves",
+                ] {
+                    assert_eq!(
+                        facts.can_occlude(state(name)),
+                        Some(false),
+                        "{name} can_occlude"
+                    );
+                }
+
+                // Modded blocks overriding their template's occlusion.
+                assert_eq!(facts.can_occlude(state(OCCLUDING)), Some(true));
+                assert_eq!(facts.can_occlude(state(NON_OCCLUDING)), Some(false));
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn host_key_iteration_matches_the_26_3_registries_in_registry_order() {
         use mod_api::Host;
         let base = std::path::PathBuf::from(std::env::var_os("SUNRISE_TEST_RESOURCES").unwrap());
@@ -928,6 +1020,13 @@ mod facts_tests {
                     facts.is_solid_render(state("minecraft:stone_slab")),
                     Some(false)
                 );
+                // canOcclude: full cubes and partial occluders (lectern, slab), not air/glass/torch.
+                assert_eq!(facts.can_occlude(stone), Some(true));
+                assert_eq!(facts.can_occlude(state("minecraft:lectern")), Some(true));
+                assert_eq!(facts.can_occlude(state("minecraft:stone_slab")), Some(true));
+                assert_eq!(facts.can_occlude(air), Some(false));
+                assert_eq!(facts.can_occlude(state("minecraft:glass")), Some(false));
+                assert_eq!(facts.can_occlude(state("minecraft:torch")), Some(false));
                 // PoiTypes.forState: a lectern is a librarian's job site, a bell a meeting point;
                 // stone is in no POI type.
                 let poi = |name: &str| facts.poi_type(state(name)).map(|id| id.to_string());

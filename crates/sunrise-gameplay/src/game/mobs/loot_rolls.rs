@@ -3,7 +3,7 @@
 use super::commands::Target;
 use crate::game::ServerGame;
 use crate::game::loot_facts::{
-    EntityReadScope, LootShares, OwnedPlayerReads, OwnedPlayerSnapshot, RollCapture,
+    EntityReadScope, LootShares, OwnedPlayerReads, OwnedPlayerSnapshot, RemovedReads, RollCapture,
     StoreEntityReads, level_id_for_loan, loot_operands,
 };
 use crate::game::server_side::level_loan::{LevelLoanScope, LoanFault};
@@ -27,6 +27,7 @@ use sunrise_world::loot::access::{
     LootSession, LootStreams, ParamSet,
 };
 use sunrise_world::loot::bind::LootGeneration;
+use sunrise_world::loot::kinds::EntityTarget;
 use sunrise_world::loot::roll_random::RollRandom;
 use sunrise_world::loot::tree::TableId;
 use sunrise_world::loot::{LootAbilityTool, LootToolAccess, eval};
@@ -35,12 +36,14 @@ use sunrise_world::loot::{LootAbilityTool, LootToolAccess, eval};
 pub(in crate::game) enum Subject {
     Store { key: EntityKey, baby: bool },
     Player(OwnedPlayerSnapshot),
+    Removed(sunrise_sim::health::DamageEntity),
 }
 
 /// A `Subject` paired with the live level reads its facts answer from.
 pub(in crate::game) enum SubjectReads<'a> {
     Store(StoreEntityReads<'a>),
     Player(OwnedPlayerReads<'a>),
+    Removed(RemovedReads<'a>),
 }
 
 impl SubjectReads<'_> {
@@ -48,6 +51,7 @@ impl SubjectReads<'_> {
         match self {
             Self::Store(reads) => reads.facts(),
             Self::Player(reads) => reads.facts(),
+            Self::Removed(reads) => reads.facts(),
         }
     }
 }
@@ -63,6 +67,7 @@ impl Subject {
                 StoreEntityReads::new(scope, *key, *baby).map(SubjectReads::Store)
             }
             Self::Player(snapshot) => Some(SubjectReads::Player(snapshot.reads(scope))),
+            Self::Removed(entity) => RemovedReads::new(scope, *entity).map(SubjectReads::Removed),
         }
     }
 }
@@ -111,15 +116,18 @@ pub(in crate::game) struct EntityRoll<'a> {
 
 impl<'a> EntityRoll<'a> {
     /// The entities the roll reads, each as the loot context names it.
-    fn subjects(&self) -> impl Iterator<Item = &'a Subject> {
+    fn subjects(&self) -> impl Iterator<Item = (EntityTarget, &'a Subject)> + Clone {
         [
-            self.this,
-            self.attacker,
-            self.direct_attacker,
-            self.credited.map(|(subject, _)| subject),
+            (EntityTarget::This, self.this),
+            (EntityTarget::Attacker, self.attacker),
+            (EntityTarget::DirectAttacker, self.direct_attacker),
+            (
+                EntityTarget::AttackingPlayer,
+                self.credited.map(|(subject, _)| subject),
+            ),
         ]
         .into_iter()
-        .flatten()
+        .filter_map(|(role, subject)| Some((role, subject?)))
     }
 }
 
@@ -457,6 +465,38 @@ impl<'r, 'c> LootSession<'r, ItemCaps<'c>> for ListenedRoll<'r, '_, '_, 'c> {
 }
 
 impl ServerGame<'_> {
+    /// A reused wire id cannot substitute a different entity for the one that dealt the hit.
+    pub(in crate::game) fn damage_subject(
+        &self,
+        lp: &ServerTurn,
+        target: Option<Target>,
+        entity: Option<sunrise_sim::health::DamageEntity>,
+    ) -> Option<Subject> {
+        let Some(entity) = entity else {
+            return self.loot_subject(lp, target?);
+        };
+        let store = &lp.common.lv.store;
+        if let Some(key) = store
+            .by_id(EntityId::from_wire(entity.id)?)
+            .and_then(|seat| seat.entity_key())
+            && store
+                .base(key)
+                .is_some_and(|base| !base.is_removed() && base.uuid == entity.uuid)
+        {
+            return Some(Subject::Store {
+                key,
+                baby: lp
+                    .common
+                    .lv
+                    .bodies
+                    .mobs
+                    .get(key)
+                    .is_some_and(|m| m.is_baby()),
+            });
+        }
+        Some(Subject::Removed(entity))
+    }
+
     /// `target` as a loot-context entity: a player's snapshot, else a store entity's key; None for a stale or unprojectable one.
     pub(in crate::game) fn loot_subject(&self, lp: &ServerTurn, target: Target) -> Option<Subject> {
         match target {
@@ -534,8 +574,8 @@ impl ServerGame<'_> {
     ) -> Result<Vec<ItemStack>, RollFailure> {
         let level = level_id_for_loan(self, lp).ok_or(RollFailure::NotLoaded)?;
         let listened = mod_api::__private::listened(mod_api::HookId::EnchantedEntityLoot);
-        let needs = self.table_read_needs(roll.table);
-        let capture = self.capture_roll(lp, needs, roll.subjects());
+        let reads = self.table_reads(roll.table);
+        let capture = self.capture_reads(lp, &reads, roll.subjects());
         if let Some(ask) = roll.ask.as_ref().filter(|_| listened) {
             return self.roll_listened(lp, level, roll, ask, &capture);
         }

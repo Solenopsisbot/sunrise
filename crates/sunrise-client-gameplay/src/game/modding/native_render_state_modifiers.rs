@@ -165,25 +165,11 @@ pub(in crate::game) fn basic_entity_render_state(
     eye_height: f32,
     camera: DVec3,
 ) -> EntityRenderState {
-    mod_api::__private::built::EntityRenderState {
-        id,
-        partial,
-        age,
-        yaw,
-        pitch,
-        position,
-        size,
-        eye_height,
-        distance_to_camera_sq: (DVec3::from_array(position) - camera).length_squared(),
-        living: None,
-        tnt_fuse: None,
-        orb_value: None,
-        painting: None,
-        item_frame: None,
-        attachments: None,
-        equipment: None,
-    }
-    .into()
+    mod_api::EntityRenderStateBuilder::new(id, partial, position, camera.to_array())
+        .age(age)
+        .rotation(yaw, pitch)
+        .size(size, eye_height)
+        .build()
 }
 
 /// Look up enabled render-state modifiers for a single entity kind (or explicit player model).
@@ -477,25 +463,11 @@ mod tests {
     }
 
     fn blank_state(id: u32) -> EntityRenderState {
-        mod_api::__private::built::EntityRenderState {
-            id,
-            partial: 0.0,
-            age: 0.0,
-            yaw: 0.0,
-            pitch: 0.0,
-            position: [0.0; 3],
-            size: [0.6, 1.95],
-            eye_height: 1.74,
-            distance_to_camera_sq: 0.0,
-            living: None,
-            tnt_fuse: None,
-            orb_value: None,
-            painting: None,
-            item_frame: None,
-            attachments: None,
-            equipment: None,
-        }
-        .into()
+        mod_api::EntityRenderStateBuilder::new(id, 0.0, [0.0; 3], [0.0; 3])
+            .age(0.0)
+            .rotation(0.0, 0.0)
+            .size([0.6, 1.95], 1.74)
+            .build()
     }
 
     /// Proves P1's isolation contract across two entities and a following frame:
@@ -761,7 +733,7 @@ mod tests {
     ///   entity layer runs a matching modifier once per view (not twice), both consumers read the
     ///   same typed value, two entities stay isolated, and a later frame omitting the key sees
     ///   `None`.
-    /// - Case 2 (`cleared-living`): a safe modifier that sets `state.living = None` skips the
+    /// - Case 2 (`cleared-living`): a safe modifier that clears `state.payload` skips the
     ///   entity layer cleanly without panicking.
     #[test]
     #[ignore = "daily"]
@@ -984,7 +956,7 @@ mod tests {
                                 state: &mut EntityRenderState,
                             ) {
                                 self.calls.fetch_add(1, Ordering::Relaxed);
-                                state.living = None;
+                                state.payload = mod_api::EntityRenderPayload::None;
                             }
                         }
 
@@ -1157,7 +1129,7 @@ mod tests {
                                 self.seen
                                     .lock()
                                     .unwrap()
-                                    .push((state.id, state.item_frame.is_some()));
+                                    .push((state.id, state.item_frame().is_some()));
                             }
                         }
 

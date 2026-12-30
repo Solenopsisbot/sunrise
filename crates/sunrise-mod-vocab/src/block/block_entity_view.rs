@@ -101,6 +101,8 @@ impl<'a> BlockEntityView<'a> {
     }
     /// Replace a declared internal slot. An explicit write claims any opaque saved row at
     /// that index. Rejected stacks leave storage alone; untouched slots are not normalized.
+    /// A count over the stack limit is `CountExceeded`, unless the write leaves part of the
+    /// slot's own over-limit stack behind (same item and components, no more than it held).
     /// Call [`BlockEntityRef::set_changed`] explicitly to mark the chunk unsaved.
     pub fn set_item_slot(
         &mut self,

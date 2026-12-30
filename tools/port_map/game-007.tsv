@@ -8,7 +8,7 @@ Relative.isSet	skip:java		bit test; callers test the flag bits with &
 Relative.unpack	skip:java		the packet keeps the packed int and tests bits directly
 Relative.pack	skip:java		the packet keeps the packed int
 SlotAccess.forEquipmentSlot	inline	crates/sunrise-gameplay/src/game/administration/commands/items.rs::slot_set	gap: minor: no validator, so /item replace puts any item in a chest, legs or feet slot; vanilla refuses an item that does not belong there
-SlotProvider.getSlotsFromRange	inline	crates/sunrise-gameplay/src/game/administration/commands/items.rs::slots_named	slot names and ranges resolve to slots there; missing slots are skipped
+SlotProvider.getSlotsFromRange	port	crates/sunrise-gameplay/src/game/administration/commands/items.rs::Game::entity_slots	missing slots are skipped; a block container matches its slots by name in slots_named
 SpawnPlacements.register	skip:data		placements and heightmaps are read from tables (MobData)
 SpawnPlacements.getPlacementType	port	crates/sunrise-sim/src/mobs/data.rs::placement	on ground when unregistered
 SteppedInterpolationHandler.create	port	crates/sunrise-world/src/stepped_interpolation.rs::new	client branch only: remote.rs builds one per living entity with its type's update interval; the server tracker is not created (see SteppedInterpolationTracker)

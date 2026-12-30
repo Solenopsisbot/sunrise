@@ -111,7 +111,8 @@ pub(crate) fn run_client_piston_case(root: std::path::PathBuf) {
             lp.common.lv.world.block_entities.discard_carried(&to);
             let mut extras = sunrise_sim::save::ChunkExtras::default();
             extras.block_entities.push(saved);
-            game.restore_moving_piston(&mut lp.common, at, moving, Some(&extras));
+            let items = game.res.shared_items();
+            game.restore_moving_piston(&mut lp.common, at, moving, Some(&extras), &items);
             for _ in 0..10 {
                 game.level_data.game_time += 1;
                 game.with_level(lp, |b, level, ticks| b.client_tick_block_entities(level, ticks));

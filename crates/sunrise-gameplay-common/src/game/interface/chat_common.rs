@@ -1,5 +1,6 @@
 //! Common command registries, resource-id caches, permissions, and shared helpers.
 use crate::game::clocks::WorldClocks;
+use crate::game::command_registries::add_mod_entries;
 use crate::game::side_ops::tables::TablesSideGameExt as _;
 use std::{
     collections::BTreeMap,
@@ -286,6 +287,11 @@ pub fn summonable_entities(
             .iter()
             .map(|t| t.id.to_owned()),
     );
+    summonable.extend(
+        sunrise_sim::minecart_types::minecart_types()
+            .iter()
+            .map(|t| t.id.to_owned()),
+    );
     summonable.sort();
     summonable.dedup();
     summonable
@@ -551,6 +557,7 @@ pub trait ChatCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 reg.persistent_components.push(name.to_owned());
             }
         }
+        add_mod_entries(reg);
         self.sync_timeline_registries();
         self.sync_enchantment_registries();
         // After the export, which keys the registry with vanilla's tags.

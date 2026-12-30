@@ -1243,24 +1243,17 @@ impl ClientGame<'_> {
             .ok_or(mod_api::PipelineDrawError::InvalidBinding)
     }
 
-    /// Submit quads drawn by a mod pipeline: shorthand over [`Self::native_world_draw_vertices`]
-    /// for pipelines using the default `PositionTexColor` vertex format and
-    /// [`mod_api::PrimitiveTopology::Quads`]. Non-finite quads are skipped individually without
-    /// rejecting valid quads in the same slice.
+    /// Submit quads using a pipeline slot already resolved by the caller: shorthand over
+    /// [`Self::native_world_draw_vertices`] for pipelines using the default `PositionTexColor`
+    /// vertex format and [`mod_api::PrimitiveTopology::Quads`]. Non-finite quads are skipped
+    /// individually without rejecting valid quads in the same slice.
     pub(in crate::game) fn native_world_draw_pipeline_quads(
         &self,
         lp: &crate::game::ClientTurn,
         draw: &mut WorldGeometry,
-        pipeline: RenderPipelineRef,
+        slot: u32,
         quads: &[PipelineQuad],
     ) -> Result<(), PipelineDrawError> {
-        let slot = self
-            .client
-            .client_pack
-            .render
-            .mod_pipelines
-            .slot(pipeline)
-            .map_err(PipelineDrawError::Pipeline)?;
         let base_topology = self
             .client
             .client_pack
@@ -1307,31 +1300,25 @@ impl ClientGame<'_> {
         self.native_world_draw_vertices(
             lp,
             draw,
-            pipeline,
+            slot,
             &[bytemuck::cast_slice(&vertices)],
             None,
             mod_api::MeshDraw::vertices(0..vertices.len() as u32),
             &mod_api::DrawBindings::EMPTY,
         )
     }
-    /// Record a zero-copy retained GPU [`mod_api::MeshRef`] draw call after validating pipeline
-    /// liveness, mesh ownership/liveness, vertex-binding strides, and draw/instance bounds.
+    /// Record a zero-copy retained GPU [`mod_api::MeshRef`] draw call using a pipeline slot
+    /// already resolved by the caller, then validate mesh ownership/liveness, vertex-binding
+    /// strides, and draw/instance bounds.
     pub(in crate::game) fn native_world_draw_mesh(
         &self,
         lp: &crate::game::ClientTurn,
         draw: &mut WorldGeometry,
-        pipeline: RenderPipelineRef,
+        slot: u32,
         mesh: mod_api::MeshRef,
         mesh_draw: mod_api::MeshDraw,
         bindings: &mod_api::DrawBindings<'_>,
     ) -> Result<(), PipelineDrawError> {
-        let slot = self
-            .client
-            .client_pack
-            .render
-            .mod_pipelines
-            .slot(pipeline)
-            .map_err(PipelineDrawError::Pipeline)?;
         let vertex_bindings = self
             .client
             .client_pack
@@ -1421,20 +1408,15 @@ impl ClientGame<'_> {
             gpu.multi_draw_indirect_count(),
         )
     }
-    /// Record a GPU-driven [`mod_api::IndirectDraw`] for the world pass, after checking it.
+    /// Record a GPU-driven [`mod_api::IndirectDraw`] for the world pass using a pipeline slot
+    /// already resolved by the caller, after checking the draw.
     pub(in crate::game) fn native_world_draw_indirect(
         &self,
         lp: &crate::game::ClientTurn,
         draw: &mut WorldGeometry,
+        slot: u32,
         indirect: &mod_api::IndirectDraw<'_>,
     ) -> Result<(), PipelineDrawError> {
-        let slot = self
-            .client
-            .client_pack
-            .render
-            .mod_pipelines
-            .slot(indirect.pipeline)
-            .map_err(PipelineDrawError::Pipeline)?;
         let base_topology = self
             .client
             .client_pack
@@ -1450,24 +1432,18 @@ impl ClientGame<'_> {
         }
         Ok(())
     }
-    /// Validate and queue a transient per-frame vertex/index draw call.
+    /// Queue a transient per-frame vertex/index draw call using a pipeline slot already resolved
+    /// by the caller, then validate its bindings and draw range.
     pub(in crate::game) fn native_world_draw_vertices(
         &self,
         lp: &crate::game::ClientTurn,
         draw: &mut WorldGeometry,
-        pipeline: RenderPipelineRef,
+        slot: u32,
         vertices: &[&[u8]],
         indices: Option<(mod_api::IndexFormat, &[u8])>,
         mesh_draw: mod_api::MeshDraw,
         bindings: &mod_api::DrawBindings<'_>,
     ) -> Result<(), PipelineDrawError> {
-        let slot = self
-            .client
-            .client_pack
-            .render
-            .mod_pipelines
-            .slot(pipeline)
-            .map_err(PipelineDrawError::Pipeline)?;
         let vertex_bindings = self
             .client
             .client_pack
@@ -5290,6 +5266,13 @@ mod tests {
             game.client.pack_frame_state.set(None);
 
             // Without the game's handles (the renderer still out), nothing resolves.
+            let pipeline_slot = game
+                .client
+                .client_pack
+                .render
+                .mod_pipelines
+                .slot(pipeline)
+                .unwrap();
             game.client.mod_gpu = None;
             assert_eq!(
                 game.uniform_buffer_write(uniform, 0, &[1; 16]),
@@ -5307,7 +5290,7 @@ mod tests {
             assert_eq!(
                 game.native_world_draw_mesh(lp,
                     &mut draw,
-                    pipeline,
+                    pipeline_slot,
                     mesh,
                     mod_api::MeshDraw::vertices(0..4),
                     &mod_api::DrawBindings::default().texture(

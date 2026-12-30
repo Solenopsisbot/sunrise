@@ -103,18 +103,10 @@ pub fn custom_value(kind: &str, value: String) -> mod_api::CommandArgumentValue 
     }
 }
 
-/// Whether `word` is a usage's literal word: lowercase letters, digits, `_` and `-`. The first
-/// word may also start with one `/`, so a mod can register WorldEdit-style `//set` (typed with the
-/// chat slash): the node keeps the slash, and the client completes `//set ` against it.
-pub(in crate::game) fn command_word(word: &str, first: bool) -> bool {
-    let word = match first {
-        true => word.strip_prefix('/').unwrap_or(word),
-        false => word,
-    };
+/// Whether `word` is a nonempty literal token in a command usage. The usage parser splits on
+/// whitespace before calling this; Brigadier literals otherwise have no character whitelist.
+pub(in crate::game) fn command_word(word: &str) -> bool {
     !word.is_empty()
-        && word
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-".contains(c))
 }
 
 /// The brigadier parser of a built-in argument kind, its properties and its dispatcher type.

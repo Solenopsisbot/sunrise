@@ -301,7 +301,7 @@ fn add_default_block_entities(kinds: &[Option<&str>], out: &mut Chunk, raw: &mut
                 ("z", Tag::Int(pos[2])),
             ]);
             let tag = crate::block_entity_nbt::canonical(&tag).unwrap_or(tag);
-            match crate::save::decode_block_entity(&tag) {
+            match crate::save::decode_block_entity(&tag, &crate::items::Items::default()) {
                 Some(modelled) => out.block_entities.push(modelled),
                 None => raw.push(tag),
             }
@@ -387,8 +387,15 @@ impl VanillaTerrain {
         regions: Option<Arc<RegionLayout>>,
     ) -> crate::Result<Self> {
         let data: Arc<GeneratorData> = shared_resource_data(resources, overrides)?;
+        let pack_stem = overrides
+            .entries(sunrise_world::worldgen::overrides::DIMENSIONS)
+            .find(|(id, _)| *id == dimension)
+            .map(|(_, json)| serde_json::from_str(json))
+            .transpose()
+            .map_err(sunrise_world::worldgen::generator::GeneratorError::from)?;
+        let stem = pack_stem.as_ref().or(saved_stem);
         let generator = OverworldGenerator::for_world_with_settings(
-            data, seed, preset, dimension, structures, saved_stem, regions,
+            data, seed, preset, dimension, structures, stem, regions,
         )?;
         Self::assemble(resources, generator, dimension)
     }
@@ -1181,7 +1188,7 @@ pub fn shared_biome_source_data(
     let mut cache = SHARED_BIOME_DATA.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, _, data)) = cache
         .iter()
-        .find(|(path, o, _)| path == dir && o == overrides)
+        .find(|(path, o, _)| path == dir && o.same_tables(overrides))
     {
         return Ok(data.clone());
     }
@@ -1259,7 +1266,7 @@ pub fn shared_data_with(
 ) -> crate::Result<Arc<GeneratorData>> {
     let mut cache = SHARED_DATA.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, _, data)) = cache.iter().find(|(path, o, data)| {
-        path == dir && o == overrides && std::ptr::eq(data.registry(), registry)
+        path == dir && o.same_tables(overrides) && std::ptr::eq(data.registry(), registry)
     }) {
         return Ok(data.clone());
     }

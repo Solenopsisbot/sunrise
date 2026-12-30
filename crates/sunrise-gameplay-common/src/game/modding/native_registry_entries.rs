@@ -561,6 +561,9 @@ pub fn load_registry_tags(
         .into_iter()
         .map(|(id, bytes)| (id, vec![bytes]))
         .collect();
+    for id in overlay.hidden_tags(folder) {
+        files.remove(&id);
+    }
     for (id, versions) in overlay.tag_kind(folder) {
         files
             .entry(id)

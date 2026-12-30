@@ -46,6 +46,7 @@ sunrise-gameplay game::server_side::machines::crafter::tests::a_crafter_fills_th
 sunrise-gameplay game::server_side::machines::crafter::tests::one_transfer_to_a_composter_adds_one_layer_and_eats_one_item lib daily resources
 sunrise-client cut_layout::game::server_side::machines::hopper_cart_rider_tests::a_ridden_hopper_cart_takes_one_item_a_tick lib daily resources
 sunrise-client cut_layout::game::minecarts::hit::hit_tests::a_broken_cart_drops_its_item_under_its_name lib daily resources
+sunrise-client cut_layout::game::minecarts::hit::hit_tests::a_broken_carts_drop_has_the_carts_exact_name_component lib daily resources
 sunrise-client cut_layout::game::minecarts::hit::hit_tests::a_chest_cart_broken_by_a_player_angers_the_piglins_that_see_them lib daily resources
 sunrise-client cut_layout::game::minecarts::hit::hit_tests::a_hit_posts_one_entity_damage_from_its_causing_entity lib daily resources
 sunrise-client cut_layout::game::server_side::mounts::strider_lava_boarding_tests::a_strider_with_its_eyes_in_lava_refuses_a_rider lib daily resources

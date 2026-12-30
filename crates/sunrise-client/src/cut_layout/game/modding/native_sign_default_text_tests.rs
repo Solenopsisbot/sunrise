@@ -63,7 +63,7 @@ impl Hooks for SignTextMod {
 
 fn sign_of(entity: Option<BlockEntity>) -> sunrise_level::signs_data::SignData {
     match entity {
-        Some(BlockEntity::Sign(sign)) => sign,
+        Some(BlockEntity::Sign(sign)) => *sign,
         entity => panic!("expected a sign, got {entity:?}"),
     }
 }
@@ -163,12 +163,16 @@ fn a_mod_chooses_a_new_content_signs_text() {
                 saved.front.lines[0] = "Saved".into();
                 let tag = sunrise_sim::save::block_entity_encode::encode(
                     (1, 64, 1),
-                    &BlockEntity::Sign(saved.clone()),
+                    &BlockEntity::Sign(Box::new(saved.clone())),
                     BOARD,
                     &Default::default(),
                 );
-                let (_, loaded) =
-                    sunrise_sim::save::decode_block_entity_for_block(&tag, BOARD).unwrap();
+                let (_, loaded) = sunrise_sim::save::decode_block_entity_for_block(
+                    &tag,
+                    BOARD,
+                    &Default::default(),
+                )
+                .unwrap();
                 assert_eq!(sign_of(Some(loaded)).front.lines, saved.front.lines);
                 assert_eq!(CALLS.with(Cell::get), calls);
 
@@ -206,21 +210,32 @@ fn a_mod_chooses_a_new_content_signs_text() {
                     ("z", sunrise_core::nbt::Tag::Int(1)),
                     ("back_text", side_compound("Only back")),
                 ]);
-                let (_, plain_front) =
-                    sunrise_sim::save::decode_block_entity_for_block(&front_only, PLAIN).unwrap();
+                let (_, plain_front) = sunrise_sim::save::decode_block_entity_for_block(
+                    &front_only,
+                    PLAIN,
+                    &Default::default(),
+                )
+                .unwrap();
                 assert_eq!(
                     text(&sign_of(Some(plain_front))),
                     ((15, false, line(&["Only front"])), (3, true, line(&[])))
                 );
-                let (_, plain_back) =
-                    sunrise_sim::save::decode_block_entity_for_block(&back_only, PLAIN).unwrap();
+                let (_, plain_back) = sunrise_sim::save::decode_block_entity_for_block(
+                    &back_only,
+                    PLAIN,
+                    &Default::default(),
+                )
+                .unwrap();
                 assert_eq!(
                     text(&sign_of(Some(plain_back))),
                     ((3, true, line(&[])), (15, false, line(&["Only back"])))
                 );
-                let (_, ord_front) =
-                    sunrise_sim::save::decode_block_entity_for_block(&front_only, ORDINARY)
-                        .unwrap();
+                let (_, ord_front) = sunrise_sim::save::decode_block_entity_for_block(
+                    &front_only,
+                    ORDINARY,
+                    &Default::default(),
+                )
+                .unwrap();
                 assert_eq!(
                     text(&sign_of(Some(ord_front))),
                     ((15, false, line(&["Only front"])), (15, false, line(&[])))
@@ -228,6 +243,7 @@ fn a_mod_chooses_a_new_content_signs_text() {
                 let (_, vanilla_front) = sunrise_sim::save::decode_block_entity_for_block(
                     &front_only,
                     "minecraft:oak_sign",
+                    &Default::default(),
                 )
                 .unwrap();
                 assert_eq!(
@@ -347,7 +363,8 @@ fn a_mod_chooses_a_new_content_signs_text() {
                 );
                 assert!(game.run_command(lp, "setblock 8 64 2 sign_text:plain"));
                 assert_eq!(
-                    game.apply_placed_item_common(lp, [8, 64, 2], &front_comp_item, false),
+                    game.apply_placed_item_common(lp, [8, 64, 2], &front_comp_item, false)
+                        .map(|(_, loaded)| loaded),
                     Some(false)
                 );
                 assert_eq!(
@@ -365,7 +382,8 @@ fn a_mod_chooses_a_new_content_signs_text() {
                 );
                 assert!(game.run_command(lp, "setblock 9 64 2 minecraft:oak_sign"));
                 assert_eq!(
-                    game.apply_placed_item_common(lp, [9, 64, 2], &vanilla_front_comp, false),
+                    game.apply_placed_item_common(lp, [9, 64, 2], &vanilla_front_comp, false)
+                        .map(|(_, loaded)| loaded),
                     Some(false)
                 );
                 assert_eq!(

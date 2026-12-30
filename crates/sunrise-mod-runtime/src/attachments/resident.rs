@@ -86,6 +86,9 @@ impl AttachmentHost for ResidentAttachments {
     ) -> Result<&mut Attachments, AttachmentError> {
         Ok(&mut self.contents)
     }
+    fn lent_attachments(&self, _: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+        Ok(Some(&self.contents))
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,16 @@
 use std::sync::Arc;
 use sunrise_level::datapack::{DataPack, DataPacks};
 
+/// The world's data packs did not load, and why: a start in safe mode may still open the world.
+#[derive(Debug)]
+pub struct PacksRefused(pub String);
+impl std::fmt::Display for PacksRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for PacksRefused {}
+
 /// The world's pack stack: the built-in pack (unless disabled), the packs
 /// of `<world>/datapacks` and the resources root's feature packs, with the
 /// enabled ids from `datapacks.json` (`PackRepository.reload`).
@@ -19,9 +29,12 @@ impl PackStack {
         content_source: &sunrise_assets::resource_source::ResourceSource,
         vanilla_disabled: bool,
         packs: Vec<DataPack>,
-        enabled: Vec<String>,
+        mut enabled: Vec<String>,
         enabled_features: &[String],
     ) -> Self {
+        if !vanilla_disabled && !enabled.iter().any(|id| id == "vanilla") {
+            enabled.insert(0, "vanilla".into());
+        }
         let builtin = (!vanilla_disabled)
             .then(|| DataPack::from_source("vanilla".into(), builtin_source.clone()));
         Self {
@@ -41,14 +54,36 @@ impl PackStack {
             .filter_map(|id| self.packs.iter().find(|p| &p.id == id).map(Arc::as_ref))
     }
 
-    /// The merged view of this load's data, lowest layer first: the prepared root (unless
-    /// disabled), each content mod, what native mods contribute (`native_data_pack_files`, as
-    /// the layer `mod_files`), then the selected packs in selection order. A pack's file
-    /// overrides a mod's for the same path, and a later contribution overrides an earlier one,
-    /// as packs do. `Game` builds it on a world's first open and on `/reload`, so the mods are
-    /// asked once per load.
+    /// Selected server resources, including vanilla at its selected position.
+    pub fn selected_packs(&self) -> impl Iterator<Item = &DataPack> {
+        self.enabled.iter().filter_map(|id| {
+            if id == "vanilla" {
+                self.builtin.as_ref()
+            } else {
+                self.packs.iter().find(|p| &p.id == id).map(Arc::as_ref)
+            }
+        })
+    }
+
+    /// `layer` of every selected pack, lowest first, with `above` (content and native
+    /// contributions) immediately above vanilla, or below all of them when vanilla is disabled.
+    pub fn ordered_layers<'a, T>(
+        &'a self,
+        above: impl IntoIterator<Item = T>,
+        layer: impl Fn(&'a DataPack) -> T,
+    ) -> Vec<T> {
+        let index = self
+            .selected_packs()
+            .position(|pack| pack.id == "vanilla")
+            .map_or(0, |i| i + 1);
+        let mut layers: Vec<T> = self.selected_packs().map(layer).collect();
+        layers.splice(index..index, above);
+        layers
+    }
+
+    /// The merged view of this load's data, in [`Self::ordered_layers`] order.
     pub fn data_packs(&self, contributed: Vec<(String, Vec<u8>)>) -> DataPacks {
-        let mut layers: Vec<DataPack> = self.builtin.iter().cloned().collect();
+        let mut layers = Vec::new();
         let mods = self.content.source().named_sources();
         if mods.is_empty() {
             layers.push(self.content.clone());
@@ -88,7 +123,7 @@ impl PackStack {
             sunrise_world::worldgen::overrides::CONTRIBUTED_PACK.into(),
             sunrise_assets::resource_source::ResourceSource::indexed(files),
         ));
-        layers.extend(self.enabled_packs().cloned());
+        let layers = self.ordered_layers(layers, DataPack::clone);
         DataPacks::new(&layers.iter().collect::<Vec<_>>())
     }
 }

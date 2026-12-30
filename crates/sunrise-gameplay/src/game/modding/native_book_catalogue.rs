@@ -132,7 +132,6 @@ impl crate::game::ServerGame<'_> {
             return false;
         };
         if !host.hub.here(lp.lv.hub_level(), &guest)
-            || guest.spectator()
             || guest.body.death.dead
             || !self.guest_menu_still_valid(lp, conn)
         {
@@ -146,6 +145,7 @@ impl crate::game::ServerGame<'_> {
             && open.registry_id.as_ref() == menu
             && open.mod_type.is_some_and(|kind| kind.id == menu)
     }
+    /// A spectator gets it too: `AbstractRecipeBookScreen` shows them the book, `handlePlaceRecipe` refuses their clicks.
     pub(in crate::game::server_side) fn server_mod_book_catalogue(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -194,7 +194,6 @@ impl crate::game::ServerGame<'_> {
                 .guest_read(conn, &players)
                 .ok_or(Refusal::Unavailable)?;
             if !host.hub.here(lp.lv.hub_level(), &guest)
-                || guest.spectator()
                 || guest.body.death.dead
                 || !self.guest_menu_still_valid(lp, conn)
             {

@@ -854,24 +854,25 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             limit,
         });
     }
-    fn add_and_run(&mut self, update: Update) {
+    fn add_and_run(&mut self, mut update: Update) {
         let updater = &mut self.ticks.updater;
-        let running = updater.count > 0;
-        let too_many = updater.count >= MAX_CHAINED_NEIGHBOR_UPDATES;
+        let queued = updater.count;
         updater.count += 1;
-        if !too_many {
-            if running {
+        if queued > 0 {
+            if queued < MAX_CHAINED_NEIGHBOR_UPDATES {
                 updater.added.push(update);
-            } else {
-                updater.stack.push(update);
             }
+            return;
         }
-        if !running {
-            // One run is one cascade; the wire cache lives exactly as long.
-            self.ticks.wire_graph.begin();
-            self.run_updates();
-            self.ticks.wire_graph.end();
+        // One run is one cascade; the wire cache lives exactly as long.
+        self.ticks.wire_graph.begin();
+        let (step, more) = update.next(self.level);
+        self.execute(step);
+        if more {
+            self.ticks.updater.stack.push(update);
         }
+        self.run_updates();
+        self.ticks.wire_graph.end();
     }
     fn run_updates(&mut self) {
         loop {

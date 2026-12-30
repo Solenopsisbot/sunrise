@@ -8,7 +8,7 @@ use sunrise_core::geometry::Vec3;
 use sunrise_core::nbt::Tag;
 use sunrise_gameplay_common::game::container_loot_level::{
     FillRoll, LootTarget, OwnedEntityFacts, mixed_state_dropped, place_fill, roll_fill,
-    take_block_pending,
+    take_block_roll,
 };
 use sunrise_level::containers::BlockEntity;
 use sunrise_level::loot_caps::LevelLootEffects;
@@ -113,7 +113,8 @@ impl ServerGame<'_> {
     ) {
         let (pending, pos) = match target {
             LootTarget::Block(key) => {
-                let Some(pending) = take_block_pending(&mut lp.common.lv.world, key) else {
+                let facts = self.common.res.facts();
+                let Some(pending) = take_block_roll(&mut lp.common.lv.world, facts, key) else {
                     return;
                 };
                 if mixed_state_dropped(&lp.common.lv.world.block_entities[&key]) {

@@ -1,74 +1,61 @@
 #!/usr/bin/env python3
-"""Compare actual vanilla portal cadence with silent in-memory Game handlers.
-
-No server/world bootstrap; full entity loops and destination resolution are not covered.
-"""
-import argparse
-import json
-import os
-from pathlib import Path
-import re
-import subprocess
-import tempfile
+"""`PortalCooldown` of every entity kind: as summoned, over ticks, down to zero, and through `/data merge`."""
 import sys
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools import lab, test_rust_parity as base
+from tools import test_command_exec_parity as driver
 
-TEST = 'cut_layout::game::server_side::nether_portal::cooldown_tests::portal_contact_and_waiting_handoff_match_vanilla_counters'
+KINDS = {
+    'area_effect_cloud': 'Duration:600', 'armor_stand': '', 'arrow': '', 'block_display': '', 'cushion': '',
+    'end_crystal': '', 'ender_dragon': 'NoAI:1b', 'ender_pearl': '', 'evoker_fangs': 'Warmup:100',
+    'experience_bottle': '', 'experience_orb': '', 'eye_of_ender': '',
+    'falling_block': 'Time:1,BlockState:{Name:"minecraft:sand"}', 'fireball': '', 'interaction': '',
+    'item': 'Item:{id:"minecraft:stone"}', 'item_display': '', 'item_frame': 'facing:1b', 'leash_knot': '',
+    'lightning_bolt': '', 'llama_spit': '', 'marker': '', 'minecart': '', 'oak_boat': '',
+    'ominous_item_spawner': 'spawn_item_after_ticks:500L,item:{id:"minecraft:stone",count:1}', 'painting': '',
+    'pig': 'NoAI:1b', 'shulker_bullet': '', 'small_fireball': '', 'snowball': '', 'spectral_arrow': '',
+    'text_display': '', 'tnt': 'fuse:80s', 'trident': '', 'wind_charge': '',
+}
+# `/data merge` does not write these kinds yet, and a bolt is gone after a random number of flashes.
+ONLY_SUMMONED = {'cushion', 'end_crystal', 'ender_dragon', 'ominous_item_spawner', 'lightning_bolt'}
+# Around the entity only: the two worlds hold other animals.
+NEAR = 'x=4,y=200,z=4,distance=..8'
+
+
+def program():
+    ops = []
+
+    def cmd(text, label):
+        ops.append({'op': 'cmd', 'cmd': '/' + text, 'label': label})
+
+    cmd('gamerule spawn_mobs false', 'no spawns')
+    cmd('forceload add 0 0', 'force')
+    ops.append({'op': 'settle', 'required_chunks': [[0, 0]]})
+    for kind, own in KINDS.items():
+        for start in (44, 2, 0, -3):
+            nbt = ','.join(p for p in ('NoGravity:1b', f'PortalCooldown:{start}', own) if p)
+            cmd(f'summon {kind} 4.5 200 4.5 {{{nbt}}}', f'{kind}, {start}: summon')
+            changes = ('', '{PortalCooldown:9}', '{Glowing:1b}', '{PortalCooldown:0}', '{PortalCooldown:3}')
+            for change in changes[:1] if kind in ONLY_SUMMONED else changes:
+                what = f'{kind}, {start}, {change or "summoned"}'
+                if change:
+                    cmd(f'data merge entity @e[type={kind},{NEAR},limit=1] {change}', f'{what}: merge')
+                for n in range(3):
+                    cmd(f'data get entity @e[type={kind},{NEAR},limit=1] PortalCooldown', f'{what}: {n} ticks')
+                    ops.append({'op': 'tick', 'n': 1})
+            cmd(f'kill @e[type={kind},{NEAR}]', f'{kind}, {start}: kill')
+            ops.append({'op': 'tick', 'n': 1})
+    return ops
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--work-dir', type=Path)
-    parser.add_argument('--resources', type=Path, default=lab.RESOURCES)
-    parser.add_argument('--reference-only', action='store_true')
-    args = parser.parse_args()
-    build = (args.work_dir or lab.LOCAL / 'rust-portal-cooldown-parity').resolve()
-    build.mkdir(parents=True, exist_ok=True)
-    lock, jars, libraries = base.verify_artifacts()
-    classes = build / 'classes'
-    classes.mkdir(exist_ok=True)
-    source = lab.ROOT / 'mods/sunrise/src/test/java/dev/sunriselab/parity/VanillaPortalCooldownOracle.java'
-    reference = build / 'reference.json'
-    dependency_path = os.pathsep.join(map(str, [jars['server'], *libraries]))
-    def run(command, name, env=None):
-        with (build / (name + '.log')).open('w', encoding='utf-8') as log:
-            subprocess.run(list(map(str, command)), cwd=lab.ROOT if name == 'build-native' else build, env=env,
-                           stdout=log, stderr=subprocess.STDOUT, check=True)
-    run(['javac', '--release', lock['minecraft']['java_major'], '-proc:none',
-         '-cp', dependency_path, '-d', classes, source], 'compile-java')
-    run(['java', '-Xmx512M', '-cp', str(classes) + os.pathsep + dependency_path,
-         'dev.sunriselab.parity.VanillaPortalCooldownOracle', reference], 'java')
-    observed = json.loads(reference.read_text())
-    if len(observed['contact']) != 5 or any(len(row) != 4 for row in observed['contact']):
-        raise SystemExit('actual vanilla reference shape failed')
-    print('Actual vanilla methods: 4 classes, 20 guarded observations', flush=True)
-    if args.reference_only:
-        return
-    inherited = dict(os.environ)
-    for key in ('SUNRISE_HOME', 'SUNRISE_LAUNCHER_HOME', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME'):
-        inherited.pop(key, None)
-    env = lab.game_env(inherited, SUNRISE_TELEMETRY_URL="off", SUNRISE_TEST_RESOURCES=args.resources.resolve(strict=True),
-                       SUNRISE_PORTAL_REFERENCE=reference.resolve(),
-                       SUNRISE_PORTAL_REPORT=(build / 'native.json').resolve())
-    executables = [lab.parity_fixtures()]
-    with tempfile.TemporaryDirectory(prefix='sunrise-portal-cooldown-') as scratch:
-        with (build / 'native.log').open('w', encoding='utf-8') as log:
-            subprocess.run([executables[0], TEST, '--ignored', '--exact', '--nocapture'],
-                           cwd=scratch, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
-    output = (build / 'native.log').read_text(encoding='utf-8', errors='replace')
-    if not re.search(r'test result: ok\. 1 passed; 0 failed;', output):
-        raise SystemExit('native test did not execute exactly one passing production regression')
-    native = json.loads((build / 'native.json').read_text())
-    for field in ('runtime',):
-        if native[field] != observed['contact']:
-            raise SystemExit(f'{field} differs from actual vanilla methods')
-    if native['handoff'] != observed['delays']:
-        raise SystemExit('arrival handoff differs from actual vanilla delays')
-    print('Production contact and arrival handoff match actual vanilla counters', flush=True)
+    if '--work-dir' not in sys.argv:
+        sys.argv += ['--work-dir', str(driver.lab.LOCAL / 'portal-cooldown')]
+    driver.corpus_module.groups = lambda: [('portal cooldown', program())]
+    return driver.main()
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

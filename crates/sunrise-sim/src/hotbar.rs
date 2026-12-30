@@ -20,21 +20,29 @@ fn empty() -> Hotbar {
 /// `Hotbar.CODEC` and `Hotbar.load` on the row's tag: a row of fewer than nine
 /// entries is lost, a longer one is cut (`Util.fixedSize` returns the first
 /// nine as a partial result), an entry that is not a stack is empty.
-fn row(tag: Option<&Tag>, known: &dyn Fn(&str) -> bool) -> Hotbar {
+fn row(tag: Option<&Tag>, known: &dyn Fn(&str) -> bool, catalog: &crate::items::Items) -> Hotbar {
     let Some(Tag::List(items)) = tag else {
         return empty();
     };
     if items.len() < SIZE {
         return empty();
     }
-    items.iter().take(SIZE).map(|t| stack(t, known)).collect()
+    items
+        .iter()
+        .take(SIZE)
+        .map(|t| stack(t, known, catalog))
+        .collect()
 }
 
 /// `ItemStack.OPTIONAL_CODEC` of a saved stack: the count is lenient (1
-/// unless it is a number from 1 to 99), an item that is not registered is an
+/// unless it is a number from 1 to 99, or to a mod's raised default), an item that is not registered is an
 /// error.
-fn stack(tag: &Tag, known: &dyn Fn(&str) -> bool) -> Option<ItemStack> {
-    let stack = save::item_from_nbt(tag)?;
+fn stack(
+    tag: &Tag,
+    known: &dyn Fn(&str) -> bool,
+    catalog: &crate::items::Items,
+) -> Option<ItemStack> {
+    let stack = save::item_from_nbt(tag, catalog)?;
     if !known(&stack.item) {
         return None;
     }
@@ -45,7 +53,7 @@ fn stack(tag: &Tag, known: &dyn Fn(&str) -> bool) -> Option<ItemStack> {
         _ => 1,
     };
     Some(ItemStack {
-        count: if (1..=99).contains(&count) {
+        count: if sunrise_world::item_defaults::stack_count_in_range(&stack.item, count.into()) {
             count as u32
         } else {
             1
@@ -55,7 +63,11 @@ fn stack(tag: &Tag, known: &dyn Fn(&str) -> bool) -> Option<ItemStack> {
 }
 
 /// `HotbarManager.load` on the file's tag.
-pub fn from_tag(mut tag: Tag, known: &dyn Fn(&str) -> bool) -> Vec<Hotbar> {
+pub fn from_tag(
+    mut tag: Tag,
+    known: &dyn Fn(&str) -> bool,
+    catalog: &crate::items::Items,
+) -> Vec<Hotbar> {
     let version = match tag.get("DataVersion") {
         Some(Tag::Int(v)) => *v,
         _ => 1343,
@@ -107,15 +119,19 @@ pub fn from_tag(mut tag: Tag, known: &dyn Fn(&str) -> bool) -> Vec<Hotbar> {
     }
     sunrise_world::datafix::update_hotbar(&mut tag);
     (0..GROUPS)
-        .map(|i| row(tag.get(&i.to_string()), known))
+        .map(|i| row(tag.get(&i.to_string()), known, catalog))
         .collect()
 }
 
 /// `HotbarManager.load` of the `hotbar.nbt` at `path`: every row empty when
 /// the file is missing or unreadable.
-pub fn load(path: &Path, known: &dyn Fn(&str) -> bool) -> Vec<Hotbar> {
+pub fn load(
+    path: &Path,
+    known: &dyn Fn(&str) -> bool,
+    catalog: &crate::items::Items,
+) -> Vec<Hotbar> {
     match save::read_dat(path) {
-        Some(tag @ Tag::Compound(_)) => from_tag(tag, known),
+        Some(tag @ Tag::Compound(_)) => from_tag(tag, known, catalog),
         _ => (0..GROUPS).map(|_| empty()).collect(),
     }
 }

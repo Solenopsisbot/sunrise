@@ -228,7 +228,7 @@ sunrise-client-render	lib	gfx::pack_post::world_target_tests::replacing_only_wor
 sunrise-client-render	lib	gfx::pack_post::world_target_tests::resized_world_views_match_fresh_bindings	crates/sunrise-client-render/src/gfx/pack_post/world_target_tests.rs:41	gpu
 sunrise-client-render	lib	gfx::pack_post::world_target_tests::retained_world_views_read_updated_contents	crates/sunrise-client-render/src/gfx/pack_post/world_target_tests.rs:35	gpu
 sunrise-client-render	lib	gfx::pack_post::wrong_type_uniform_tests::built_ins_declared_with_another_type_read_zero	crates/sunrise-client-render/src/gfx/pack_post/wrong_type_uniform_tests.rs:48	gpu
-sunrise-client-render	lib	gfx::sprite_arrays_tests::a_pass_samples_a_sprite_layer_sharp	crates/sunrise-client-render/src/gfx/sprite_arrays_tests.rs:5	gpu
+sunrise-client-render	lib	gfx::sprite_arrays_tests::sprite_views_sample_array_layers_with_nearest_repeat	crates/sunrise-client-render/src/gfx/sprite_arrays_tests.rs:7	gpu
 sunrise-client-render	lib	gfx::submit::tests::writes_after_a_frame_on_the_thread_land_after_it	crates/sunrise-client-render/src/gfx/submit.rs:217	gpu
 sunrise-client-render	lib	gfx::surface_setup::ray_query::ray_scene::tests::without_ray_queries_there_is_no_scene	crates/sunrise-client-render/src/gfx/ray_scene.rs:773	gpu
 sunrise-client-render	lib	gfx::timing::tests::destroyed_readback_stops_timing_without_unmapping	crates/sunrise-client-render/src/gfx/timing.rs:354	gpu

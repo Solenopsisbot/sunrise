@@ -117,6 +117,51 @@ fn dismissing_a_notification_takes_it_off_the_list() {
     assert!(screen.dismiss_job.is_none());
 }
 
+/// `PopupScreen.extractBackground`: `extractTransparentBackground` over the list, from
+/// 0xC0101010 at the top of the screen to 0xD0101010 at the bottom.
+#[test]
+fn the_notice_popup_darkens_the_list_down_the_whole_screen() {
+    let mut screen = listed(Vec::new());
+    screen.subscreen = SubScreen::Popup(Popup::Notice {
+        uuid: "a".into(),
+        title: String::new(),
+        message: String::new(),
+        image: None,
+        url: None,
+    });
+    let mut batch = HudBatch::scratch([800, 600]);
+    let (w, h) = (batch.width, batch.height);
+    screen.draw(
+        &mut batch,
+        &HudAtlas::boot(),
+        &mut crate::ui::Caret::default(),
+        Instant::now(),
+        (0.0, 0.0),
+        w,
+        h,
+        false,
+        &mut |_, _| {},
+    );
+    let dimming: Vec<_> = batch
+        .vertices
+        .iter()
+        .map(|v| (v.pos, v.color))
+        .filter(|(_, color)| [0xC010_1010, 0xD010_1010].contains(color))
+        .collect();
+    let (top, bottom) = (0xC010_1010, 0xD010_1010);
+    assert_eq!(
+        dimming,
+        [
+            ([0.0, 0.0], top),
+            ([w, 0.0], top),
+            ([w, h], bottom),
+            ([0.0, 0.0], top),
+            ([w, h], bottom),
+            ([0.0, h], bottom),
+        ]
+    );
+}
+
 #[test]
 fn join_addresses_need_a_host_and_a_numeric_port() {
     for good in [
@@ -839,6 +884,32 @@ fn the_reset_tiles_are_three_columns_with_vanillas_spacer() {
 }
 
 #[test]
+fn the_reset_tiles_are_registered_before_back_in_vanilla_order() {
+    let mut screen = listed(vec![server(7, None)]);
+    screen.subscreen = SubScreen::ResetWorld {
+        server: server(7, None),
+        slot: 2,
+        kind: ResetKind::Reset,
+        creation: None,
+        templates: None,
+        job: None,
+        reset: None,
+        error: None,
+    };
+
+    let buttons = screen.buttons(854.0, 480.0);
+    assert_eq!(
+        buttons.iter().map(|button| button.5).collect::<Vec<_>>(),
+        [70, 71, 72, 73, 74, 75, 76]
+    );
+    for (i, button) in buttons.iter().take(6).enumerate() {
+        assert_eq!(button.2, 60.0);
+        assert_eq!((button.0, button.1), reset_tile(427.0, 63.0, i));
+        assert_eq!(screen.reset_tile_image(button.5), Some(RESET_TILES[i].1));
+    }
+}
+
+#[test]
 fn the_template_groups_are_vanillas_four_in_its_order() {
     let types: Vec<&str> = TemplateGroup::ALL.iter().map(|g| g.world_type()).collect();
     assert_eq!(
@@ -855,6 +926,42 @@ fn the_template_groups_are_vanillas_four_in_its_order() {
             "mco.reset.world.inspiration"
         ]
     );
+}
+
+#[test]
+fn upload_and_template_tiles_open_their_existing_flows() {
+    for (id, group) in [
+        (71, None),
+        (72, Some(TemplateGroup::Normal)),
+        (73, Some(TemplateGroup::Adventure)),
+        (74, Some(TemplateGroup::Experience)),
+        (75, Some(TemplateGroup::Inspiration)),
+    ] {
+        let mut screen = listed(vec![server(7, None)]);
+        screen.subscreen = SubScreen::ResetWorld {
+            server: server(7, None),
+            slot: 2,
+            kind: ResetKind::Reset,
+            creation: None,
+            templates: None,
+            job: None,
+            reset: None,
+            error: None,
+        };
+
+        assert!(matches!(
+            screen.click(Some(id), 0.0, 0.0, (854.0, 480.0)),
+            Outcome::None
+        ));
+        if id == 71 {
+            assert!(matches!(screen.subscreen, SubScreen::UploadSelect { .. }));
+        } else {
+            assert!(matches!(
+                screen.subscreen,
+                SubScreen::TemplateList { group: actual, .. } if actual == group
+            ));
+        }
+    }
 }
 
 /// `RealmsResetWorldScreen`'s Generate New World tile: `RealmsCreateWorldFlow` gets
@@ -879,27 +986,19 @@ fn the_generate_tile_asks_for_the_create_world_screen() {
                 reset: None,
                 error: None,
             };
-            for (hit, (x, y)) in [
-                (Some(70), (0.0, 0.0)),
-                (None, (tx, ty)),
-                (None, (tx + 30.0, ty + 34.0)),
-                (None, (tx + 59.5, ty + 68.5)),
-            ] {
-                match screen.click(hit, x, y, size) {
-                    Outcome::CreateWorld(request) => {
-                        assert_eq!((request.server.id, request.slot), (7, 2));
-                        assert_eq!(request.kind, kind);
-                        assert_eq!(request.creation, creation);
-                    }
-                    _ => panic!("the Generate New World tile asks for Create World"),
+            match screen.click(Some(70), 0.0, 0.0, size) {
+                Outcome::CreateWorld(request) => {
+                    assert_eq!((request.server.id, request.slot), (7, 2));
+                    assert_eq!(request.kind, kind);
+                    assert_eq!(request.creation, creation);
                 }
+                _ => panic!("the Generate New World tile asks for Create World"),
             }
-            for (dx, dy) in [(-1.0, 0.0), (60.0, 0.0), (0.0, -1.0), (0.0, 69.0)] {
-                assert!(matches!(
-                    screen.click(None, tx + dx, ty + dy, size),
-                    Outcome::None
-                ));
-            }
+            // The title turns the pointer into the tile's id; a bare position is no tile.
+            assert!(matches!(
+                screen.click(None, tx + 30.0, ty + 34.0, size),
+                Outcome::None
+            ));
             let abort = Arc::new(AtomicBool::new(false));
             if let SubScreen::ResetWorld { reset, .. } = &mut screen.subscreen {
                 *reset = Some(RunningTask {
@@ -907,6 +1006,17 @@ fn the_generate_tile_asks_for_the_create_world_screen() {
                     title: Arc::new(Mutex::new(String::new())),
                     abort: Arc::clone(&abort),
                 });
+            }
+            assert_eq!(
+                screen
+                    .buttons(size.0, size.1)
+                    .iter()
+                    .map(|button| button.5)
+                    .collect::<Vec<_>>(),
+                [88]
+            );
+            for id in 70..=75 {
+                assert_eq!(screen.reset_tile_image(id), None);
             }
             for hit in [
                 None,

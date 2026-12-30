@@ -230,6 +230,7 @@ pub fn server_ai_step(m: &mut Mob, base: &EntityBase, w: &MobWorld) {
     let nearest = w
         .nearby(base.position(), DETECTION_DISTANCE, |s| {
             can_eat(s.species, s.size)
+                && s.seen_as_enemy()
                 && !unreachable.contains(&s.id)
                 && w.line_of_sight(eye, Vec3::new(s.position.x, s.eye_y, s.position.z))
         })
@@ -602,7 +603,7 @@ impl Goal for ShootTongue {
             && f.time <= TONGUE_TIME_OUT
             && !m.ai.panicking
             && f.target
-                .is_some_and(|id| cx.w.seen(id).is_some_and(|t| t.alive))
+                .is_some_and(|id| cx.w.seen(id).is_some_and(|t| t.alive && t.seen_as_enemy()))
     }
     #[inline]
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
@@ -1507,7 +1508,7 @@ mod tests {
                 base.flags.insert(BaseFlags::ON_GROUND);
                 // An environmental hit inside the 40 tick panic window
                 // (`DamageTypeTags.PANIC_CAUSES`).
-                m.last_damage = Some((
+                m.last_damage = Some(crate::health::CommittedBlow::synthetic(
                     super::super::Damage::of(super::super::DamageKind::Freeze),
                     i64::from(base.tick_count),
                 ));

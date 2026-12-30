@@ -131,12 +131,14 @@ pub fn despawn_check(
     m: &mut Mob,
     base: &EntityBase,
     synced: MobSyncedRef<'_>,
-    w: &MobWorld,
+    rides: &dyn crate::mobs::MobRides,
+    peaceful: bool,
+    nearest_player: Option<Vec3>,
 ) -> bool {
     if base.is_removed() || synced.pending_removal().is_some() {
         return false;
     }
-    check_despawn(m, base, synced, w)
+    check_despawn(m, base, synced, rides, peaceful, nearest_player)
 }
 /// `Mob.requiresCustomPersistence` and its overrides: a passenger or a leashed mob, a raider in a raid, an enderman carrying a block, a tame nautilus, a sulfur cube holding a block or let out of a bucket, a fish or axolotl let out of a bucket and every tadpole (`AbstractFish`/`Axolotl`: `fromBucket()`). The spawn caps do not count these mobs either (`createState` in `spawn_cap.rs`).
 pub fn requires_custom_persistence(
@@ -164,7 +166,9 @@ pub(super) fn check_despawn(
     m: &mut Mob,
     base: &EntityBase,
     synced: MobSyncedRef<'_>,
-    w: &MobWorld,
+    rides: &dyn crate::mobs::MobRides,
+    peaceful: bool,
+    nearest_player: Option<Vec3>,
 ) -> bool {
     // A mannequin is a LivingEntity, which never despawns.
     if m.species() == Species::Mannequin {
@@ -176,24 +180,6 @@ pub(super) fn check_despawn(
         mod_api::Despawn::Deny => return true,
         _ => {}
     }
-    check_despawn_at(
-        m,
-        base,
-        synced,
-        w.rides,
-        w.difficulty.effective == 0.0,
-        w.nearest_player,
-    )
-}
-/// Distance, peaceful, and idle-timeout portion of `Mob.checkDespawn`.
-pub(super) fn check_despawn_at(
-    m: &mut Mob,
-    base: &EntityBase,
-    synced: MobSyncedRef<'_>,
-    rides: &dyn crate::mobs::MobRides,
-    peaceful: bool,
-    nearest_player: Option<Vec3>,
-) -> bool {
     // Mob.checkDespawn discards disallowed types even when persistent or NoAI.
     if peaceful && !m.kind.allowed_in_peaceful() {
         return false;
@@ -896,8 +882,6 @@ pub fn ate(
 pub fn forgives_dead_player(m: &Mob) -> bool {
     match m.species() {
         Species::Bee => crate::mobs::bee::get(m).and_then(|bee| bee.angry_at) == Some(Who::Player),
-        Species::PolarBear => m.extra.flag2,
-        Species::Enderman | Species::ZombifiedPiglin => m.ai.target == Some(Who::Player),
         _ => m.extra.angry_at == Some(Who::Player),
     }
 }
@@ -923,15 +907,7 @@ pub fn forgive_dead_player_with_change(
 pub fn forgive_dead_player(m: &mut Mob, base: &EntityBase) {
     match m.species() {
         Species::Bee => crate::mobs::bee::forgive_dead_player(m, base),
-        Species::PolarBear => crate::mobs::polar_bear::forgive_dead_player(m, base),
-        // The enderman's and zombified piglin's persistent anger is the target they hold (the stare goal, the hurt-by path): vanilla's `NeutralMob.playerDied` ends it through `stopBeingAngry` when it is the player who died, the last hurt by with it.
-        Species::Enderman | Species::ZombifiedPiglin => {
-            if m.ai.target == Some(Who::Player) {
-                m.ai.forget_hurt_by(base.tick_count as i32);
-                m.ai.target = None;
-            }
-        }
-        // The iron golem keeps its anger's target as a wolf does (`tame::update_persistent_anger`): `playerDied` ends the anger at that player whether or not it is the golem's target now.
+        // Every other neutral mob keeps its anger's target as a wolf does (`tame::update_persistent_anger`): `playerDied` ends the anger at that player whether or not it is the mob's target now.
         _ => crate::mobs::tame::forgive_dead_player(m, base),
     }
 }

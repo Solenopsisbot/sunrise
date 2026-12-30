@@ -57,7 +57,7 @@ fn a_list_of_item_ids_still_loads_in_order() {
     else {
         panic!("one shapeless recipe");
     };
-    assert_eq!(ingredients[0].order, ["minecraft:stone", "minecraft:dirt"]);
+    assert_eq!(*ingredients[0].order, ["minecraft:stone", "minecraft:dirt"]);
 }
 
 /// Vanilla refuses air only among directly named ids: a tag that holds it

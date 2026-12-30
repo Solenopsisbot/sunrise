@@ -556,6 +556,90 @@ pub(crate) mod controller_tests {
 
     #[test]
     #[ignore = "daily"]
+    fn vehicle_movement_clamps_infinite_coordinates_and_rejects_invalid_values() {
+        use sunrise_gameplay::game::native_entity_refs::tests::with_game;
+
+        with_game(|game| {
+            game.with_turn(|game, lp| {
+                let _ = guest_horse_at_start_of_fall(game, lp);
+
+                // The owner bypasses the speed check. The fixture's floor can still reject the
+                // far clamped target through ordinary vehicle collision handling.
+                game.server.lan.as_mut().unwrap().hub.singleplayer_owner = Some(21);
+                game.guest_move_vehicle(
+                    lp,
+                    2,
+                    &play::MoveVehicleRequest {
+                        position: [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY],
+                        yaw: 15.0,
+                        pitch: -10.0,
+                        on_ground: false,
+                    },
+                );
+                assert!(
+                    !game.server.lan.as_ref().unwrap().hub.guests[0].disconnect_pending,
+                    "infinite coordinates reach the clamps instead of disconnecting the guest"
+                );
+
+                for (case, (what, position, yaw, pitch)) in [
+                    ("NaN x", [f64::NAN, 200.0, 4.5], 0.0, 0.0),
+                    ("NaN y", [4.5, f64::NAN, 4.5], 0.0, 0.0),
+                    ("NaN z", [4.5, 200.0, f64::NAN], 0.0, 0.0),
+                    ("infinite yaw", [4.5, 200.0, 4.5], f32::INFINITY, 0.0),
+                    ("infinite pitch", [4.5, 200.0, 4.5], 0.0, f32::NEG_INFINITY),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let conn = 3 + case as u32;
+                    let (mut rider, _) = guest_with_packets(conn, 30 + case as u128);
+                    rekey(game, &mut rider);
+                    let server = &mut game.server;
+                    server
+                        .lan
+                        .as_mut()
+                        .unwrap()
+                        .hub
+                        .guests
+                        .push(rider, &mut server.players);
+
+                    game.guest_move_vehicle(
+                        lp,
+                        conn,
+                        &play::MoveVehicleRequest {
+                            position,
+                            yaw,
+                            pitch,
+                            on_ground: false,
+                        },
+                    );
+                    let hub = &game.server.lan.as_ref().unwrap().hub;
+                    let index = hub.guests.connection_index(conn).unwrap();
+                    assert!(hub.guests[index].disconnect_pending, "{what} disconnects");
+
+                    let server = &mut game.server;
+                    let index = server
+                        .lan
+                        .as_ref()
+                        .unwrap()
+                        .hub
+                        .guests
+                        .connection_index(conn)
+                        .unwrap();
+                    server
+                        .lan
+                        .as_mut()
+                        .unwrap()
+                        .hub
+                        .guests
+                        .remove(index, &mut server.players);
+                }
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn a_guests_mount_uses_its_totem_during_the_landing() {
         use sunrise_gameplay::game::native_entity_refs::tests::with_game;
 

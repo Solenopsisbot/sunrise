@@ -287,6 +287,40 @@ pub trait LootRegisteredCondition: Send + Sync {
     fn test(&self, call: RegisteredCall<'_>) -> Result<bool, LootError>;
 }
 
+/// One stack a registered slot source addressed, in the source's stable order.
+/// `item` is the namespaced item id; empty slots are `None` in the provide list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegisteredSlotCopy {
+    /// Namespaced item id.
+    pub item: String,
+    /// Stack count.
+    pub count: i32,
+    /// Damage, or 0 when the stack is undamaged.
+    pub damage: i32,
+    /// Component patch, including a `!minecraft:damage` removal marker when present.
+    pub components: Option<Compound>,
+}
+
+/// Operands a registered slot source may read: loot facts when this is a roll.
+pub struct SlotSourceCall<'c> {
+    /// Loot facts when this resolution is a loot roll.
+    pub facts: &'c LootFacts<'c>,
+    /// Bound registry rows of this generation.
+    pub rows: &'c dyn LootRegistries,
+    /// Level reads of this roll.
+    pub reads: &'c dyn LootLevelReads,
+}
+
+/// A mod-registered slot source, bound once per generation and resolved over K-P1 operands.
+/// Empty means no stacks, not an error. Missing entity or position answers empty.
+pub trait LootRegisteredSlotSource: Send + Sync {
+    /// Answer the addressed stacks in stable order across calls.
+    fn provide(
+        &self,
+        call: SlotSourceCall<'_>,
+    ) -> Result<Vec<Option<RegisteredSlotCopy>>, LootError>;
+}
+
 #[derive(Clone, Copy)]
 pub struct LootFacts<'a> {
     pub set: ParamSet,
@@ -323,6 +357,14 @@ pub trait LootItems {
     #[allow(clippy::wrong_self_convention)]
     fn from_stack(&self, stack: Self::Stack) -> Self::Candidate;
     fn edit<'c>(&self, c: &'c mut Self::Candidate) -> &'c mut dyn LootStackEditAccess;
+    /// `ItemStack.applyComponentsAndValidate`: an edit that leaves a stack no item may be is undone, and why is returned.
+    fn edit_whole(
+        &self,
+        c: &mut Self::Candidate,
+        edit: &mut dyn FnMut(&mut dyn LootStackEditAccess) -> Result<(), LootError>,
+    ) -> Result<Option<String>, LootError> {
+        edit(self.edit(c)).map(|()| None)
+    }
     fn max_stack(&self, c: &Self::Candidate) -> i32;
     fn split(&self, c: Self::Candidate, at: i32) -> (Self::Candidate, Self::Candidate);
     #[allow(clippy::wrong_self_convention)]
@@ -368,13 +410,25 @@ pub trait LootItems {
         _c: &Self::Candidate,
         _options: Option<&HolderSetNode>,
         _only_compatible: bool,
-    ) -> Result<Vec<(String, i32, i32)>, LootError> {
+    ) -> Result<Vec<(Arc<str>, i32, i32)>, LootError> {
         Err(LootError::Effect(
             "random_enchant_options is not supplied".into(),
         ))
     }
     fn stack_components(&self, _s: &dyn LootStackAccess) -> Result<Compound, LootError> {
         Err(LootError::Effect("stack_components is not supplied".into()))
+    }
+    /// `stack_components`, of which only `names` are read.
+    fn stack_components_named(
+        &self,
+        s: &dyn LootStackAccess,
+        _names: &[Box<str>],
+    ) -> Result<Compound, LootError> {
+        self.stack_components(s)
+    }
+    /// The effects of `potion`: each one with its duration and amplifier.
+    fn potion_effects(&self, _potion: &str) -> Vec<(String, i32, i32)> {
+        Vec::new()
     }
     /// The default components of `item`, where this source knows them.
     fn item_prototype(&self, _item: &str) -> Option<&Compound> {
@@ -390,6 +444,22 @@ pub trait LootItems {
     #[allow(clippy::wrong_self_convention)]
     fn from_view(&self, _view: &dyn LootStackAccess) -> Result<Self::Candidate, LootError> {
         Err(LootError::Effect("from_view is not supplied".into()))
+    }
+    /// A candidate for one stack a registered slot source addressed.
+    /// The default looks the item row up and builds a plain candidate; owners that keep
+    /// damage or components override this.
+    #[allow(clippy::wrong_self_convention)]
+    fn from_slot_copy(&self, copy: &RegisteredSlotCopy) -> Result<Self::Candidate, LootError> {
+        let id = Identifier::parse(&copy.item).map_err(|_| {
+            LootError::Registered(format!("slot source named an invalid item {}", copy.item))
+        })?;
+        let row = self
+            .registries()
+            .row(RowRegistry::ITEM, &id)
+            .ok_or_else(|| {
+                LootError::Registered(format!("slot source named unknown item {}", copy.item))
+            })?;
+        Ok(self.candidate(ItemRow(row), copy.count))
     }
     fn set_contents(
         &self,

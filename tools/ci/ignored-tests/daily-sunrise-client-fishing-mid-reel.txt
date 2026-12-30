@@ -1,0 +1,7 @@
+# A bite pays its catch, also when the bobber is removed while it is reeled in (#7842).
+sunrise-client cut_layout::game::server_side::fishing::fishing_rod_use_tests::only_open_water_catches_treasure lib daily resources
+sunrise-client cut_layout::game::server_side::fishing::fishing_rod_use_tests::using_the_rod_on_a_bite_in_a_small_pool_catches_a_fish lib daily resources
+sunrise-client cut_layout::game::server_side::fishing::fishing_rod_use_tests::using_the_rod_on_a_bite_in_open_water_catches_a_fish lib daily resources
+sunrise-client cut_layout::game::server_side::native_fishing_hook_tests::mid_reel::a_mod_discarding_the_bobber_in_item_fished_keeps_the_catch lib daily resources
+sunrise-client cut_layout::game::server_side::native_fishing_hook_tests::mid_reel::a_reward_function_killing_a_hooked_bobber_sends_no_pull_event lib daily resources
+sunrise-client cut_layout::game::server_side::native_fishing_hook_tests::mid_reel::a_reward_function_killing_the_bobber_mid_reel_keeps_the_catch lib daily resources

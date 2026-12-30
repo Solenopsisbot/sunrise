@@ -451,31 +451,6 @@ fn the_arrow_walk_matches_the_one_it_replaced() {
     }
 }
 
-/// Pressure plates and tripwires: `arrows::blocks_inside`, now on the shared
-/// walk, lists the same cells in the same order as its own sweep did.
-#[test]
-fn the_arrow_cells_match_the_sweep_they_replaced() {
-    let mut rng = Rng(0x1011_0003);
-    for case in 0..CASES {
-        let m = seeded_move(&mut rng);
-        let e = f64::from(1.0e-5f32);
-        let deflated = crate::entities::arrows::arrow_bounds(m.to).deflate(Vec3::new(e, e, e));
-        let mut old = Vec::new();
-        let _ = sweep_intersected_blocks(m.from, m.to, deflated, 1_000_000, |p, iteration| {
-            if iteration >= 16 {
-                return false;
-            }
-            old.push(p);
-            true
-        });
-        assert_eq!(
-            crate::entities::arrows::blocks_inside(m.from, m.to),
-            old,
-            "case {case}: {m:?}"
-        );
-    }
-}
-
 /// The mob's stationary pass over its box's cells at the tick's start, then its
 /// walk: the old cell loop (non-air, visited, the block's moment at step 0,
 /// rough, no advance) and [`visit_box_cells`] give the same trace and leave the

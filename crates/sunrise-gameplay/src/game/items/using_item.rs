@@ -75,13 +75,49 @@ impl crate::game::ServerGame<'_> {
             self.server_play_sound("minecraft:item.spyglass.stop_using", at, 1.0, 1.0);
         }
     }
+    /// Clears `lp.common.pl.using`, marking `DATA_LIVING_ENTITY_FLAGS` dirty when a use was active
+    /// (`LivingEntity.stopUsingItem` -> `setLivingEntityFlag(1, false)` -> `SynchedEntityData.set`).
+    pub(in crate::game) fn take_using_item(
+        &self,
+        lp: &mut crate::game::server_side::ServerTurn,
+    ) -> Option<(usize, u32)> {
+        let prev = lp.common.pl.using.take();
+        if prev.is_some() {
+            lp.pl.presence.living_flags_dirty = true;
+        }
+        prev
+    }
+    pub(in crate::game) fn clear_using_item(&self, lp: &mut crate::game::server_side::ServerTurn) {
+        let _ = self.take_using_item(lp);
+    }
     pub(in crate::game) fn server_on_start_using_item(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         stack: &ItemStack,
     ) {
+        self.tell_trackers_used_stack(lp, stack);
+        lp.pl.presence.living_flags_dirty = true;
         self.use_vibration(lp, stack, "minecraft:item_interact_start");
         self.server.crossbow_sounds = [false; 2];
+    }
+    /// `LivingEntity.startUsingItem`'s `updatePlayersWithNewEquipment`: the used hand's stack reaches the trackers before the living flags, and `detectEquipmentUpdates` still tells the change itself.
+    fn tell_trackers_used_stack(
+        &mut self,
+        lp: &crate::game::server_side::ServerTurn,
+        stack: &ItemStack,
+    ) {
+        use sunrise_core::equipment_slot::EquipmentSlot;
+        let (Some(id), Some(host)) = (self.server.players.actor_entity(), self.server.lan.as_mut())
+        else {
+            return;
+        };
+        let slot = match self.common.hand {
+            Hand::Main => EquipmentSlot::MainHand,
+            Hand::Off => EquipmentSlot::OffHand,
+        };
+        let item = host.hub.stack(&Some(stack.clone()));
+        host.hub
+            .broadcast_equipment(lp.lv.hub_level(), id as i32, vec![(slot as u8, item)]);
     }
     pub fn tick_using_server(&mut self, lp: &mut crate::game::server_side::ServerTurn) {
         assert!(
@@ -104,7 +140,7 @@ impl crate::game::ServerGame<'_> {
         // An emptied hand is a used-up stack (`/clear`, a broken shield): its
         // `useItem` is empty too, so the use ends without a vibration.
         let Some(stack) = self.common.stack_in(&lp.common, slot).cloned() else {
-            lp.common.pl.using = None;
+            self.clear_using_item(lp);
             lp.common.pl.use_start = Default::default();
             return;
         };
@@ -126,14 +162,14 @@ impl crate::game::ServerGame<'_> {
         }
         let hand_changed = self.use_hand_changed(lp, slot);
         if !self.server_acting_use(lp) || hand_changed {
-            lp.common.pl.using = None;
+            self.clear_using_item(lp);
             self.release_used_item(lp, &stack, ticks, hand_changed);
             return;
         }
         // ServerPlayer.updateUsingItem: USING_ITEM every tick of the use.
         self.trigger_using_item(lp, &stack);
         let Some(info) = self.items().get(&stack.item).cloned() else {
-            lp.common.pl.using = None;
+            self.clear_using_item(lp);
             return;
         };
         let going_on = self.use_item_ticked(lp, &stack, ticks);
@@ -149,10 +185,16 @@ impl crate::game::ServerGame<'_> {
             }
             return;
         }
+        let remaining_before = item_use_common::ticks_left(lp.common.pl.use_duration, ticks);
         self.tick_used_item_effects(lp, slot, ticks, &stack, &info);
         // Re-read the counter after onUseTick: a Part can extend or shorten
-        // the use through LivingRef. Never release a bow on this path.
-        if item_use_common::ticks_left(lp.common.pl.use_duration, ticks.saturating_add(1)) <= 0
+        // the use through LivingRef. An item whose own duration is 0 (such as
+        // an eye of ender or a zero-duration mod item) counts down from 0 into
+        // negative numbers without completing, matching Java's
+        // `--useItemRemaining == 0`.
+        let remaining_after =
+            item_use_common::ticks_left(lp.common.pl.use_duration, ticks.saturating_add(1));
+        if (remaining_after == 0 || (remaining_before > 0 && remaining_after < 0))
             && lp.common.pl.using == Some((slot, ticks.saturating_add(1)))
             && &*stack.item != "minecraft:crossbow"
         {
@@ -220,20 +262,20 @@ impl crate::game::ServerGame<'_> {
             self.tick_bundle(lp, slot, ticks);
             return;
         }
-        if self.mod_use(lp, stack) {
+        if self.mod_use_item(lp, stack) {
             self.tick_mod_use(lp, slot, ticks, stack);
             return;
         }
         let Some(consumable) = self.consumable(stack) else {
-            lp.common.pl.using = None;
+            self.clear_using_item(lp);
             return;
         };
         // ItemStack.onUseTick: Consumable.shouldEmitParticlesAndSounds with
         // the remaining ticks before this tick counts them down.
         // the duration is getUseDuration's when the use started, as a mod's
         // Start and Tick left it.
-        let remaining = lp.common.pl.use_duration - ticks as i32;
-        if remaining > 0 && consumable.should_emit(remaining) {
+        let remaining = lp.common.pl.use_duration.wrapping_sub(ticks as i32);
+        if consumable.should_emit(remaining) {
             self.emit_consume(lp, &consumable, stack, 5);
         }
         if !self.item_on_use_tick(lp, stack, ticks) {
@@ -289,6 +331,11 @@ impl crate::game::ServerGame<'_> {
         let time_left = item_use_common::ticks_left(lp.common.pl.use_duration, ticks);
         self.end_use(lp, stack, self.hand, time_left);
     }
+    fn clear_stopped_use(&mut self, lp: &mut crate::game::server_side::ServerTurn) {
+        let actor = self.server.players.actor_conn();
+        self.server.stabbed.retain(|(who, _), _| *who != actor);
+        self.clear_using_item(lp);
+    }
     /// Ends the current use through [`Self::stop_using_item`]. With no stack left in
     /// the use's slot there is nothing to vibrate, but the use still ends.
     pub fn stop_active_item_use(&mut self, lp: &mut crate::game::server_side::ServerTurn) {
@@ -301,7 +348,7 @@ impl crate::game::ServerGame<'_> {
         }) {
             Some(stack) => self.stop_using_item(lp, &stack),
             None => {
-                lp.common.pl.using = None;
+                self.clear_stopped_use(lp);
                 lp.common.pl.use_start = Default::default();
             }
         }
@@ -382,7 +429,7 @@ impl crate::game::ServerGame<'_> {
         hand: Hand,
         time_left: i32,
     ) {
-        lp.common.pl.using = None;
+        self.clear_stopped_use(lp);
         lp.common.pl.use_start = Default::default();
         self.use_vibration(lp, stack, "minecraft:item_interact_finish");
         self.stopped_using(lp, stack, Some(self.own_entity_id(lp)), hand, time_left);

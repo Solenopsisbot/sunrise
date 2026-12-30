@@ -52,19 +52,30 @@ pub fn json_to_tag(v: &Value) -> Tag {
     }
 }
 pub fn tag_to_json(t: &Tag) -> Value {
+    tag_to_json_with(t, |b| Value::Bool(b != 0))
+}
+/// `tag_to_json` for a value a command decodes with a data pack codec, where the reader decides whether a byte is a number or a flag. `true` and `false` are the bytes 1 and 0; another byte is a number.
+pub fn codec_tag_to_json(t: &Tag) -> Value {
+    tag_to_json_with(t, |b| match b {
+        0 => Value::Bool(false),
+        1 => Value::Bool(true),
+        _ => Value::from(b),
+    })
+}
+fn tag_to_json_with(t: &Tag, byte: impl Fn(i8) -> Value + Copy) -> Value {
     match t {
         Tag::End => Value::Null,
-        Tag::Byte(b) => Value::Bool(*b != 0),
+        Tag::Byte(b) => byte(*b),
         Tag::Short(v) => Value::from(*v),
         Tag::Int(v) => Value::from(*v),
         Tag::Long(v) => Value::from(*v),
         Tag::Float(v) => Value::from(f64::from(f32::from_bits(*v))),
         Tag::Double(v) => Value::from(f64::from_bits(*v)),
         Tag::String(s) => Value::String(s.to_string_lossy()),
-        Tag::List(l) => Value::Array(l.iter().map(tag_to_json).collect()),
+        Tag::List(l) => Value::Array(l.iter().map(|t| tag_to_json_with(t, byte)).collect()),
         Tag::Compound(c) => Value::Object(
             c.iter()
-                .map(|(k, v)| (k.to_string_lossy(), tag_to_json(v)))
+                .map(|(k, v)| (k.to_string_lossy(), tag_to_json_with(v, byte)))
                 .collect(),
         ),
         Tag::ByteArray(b) => Value::Array(b.iter().map(|v| Value::from(*v)).collect()),
@@ -1844,6 +1855,21 @@ fn finish(node: &mut serde_json::Map<String, Value>, extra: Vec<Comp>) -> Comp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_byte_past_one_stays_a_number_for_a_codec() {
+        let (tag, _) =
+            sunrise_core::nbt::parse_snbt("{a:0b,b:1b,c:5b,d:[-1b],e:true,f:{g:127b},h:5}")
+                .unwrap();
+        assert_eq!(
+            codec_tag_to_json(&tag),
+            serde_json::json!({"a": false, "b": true, "c": 5, "d": [-1], "e": true, "f": {"g": 127}, "h": 5})
+        );
+        assert_eq!(
+            tag_to_json(&tag),
+            serde_json::json!({"a": false, "b": true, "c": true, "d": [true], "e": true, "f": {"g": true}, "h": 5})
+        );
+    }
     /// #14279: `PlayerTeam`'s `displayNameStyle` puts the team's name on hover
     /// and as insertion; `getFormattedDisplayName` brackets the name in it.
     #[test]

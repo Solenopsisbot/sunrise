@@ -2679,6 +2679,12 @@ impl GameTransferSteps<'_, '_> {
             })
             .collect();
         if let Some(source) = level_side(&mut self.game.server.levels.0, self.lp, from) {
+            for (src, _, _, _, family, _) in &mut moves {
+                // A summoned or loaded leash knot is held with the plain entities, not with the knots a lead tied.
+                if *family == Family::Knot && source.bodies.others.contains(*src) {
+                    *family = Family::Other;
+                }
+            }
             for (&(src, dst, old, _, family, _), carried) in moves.iter().zip(carried) {
                 let left = source.portals.entities.remove(&old).map(|s| s.cooldown);
                 if family == Family::Boat
@@ -3307,6 +3313,8 @@ impl GamePublisher<'_, '_, '_> {
             }) else {
                 return;
             };
+            // `BlockAttachedEntity.setPos`: it stands at its own place on the block it is sent to.
+            g.attach_to_block(lp, key, node.dest_pose.position);
             // Not in the level until it joins: a spawn inside its construction must not announce it first.
             g.common.native_lifecycle.admitting_joins.push(new);
             let constructed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

@@ -1027,33 +1027,38 @@ fn collect_members(
         }
     });
 
-    walk.column(out, &bodies.paintings, Target::Painting, |w, id, _, e| {
-        let (lo, hi) = e.bounds();
-        let pos = Vec3::new(
-            (lo[0] + hi[0]) / 2.0,
-            (lo[1] + hi[1]) / 2.0,
-            (lo[2] + hi[2]) / 2.0,
-        );
-        Member {
-            rot: Some([f32::from(e.facing) * 90.0, 0.0]),
-            tick_count: Some(e.ticks as i32),
-            ..w.member(id, "minecraft:painting", pos)
-        }
-    });
+    walk.column(
+        out,
+        &bodies.paintings,
+        Target::Painting,
+        |w, id, base, e| {
+            let (lo, hi) = e.bounds();
+            let pos = Vec3::new(
+                (lo[0] + hi[0]) / 2.0,
+                (lo[1] + hi[1]) / 2.0,
+                (lo[2] + hi[2]) / 2.0,
+            );
+            Member {
+                rot: Some([base.yaw, base.pitch]),
+                tick_count: Some(e.ticks as i32),
+                ..w.member(id, "minecraft:painting", pos)
+            }
+        },
+    );
 
     walk.column(out, &bodies.item_frames, Target::Frame, |w, id, base, e| {
         let c = frames_common::center(e);
         Member {
-            rot: Some(e.entity_rotation()),
+            rot: Some([base.yaw, base.pitch]),
             tick_count: Some(e.ticks as i32),
             random: w.random(base),
             ..w.member(id, e.kind(), Vec3::new(c[0], c[1], c[2]))
         }
     });
 
-    walk.column(out, &bodies.cushions, Target::Cushion, |w, id, base, e| {
+    walk.column(out, &bodies.cushions, Target::Cushion, |w, id, base, _| {
         Member {
-            rot: Some([e.yaw, 0.0]),
+            rot: Some([base.yaw, base.pitch]),
             ..w.member(id, "minecraft:cushion", base.position())
         }
     });

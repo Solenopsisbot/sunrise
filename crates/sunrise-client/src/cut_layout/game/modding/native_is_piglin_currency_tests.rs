@@ -231,9 +231,9 @@ fn drop_beside(
 fn stored(m: &Mob, item: &str) -> u32 {
     m.extra
         .inventory
-        .iter()
-        .filter(|s| &*s.item == item)
-        .map(|s| s.count)
+        .stacks()
+        .filter(|(_, s)| &*s.item == item)
+        .map(|(_, s)| s.count)
         .sum()
 }
 
@@ -351,9 +351,10 @@ fn a_part_makes_a_coin_currency_and_refuses_the_gold_ingot_isolated() {
                 assert_eq!(off_hand(game, lp, p), None);
                 assert_eq!(mob(game, lp, p).extra.main_hand_id(), Some(GOLDEN_SWORD));
                 let kept = &mob(game, lp, p).extra.inventory;
-                assert_eq!(kept.len(), 1);
-                assert_eq!((&*kept[0].item, kept[0].count), (EMERALD, 1));
-                assert_eq!(kept[0].custom_data(), Some(&coin_data()));
+                assert_eq!(kept.slots().len(), 1);
+                let coin = kept.get(0).unwrap();
+                assert_eq!((&*coin.item, coin.count), (EMERALD, 1));
+                assert_eq!(coin.custom_data(), Some(&coin_data()));
                 assert_eq!(thrown(game, lp), 0);
             });
         });

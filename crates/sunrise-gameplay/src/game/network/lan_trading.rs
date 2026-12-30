@@ -6,7 +6,9 @@ use super::lan_crafting::{
     NO_RECORD, conn_player, conn_player_mut, mode_record_view, progress_record_view, record_view,
 };
 use super::stacked_on_other::Pickup;
-use super::trading::{mob_key, mob_ref};
+use super::trading::{MerchantLoot, mob_key, mob_ref};
+use crate::game::loot_facts::RollCapture;
+use crate::game::loot_rolls::Subject;
 use sunrise_gameplay_common::game::{
     commands_common::entity_uuid_of,
     lan_actions::guest_within_entity_range,
@@ -334,12 +336,22 @@ impl crate::game::ServerGame<'_> {
         if window.is_some_and(|window| window != gm.window) {
             return false;
         }
+        let mob = gm.merchant.mob.and_then(|id| mob_key(lp, id));
+        let (mob, capture) = self.merchant_subject(lp, mob);
+        let Some(gm) = self
+            .guest_menus(lp, conn)
+            .and_then(|menus| menus.merchant.as_ref())
+        else {
+            return false;
+        };
         let probe = matches!(run, MerchantRun::Probe);
         let refused = match &run {
             MerchantRun::Decided(Some(stacked)) => Some(&stacked.refused),
             _ => None,
         };
-        let Some((mut menu, made)) = self.read_merchant_menu(lp, conn, gm, run, op) else {
+        let Some((mut menu, made)) =
+            self.read_merchant_menu(lp, conn, gm, (mob, &capture), run, op)
+        else {
             return false;
         };
         if probe || refused.is_some_and(std::cell::Cell::get) {
@@ -420,6 +432,7 @@ impl crate::game::ServerGame<'_> {
         lp: &crate::game::server_side::ServerTurn,
         conn: u32,
         gm: &GuestMerchant,
+        (merchant, capture): (Option<Subject>, &RollCapture),
         run: MerchantRun<'_>,
         op: impl FnOnce(&mut Menu, &Env),
     ) -> Option<(Menu, super::trading::MadeMaps)> {
@@ -438,14 +451,27 @@ impl crate::game::ServerGame<'_> {
             made: Default::default(),
             next_id: std::cell::Cell::new(next_map),
         };
-        let trade_env = merchant::TradeEnv {
-            trades: &self.stations().trades,
-            enchantments: &self.stations().enchantments,
+        let loot = MerchantLoot {
+            common: &self.common,
+            tables: self.server.world_tables.0.as_ref(),
+            lp,
+            merchant,
+            capture,
+            origin: session.origin,
             // A level-up offer can locate and record a structure even on a detached menu.
             maps: if matches!(run, MerchantRun::Probe) {
                 None
             } else {
                 Some(&maps)
+            },
+        };
+        let trade_env = merchant::TradeEnv {
+            trades: &self.stations().trades,
+            enchantments: &self.stations().enchantments,
+            loot: &loot,
+            sequences: &|id| {
+                let seed = self.common.level.seed;
+                self.server.rand_sequences.peek(id, seed)
             },
         };
         let host = self.server.lan.as_ref()?;
@@ -1042,7 +1068,7 @@ impl crate::game::ServerGame<'_> {
         if self.menu_click_in_progress(conn) {
             return false;
         }
-        let done = self.lan_merchant_op(lp, conn, None, false, |menu, env| {
+        self.lan_merchant_op(lp, conn, None, false, |menu, env| {
             let Some(session) = menu.merchant.as_mut() else {
                 return;
             };
@@ -1056,61 +1082,7 @@ impl crate::game::ServerGame<'_> {
             if let Some(session) = menu.merchant.as_mut() {
                 session.ambient_sound_time = sound_time;
             }
-        });
-        if done {
-            self.lan_trade_sequences(lp, conn);
-        }
-        done
-    }
-    /// Lends the open session the world sequences of the levels above its
-    /// level, and gives back the ones it no longer needs, so a level-up after
-    /// the level was changed still rolls its trade set.
-    fn lan_trade_sequences(&mut self, lp: &mut crate::game::server_side::ServerTurn, conn: u32) {
-        let Some(session) = self.lan_trade_session(lp, conn) else {
-            return;
-        };
-        if !session.villager {
-            return;
-        }
-        let needed = merchant::Session::sequences_needed(
-            &self.stations().trades,
-            &session.profession,
-            session.level,
-        );
-        let stale: Vec<String> = session
-            .sequences
-            .keys()
-            .filter(|id| !needed.contains(id))
-            .cloned()
-            .collect();
-        if stale.is_empty() && needed.iter().all(|id| session.sequences.contains_key(id)) {
-            return;
-        }
-        self.journal_trade_sequences();
-        let Some(gm) = self
-            .server
-            .lan
-            .as_ref()
-            .and_then(|host| conn_player_mut(&mut self.server.players, &mut lp.pl, host, conn))
-            .and_then(|p| p.menus.merchant.as_mut())
-        else {
-            return;
-        };
-        let session = &mut gm.merchant.session;
-        for id in stale {
-            if let Some(random) = session.sequences.remove(&id) {
-                self.server.rand_sequences.give_back(id, random);
-            }
-        }
-        for id in needed {
-            if let std::collections::btree_map::Entry::Vacant(slot) = session.sequences.entry(id) {
-                let random = self
-                    .server
-                    .rand_sequences
-                    .lend(slot.key(), self.common.level.seed);
-                slot.insert(random);
-            }
-        }
+        })
     }
 }
 
@@ -1231,12 +1203,6 @@ pub mod tests {
         session.profession = profession;
         session.xp = 0;
         session.variant = "minecraft:plains".into();
-        for id in
-            merchant::Session::sequences_needed(&game.stations().trades, &session.profession, level)
-        {
-            let random = game.server.rand_sequences.lend(&id, game.level.seed);
-            session.sequences.insert(id, random);
-        }
         let gm = GuestMerchant {
             window,
             state: 0,

@@ -7,7 +7,6 @@ use sunrise_gameplay::game::commands::items::{Owner, Slot};
 use sunrise_level::{
     chunk::Chunk,
     containers::{BlockEntity, ModBlockEntity, ModRevision},
-    world::World,
 };
 use sunrise_mod_package::content::{Block, Content};
 use sunrise_sim::mod_content::{ContentMod, build};
@@ -178,9 +177,7 @@ fn actual_data_commands_preserve_same_mod_entity_runtime_state() {
             crate::game::profile_resolver,
         )
         .unwrap();
-        game.with_turn(|game, lp| {game.replace_world_for_test(lp, World::new(game.res.facts().air, 1));
-        let containers = game.native_containers();
-        lp.common.lv.world.block_entities.set_mod_containers(containers);
+        game.with_turn(|game, lp| {game.replace_world_for_test(lp, sunrise_gameplay_common::game::authoritative_world_for_mods(&game.res, 1, game.pack.assets.registry));
         lp.common.lv
             .world
             .chunks
@@ -190,7 +187,7 @@ fn actual_data_commands_preserve_same_mod_entity_runtime_state() {
         let initial = parse_snbt(
         r#"{id:"fixture:machine_entity",x:2,y:64,z:2,fuel:4,Opaque:{typed:[L;7L,-9L]},Items:[{Slot:0b,id:"minecraft:coal",count:2}]}"#,
     ).unwrap().0;
-        let (_, initial) = save::decode_block_entity(&initial).unwrap();
+        let (_, initial) = save::decode_block_entity(&initial, &Default::default()).unwrap();
         lp.common.lv.world.block_entities.insert(KEY, initial);
         let Some(BlockEntity::Mod(initial)) = lp.common.lv.world.block_entities.get_mut(&KEY) else {
             panic!()
@@ -298,7 +295,7 @@ fn actual_data_commands_preserve_same_mod_entity_runtime_state() {
         // the identity nor runtime menu data is encoded in the normal saved tag.
         let saved = game.data_of(lp, &DataRef::Block(POS)).unwrap();
         let before = entity(game, lp).revision();
-        let (_, decoded) = save::decode_block_entity(&saved).unwrap();
+        let (_, decoded) = save::decode_block_entity(&saved, &Default::default()).unwrap();
         lp.common.lv
             .world
             .block_entities

@@ -1,5 +1,5 @@
 use crate::game::ServerGame;
-use sunrise_gameplay_common::game::jigsaw_blocks::Pos;
+use sunrise_gameplay_common::game::{jigsaw_blocks::Pos, tables::GameItems as _};
 use sunrise_level::{
     containers::BlockEntity,
     jigsaw_block::{JigsawBlock, JointType},
@@ -35,7 +35,13 @@ impl ServerGame<'_> {
                 .common
                 .data_block_name(&lp.common, [pos.0, pos.1, pos.2]),
             lp.common.lv.world.block_entities.get(&pos),
+            self.common.res.items(),
         )?;
+        sunrise_gameplay_common::game::jukebox_common::settle_loaded_song(
+            &mut entity,
+            lp.common.lv.world.block_entities.get(&pos),
+            self.items(),
+        );
         let state = lp.common.lv.world.block(pos.0, pos.1, pos.2);
         sunrise_gameplay_common::game::native_hooks::SharedGameExt1::apply_sign_defaults_for_missing_sides(
             self, lp, state, &mut entity, tag,

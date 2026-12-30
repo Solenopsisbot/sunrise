@@ -199,18 +199,50 @@ impl ClientGame<'_> {
             ],
             out,
         );
-        let decorations = self
-            .common
-            .maps
-            .data
-            .get(&id)
-            .map_or(&[][..], |m| &m.decorations);
+        let map_data = self.common.maps.data.get(&id);
+        let map_info = super::native_map_decoration_renderers::has_any()
+            .then_some(map_data)
+            .flatten()
+            .map(|map| mod_api::MapInfo {
+                id,
+                center: map.center,
+                scale: map.scale,
+                dimension: map.dimension.as_str(),
+                locked: map.locked,
+                in_frame: show_only_frame,
+            });
+        let decorations = map_data.map_or(&[][..], |m| &m.decorations);
         let mut count = 0;
         for d in decorations {
             if show_only_frame && !shown_on_frame(d.sprite) {
                 continue;
             }
+            let before_custom = out.len();
+            if let Some(info) = &map_info
+                && let Some(handled) = self.render_map_decoration(
+                    lp,
+                    info,
+                    d.sprite,
+                    d.x,
+                    d.y,
+                    d.rot,
+                    d.name.as_deref(),
+                    show_only_frame || shown_on_frame(d.sprite),
+                    count,
+                    m,
+                    light,
+                    out,
+                )
+                && handled
+            {
+                count += 1;
+                continue;
+            }
+            let custom_drew = out.len() > before_custom;
             let Some(s) = self.client.gui.atlas.gui_rect(d.sprite).copied() else {
+                if custom_drew {
+                    count += 1;
+                }
                 continue;
             };
             let dm = decoration_pose(d, -0.02 - count as f32 * 0.001);
@@ -278,7 +310,32 @@ impl ClientGame<'_> {
         }
         // A native mod's own icons, over the vanilla ones.
         for d in self.mod_map_decorations(lp, id, show_only_frame) {
+            let before_custom = out.len();
+            if let Some(info) = &map_info
+                && let Some(handled) = self.render_map_decoration(
+                    lp,
+                    info,
+                    d.sprite.as_str(),
+                    d.x,
+                    d.y,
+                    d.rot,
+                    None,
+                    d.shown_on_frame,
+                    count,
+                    m,
+                    light,
+                    out,
+                )
+                && handled
+            {
+                count += 1;
+                continue;
+            }
+            let custom_drew = out.len() > before_custom;
             let Some(s) = self.client.gui.atlas.gui_rect(d.sprite.as_str()).copied() else {
+                if custom_drew {
+                    count += 1;
+                }
                 continue;
             };
             let dm = decoration_pose_at(d.x, d.y, d.rot, -0.02 - count as f32 * 0.001);

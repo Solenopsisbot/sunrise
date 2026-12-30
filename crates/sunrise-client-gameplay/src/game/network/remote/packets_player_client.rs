@@ -819,7 +819,8 @@ impl crate::game::ClientGame<'_> {
             );
         }
     }
-    /// `C::SetCursorItem`: its arms of `apply_packet`, guard and order kept.
+    /// `ClientPacketListener.handleSetCursorItem`: the tutorial always hears of
+    /// the item, but the creative screen owns the cursor and keeps its own stack.
     pub(in crate::game) fn apply_set_cursor_item_packet(
         &mut self,
         lp: &mut crate::game::ClientTurn,
@@ -827,7 +828,9 @@ impl crate::game::ClientGame<'_> {
     ) {
         let stack = self.to_stack(&p.item);
         self.tutorial_get_item(lp, stack.as_ref());
-        lp.common.pl.carried = stack;
+        if self.client.screen != Screen::Creative {
+            lp.common.pl.carried = stack;
+        }
     }
     /// `C::SetDisplayObjective`: its arms of `apply_packet`, guard and order kept.
     pub(in crate::game) fn apply_set_display_objective_packet(

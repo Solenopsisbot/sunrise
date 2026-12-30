@@ -2,7 +2,7 @@
 //! `canBeReplaced(state, context)` and `getStateForPlacement` for every
 //! overriding class.
 use super::{
-    Behaviours, LevelAccess, LevelEvent, Sim, Ticks,
+    Behaviours, LevelAccess, LevelEvent, PlayerEffect, Sim, Ticks,
     classes::{Class, Interface},
     data::{ItemBinding, ItemKind},
     query::{axis_of, clockwise, counter_clockwise, is_horizontal},
@@ -2083,7 +2083,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     }
     /// `ScaffoldingBlockItem.updatePlacementContext`.
     fn scaffolding_update_context(
-        &self,
+        &mut self,
         ctx: &PlacementContext,
         block: BlockId,
     ) -> Option<PlacementContext> {
@@ -2111,6 +2111,17 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let mut placement = rel(pos, direction);
         while horizontal_distance < 7 {
             if !self.is_in_valid_bounds(placement) {
+                let max_y = self.level.max_y() - 1;
+                if !self.level.is_client_side()
+                    && matches!(ctx.source, PlacementSource::Player { .. })
+                    && placement.y > max_y
+                {
+                    self.emit(LevelEvent::Player {
+                        pos: placement,
+                        state: b.air(),
+                        effect: PlayerEffect::BuildLimitTooHigh(max_y),
+                    });
+                }
                 break;
             }
             let replaced = self.state(placement);
@@ -2786,5 +2797,166 @@ mod placed_against_tests {
             }
         );
         assert!(ctx.item.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod scaffolding_height_limit_tests {
+    use super::*;
+    use crate::level::{PlayerEffect, data, tests::TestLevel};
+
+    fn scaffolding_ctx(
+        clicked_pos: BlockPos,
+        face: Direction,
+        source: PlacementSource,
+    ) -> PlaceContext {
+        PlaceContext {
+            clicked_pos,
+            face,
+            hit: Vec3::new(
+                f64::from(clicked_pos.x) + 0.5,
+                f64::from(clicked_pos.y) + 0.5,
+                f64::from(clicked_pos.z) + 0.5,
+            ),
+            inside: false,
+            source,
+            item: "minecraft:scaffolding".to_owned(),
+            can_use_game_master_blocks: false,
+        }
+    }
+
+    fn player(sneaking: bool) -> PlacementSource {
+        PlacementSource::Player {
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking,
+            rotation: None,
+        }
+    }
+
+    fn height_limit_events(level: &TestLevel) -> Vec<(BlockPos, i32)> {
+        level
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                LevelEvent::Player {
+                    pos,
+                    effect: PlayerEffect::BuildLimitTooHigh(max_y),
+                    ..
+                } => Some((*pos, *max_y)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn scaffolding_column_at_build_limit_reports_too_high_with_max_y() {
+        let (registry, b) = data::scaffolding_fixture();
+        let stone = registry.default_state("minecraft:stone").unwrap();
+        let scaffolding = registry.default_state("minecraft:scaffolding").unwrap();
+        let mut level = TestLevel::new(&b);
+        let mut ticks = Ticks::new(0);
+        // TestLevel uses default LevelAccess bounds: min_y = -64, max_y = 320 (highest valid y = 319).
+        let max_y = level.max_y() - 1;
+        let x = 2;
+        let z = 3;
+        level.set_raw(BlockPos::new(x, max_y - 2, z), stone);
+        level.set_raw(BlockPos::new(x, max_y - 1, z), scaffolding);
+        level.set_raw(BlockPos::new(x, max_y, z), scaffolding);
+
+        // Clicking the side of the lower scaffolding walks up the column past max_y.
+        let ctx = scaffolding_ctx(
+            BlockPos::new(x, max_y - 1, z),
+            Direction::North,
+            player(false),
+        );
+        assert_eq!(
+            b.place_block(&mut level, &mut ticks, &ctx),
+            PlaceOutcome::Failed
+        );
+        assert_eq!(
+            height_limit_events(&level),
+            vec![(BlockPos::new(x, max_y + 1, z), max_y)]
+        );
+    }
+
+    #[test]
+    fn scaffolding_does_not_report_too_high_when_placement_succeeds_or_fails_in_bounds() {
+        let (registry, b) = data::scaffolding_fixture();
+        let stone = registry.default_state("minecraft:stone").unwrap();
+        let scaffolding = registry.default_state("minecraft:scaffolding").unwrap();
+        let mut level = TestLevel::new(&b);
+        let mut ticks = Ticks::new(0);
+        let max_y = level.max_y() - 1;
+        let min_y = level.min_y();
+
+        // 1. Placement succeeds onto the top buildable layer (y = max_y): no message.
+        level.set_raw(BlockPos::new(0, max_y - 2, 0), stone);
+        level.set_raw(BlockPos::new(0, max_y - 1, 0), scaffolding);
+        let ok_ctx = scaffolding_ctx(
+            BlockPos::new(0, max_y - 1, 0),
+            Direction::North,
+            player(false),
+        );
+        assert!(matches!(
+            b.place_block(&mut level, &mut ticks, &ok_ctx),
+            PlaceOutcome::Placed { pos, .. } if pos == BlockPos::new(0, max_y, 0)
+        ));
+        assert!(height_limit_events(&level).is_empty());
+
+        // 2. Column blocked by a solid block below max_y: fails with no message.
+        level.events.clear();
+        level.set_raw(BlockPos::new(4, max_y - 3, 0), stone);
+        level.set_raw(BlockPos::new(4, max_y - 2, 0), scaffolding);
+        level.set_raw(BlockPos::new(4, max_y - 1, 0), stone);
+        let blocked_ctx = scaffolding_ctx(
+            BlockPos::new(4, max_y - 2, 0),
+            Direction::North,
+            player(false),
+        );
+        assert_eq!(
+            b.place_block(&mut level, &mut ticks, &blocked_ctx),
+            PlaceOutcome::Failed
+        );
+        assert!(height_limit_events(&level).is_empty());
+
+        // 3. Sneaking downward off the bottom of the world (y < min_y): not above max_y, no message.
+        level.events.clear();
+        level.set_raw(BlockPos::new(8, min_y, 0), scaffolding);
+        let low_ctx = scaffolding_ctx(BlockPos::new(8, min_y, 0), Direction::Down, player(true));
+        assert_eq!(
+            b.place_block(&mut level, &mut ticks, &low_ctx),
+            PlaceOutcome::Failed
+        );
+        assert!(height_limit_events(&level).is_empty());
+
+        // 4. Client-side prediction at the build limit: vanilla guards with !level.isClientSide().
+        level.events.clear();
+        level.client_side = true;
+        level.set_raw(BlockPos::new(12, max_y - 1, 0), stone);
+        level.set_raw(BlockPos::new(12, max_y, 0), scaffolding);
+        let client_ctx =
+            scaffolding_ctx(BlockPos::new(12, max_y, 0), Direction::North, player(false));
+        assert_eq!(
+            b.place_block(&mut level, &mut ticks, &client_ctx),
+            PlaceOutcome::Failed
+        );
+        assert!(height_limit_events(&level).is_empty());
+        level.client_side = false;
+
+        // 5. Non-player directional placement at the build limit: no ServerPlayer to notify.
+        level.events.clear();
+        let directional_ctx = scaffolding_ctx(
+            BlockPos::new(12, max_y, 0),
+            Direction::North,
+            PlacementSource::Directional {
+                direction: Direction::Up,
+            },
+        );
+        assert_eq!(
+            b.place_block(&mut level, &mut ticks, &directional_ctx),
+            PlaceOutcome::Failed
+        );
+        assert!(height_limit_events(&level).is_empty());
     }
 }

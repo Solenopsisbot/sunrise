@@ -8,6 +8,7 @@ use crate::{
     recipe_book::custom_plan::{MenuPlacement, PlacementRefusal},
 };
 use mod_api::{PlacementInfo, RecipeBookDisplayEntry, item::crafting::Shape};
+use std::sync::Arc;
 
 fn invalid(reason: impl Into<String>) -> DisplayLoadError {
     DisplayLoadError::InvalidPlacement(reason.into())
@@ -137,8 +138,8 @@ pub(super) fn compile(
 // Only called after validate_batch accepted the native declaration.
 fn convert(value: &mod_api::Ingredient) -> Ingredient {
     let convert_leaf = |node: &mod_api::Ingredient| Ingredient {
-        items: node.items.clone(),
-        order: node.order.clone(),
+        items: Arc::new(node.items.clone()),
+        order: Arc::new(node.order.clone()),
         tag: None,
         custom: node.custom.clone(),
         rule: None,

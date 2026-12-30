@@ -318,8 +318,9 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
         pipeline: RenderPipelineRef,
         quads: &[PipelineQuad],
     ) -> Result<(), PipelineDrawError> {
+        let slot = self.pipeline_slot(pipeline)?;
         self.game
-            .native_world_draw_pipeline_quads(self.lp, &mut *self.surface, pipeline, quads)
+            .native_world_draw_pipeline_quads(self.lp, &mut *self.surface, slot, quads)
     }
     fn draw_mesh(
         &mut self,
@@ -328,18 +329,14 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
         draw: MeshDraw,
         bindings: &DrawBindings<'_>,
     ) -> Result<(), PipelineDrawError> {
-        self.game.native_world_draw_mesh(
-            self.lp,
-            &mut *self.surface,
-            pipeline,
-            mesh,
-            draw,
-            bindings,
-        )
+        let slot = self.pipeline_slot(pipeline)?;
+        self.game
+            .native_world_draw_mesh(self.lp, &mut *self.surface, slot, mesh, draw, bindings)
     }
     fn draw_indirect(&mut self, draw: &IndirectDraw<'_>) -> Result<(), PipelineDrawError> {
+        let slot = self.pipeline_slot(draw.pipeline)?;
         self.game
-            .native_world_draw_indirect(self.lp, &mut *self.surface, draw)
+            .native_world_draw_indirect(self.lp, &mut *self.surface, slot, draw)
     }
     fn draw_vertices(
         &mut self,
@@ -349,10 +346,11 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
         draw: MeshDraw,
         bindings: &DrawBindings<'_>,
     ) -> Result<(), PipelineDrawError> {
+        let slot = self.pipeline_slot(pipeline)?;
         self.game.native_world_draw_vertices(
             self.lp,
             &mut *self.surface,
-            pipeline,
+            slot,
             vertices,
             indices,
             draw,

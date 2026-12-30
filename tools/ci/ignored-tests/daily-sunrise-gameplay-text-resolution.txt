@@ -1,0 +1,1 @@
+sunrise-gameplay game::server_side::commands::text_commands::tests::a_text_that_reads_itself_ends lib daily resources

@@ -1,0 +1,3 @@
+sunrise-gameplay game::native_hooks::entity_inside::canceled_arrow_tests::a_canceled_arrow_impact_keeps_the_fluid_contacts_up_to_the_hit lib daily child-process
+sunrise-gameplay game::native_hooks::entity_inside::tests::a_player_in_mod_fluid_gets_one_callback_per_contact lib daily child-process
+sunrise-gameplay game::native_hooks::entity_inside::tests::an_arrow_in_mod_fluid_dispatches_with_only_a_fluid_subscriber lib daily child-process

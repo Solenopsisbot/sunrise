@@ -72,6 +72,7 @@ fn inventory_release_post_distinguishes_quick_craft_from_swallowed_release() {
             let third = point(302);
             move_mouse(game, lp, id, first.0, first.1);
             send_mouse_button(game, lp, id, MouseButton::Left, true);
+            move_mouse(game, lp, id, first.0 + 2.0, first.1);
             move_mouse(game, lp, id, second.0, second.1);
             take(state);
             send_mouse_button(game, lp, id, MouseButton::Left, false);

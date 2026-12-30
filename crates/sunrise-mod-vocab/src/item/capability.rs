@@ -211,7 +211,7 @@ impl<R> ResourceHandler<R> for Capability<dyn ResourceHandler<R>> {
         self.handler.resource(host, index)
     }
 
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
         self.handler.amount(host, index)
     }
 
@@ -219,7 +219,7 @@ impl<R> ResourceHandler<R> for Capability<dyn ResourceHandler<R>> {
         self.handler.amount_int(host, index)
     }
 
-    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u32 {
+    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> i64 {
         self.handler.capacity(host, index, resource)
     }
 
@@ -484,15 +484,18 @@ impl<T: ?Sized + 'static> CapabilityKey<T> {
 ///   transfer cooldown.
 /// - **Hopper push:** skips only storage whose slots are all at capacity. One root transaction
 ///   covers eligible nonempty hopper slots in order (skipping cancelled moves): snapshots and
-///   removes one, calls indexless insertion on the face opposite the hopper's facing, restores a
-///   refused source slot directly and continues, committing on the first success or aborting if
-///   every eligible slot is refused.
+///   removes one, calls [`ResourceHandler::insert_from_hopper`] with the hopper's last ticked game
+///   time on the face opposite the hopper's facing, restores a refused source slot directly and
+///   continues, committing on the first success or aborting if every eligible slot is refused.
+///   A mod's own hopper reads that time to choose its cooldown (`HopperBlockEntity.tryMoveInItem`).
+///   One whose slots are a `Registrar::block_container` registers its handler with
+///   `block_entity_capability_before_game`; otherwise the hopper fills those slots directly.
 /// - **Dropper:** in one transaction, reserves (removes) the offered item from the source slot
-///   before calling `insert`, so writable insertion or root-commit callbacks cannot move the same
-///   source item a second time. An ordinary refusal (`Ok(0)`) restores the reserved item to the
-///   source slot and still commits the transaction; only an exceptional refusal (such as a
-///   writable callback replacing the source slot with another item, or an invalid overanswer)
-///   rolls back the dropper attempt's transaction.
+///   before calling `insert` (never `insert_from_hopper`), so writable insertion or root-commit
+///   callbacks cannot move the same source item a second time. An ordinary refusal (`Ok(0)`)
+///   restores the reserved item to the source slot and still commits the transaction; only an
+///   exceptional refusal (such as a writable callback replacing the source slot with another item,
+///   or an invalid overanswer) rolls back the dropper attempt's transaction.
 /// - **Ordinary refusal vs. invalid overanswer:** returning `Ok(0)` is an ordinary refusal handled
 ///   as above; returning more than offered or requested is an invalid overanswer
 ///   (`TransactionError::Aborted(Overanswered)`), which rolls back that attempt's transaction
@@ -562,28 +565,30 @@ impl ResourceHandler<ItemResource> for GameItems {
             },
         )?
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
-        backend_of(&*host)
-            .and_then(|backend| {
-                read_stack_view(
-                    |view| view.count(),
-                    |lend| {
-                        backend.lend_container_stack(self.0, index, lend);
-                        Some(())
-                    },
-                )
-            })
-            .unwrap_or(0)
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
+        i64::from(
+            backend_of(&*host)
+                .and_then(|backend| {
+                    read_stack_view(
+                        |view| view.count(),
+                        |lend| {
+                            backend.lend_container_stack(self.0, index, lend);
+                            Some(())
+                        },
+                    )
+                })
+                .unwrap_or(0),
+        )
     }
     fn capacity(
         &self,
         host: &mut dyn ServerHost,
         index: usize,
         resource: Option<&ItemResource>,
-    ) -> u32 {
-        backend_of(&*host).map_or(0, |backend| {
+    ) -> i64 {
+        i64::from(backend_of(&*host).map_or(0, |backend| {
             backend.container_capacity(self.0, index, resource.map(ItemResource::as_stack))
-        })
+        }))
     }
     fn backing(&self, host: &mut dyn ServerHost, index: usize) -> Option<StorageSlot> {
         backend_of(&*host)?.container_slot_backing(self.0, index)

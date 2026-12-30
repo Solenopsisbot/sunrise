@@ -1,6 +1,7 @@
 use crate::game::ClientGame;
 use mod_api::{Identifier, SoundSource};
 use std::borrow::Cow;
+use sunrise_client::sound_engine::SoundEntity;
 use sunrise_gameplay_common::game::level_sounds_common::{HeardSound, LevelSound, listened};
 use sunrise_gameplay_common::game::native_hooks::level_sounds::GameHooks as _;
 
@@ -19,16 +20,10 @@ impl ClientGame<'_> {
         );
         let entity = match sound.emitter {
             Some(id) => {
-                let Some(state) = self.remote_sound_entity_state(lp, id as i32) else {
+                let Some(entity) = self.remote_sound_entity(lp, id) else {
                     return;
                 };
-                sound.at = state.position;
-                let entity = sunrise_client::sound_engine::SoundEntity::new(
-                    id,
-                    state.position,
-                    state.silent,
-                );
-                entity.update(state);
+                sound.at = entity.state().position;
                 Some(entity)
             }
             None => None,
@@ -56,6 +51,41 @@ impl ClientGame<'_> {
                 heard.pitch,
                 seed,
             ),
+        }
+    }
+    /// The live entity a sound is bound to, None once this client no longer has it.
+    fn remote_sound_entity(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+        id: u32,
+    ) -> Option<SoundEntity> {
+        let state = self.remote_sound_entity_state(lp, id as i32)?;
+        let entity = SoundEntity::new(id, state.position, state.silent);
+        entity.update(state);
+        Some(entity)
+    }
+    /// `ClientLevel.playPlayerSound` for each queued request: bound to the local player, and
+    /// played without a level-sound hook, as vanilla hands it straight to the `SoundManager`.
+    pub(in crate::game::client_side) fn play_queued_player_sounds(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+    ) {
+        for sound in std::mem::take(&mut self.client.particles.0.player_sounds) {
+            let Some(id) = self.client.remote.as_ref().map(|r| r.entity_id as u32) else {
+                continue;
+            };
+            let Some(entity) = self.remote_sound_entity(lp, id) else {
+                continue;
+            };
+            self.play_audio_entity_seeded(
+                lp,
+                sound.event,
+                sound.source,
+                sound.volume,
+                sound.pitch,
+                sound.seed,
+                entity,
+            );
         }
     }
     /// A client-side `Level.playSound(Entity, ...)` request (draws `Level.soundSeedGenerator.nextLong`,

@@ -8,10 +8,11 @@ impl crate::game::ClientGame<'_> {
         &self,
         lp: &crate::game::ClientTurn,
         kind: mod_api::ToastKind,
+        source: mod_api::ToastSource<'_>,
         title: &mut Text,
         description: &mut Option<Text>,
         cancel: &mut bool,
     ) {
-        self.fire_toast_add(lp, kind, title, description, cancel);
+        self.fire_toast_add(lp, kind, source, title, description, cancel);
     }
 }

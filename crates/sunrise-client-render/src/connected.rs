@@ -1089,6 +1089,7 @@ mod tests {
                 Rule::parse(
                     &format!("assets/minecraft/optifine/ctm/{path}"),
                     &Properties::parse(text),
+                    true,
                 )
                 .unwrap()
                 .unwrap()
@@ -2160,6 +2161,7 @@ mod tests {
             Rule::parse(
                 &format!("{dir}/{file}"),
                 &sunrise_optifine::properties::Properties::parse(text),
+                true,
             )
             .unwrap()
             .unwrap()
@@ -2254,6 +2256,7 @@ mod tests {
             &Properties::parse(
                 "matchTiles=demo:block/panel\nmethod=fixed\ntiles=demo:block/panel_0",
             ),
+            true,
         )
         .unwrap()
         .unwrap();

@@ -3,6 +3,7 @@ use super::{
     Patch, Template, Value,
     consume_effects::{self, Admitted},
 };
+use crate::item_defaults::{VANILLA_STACK_CEILING, stack_ceiling, stack_count_in_range};
 use sunrise_core::nbt::Tag;
 
 type Result<T, E = String> = std::result::Result<T, E>;
@@ -547,7 +548,7 @@ fn sound(t: &Tag) -> Result<Value> {
     }
     record(t, |r| {
         r.required("sound_id", ident)?;
-        r.optional("range", float)?;
+        r.lenient("range", float);
         Ok(())
     })
 }
@@ -577,6 +578,12 @@ impl Record<'_> {
         }
         Ok(())
     }
+    /// A field that is left out when its value does not decode.
+    fn lenient(&mut self, name: &str, f: impl Fn(&Tag) -> Result<Value>) {
+        if let Some(value) = self.tag.get(name).and_then(|v| f(v).ok()) {
+            self.fields.push((Value::string(name), value));
+        }
+    }
     fn default(
         &mut self,
         name: &str,
@@ -591,11 +598,14 @@ impl Record<'_> {
         }
         Ok(())
     }
-    fn i(&mut self, name: &str, default: i32) -> Result<()> {
-        self.default(name, Value::Int(default), int)
+    fn i(&mut self, name: &str, default: i32, limit: Limit) -> Result<()> {
+        self.default(name, Value::Int(default), limit.of(int))
     }
     fn f(&mut self, name: &str, default: f32) -> Result<()> {
         self.default(name, Value::Float(default.to_bits()), float)
+    }
+    fn f_in(&mut self, name: &str, default: f32, limit: Limit) -> Result<()> {
+        self.default(name, Value::Float(default.to_bits()), limit.of(float))
     }
     fn b(&mut self, name: &str, default: bool) -> Result<()> {
         self.default(name, Value::Bool(default), boolean)
@@ -634,7 +644,10 @@ fn string_value(t: &Tag) -> Result<Value> {
     };
     Ok(Value::String(s.0.clone()))
 }
-fn unit(_: &Tag) -> Result<Value> {
+fn unit(t: &Tag) -> Result<Value> {
+    if !matches!(t, Tag::Compound(_)) {
+        return Err("not a map".into());
+    }
     Ok(Value::Map(vec![]))
 }
 fn effect_details(t: &Tag, with_id: bool) -> Result<Value> {
@@ -649,7 +662,7 @@ fn effect_details(t: &Tag, with_id: bool) -> Result<Value> {
                 };
                 Ok(Value::Byte(v as i8))
             })?;
-            r.i("duration", 0)?;
+            r.default("duration", Value::Int(0), int)?;
             r.b("ambient", false)?;
             r.b("show_particles", true)?;
             let particles = t
@@ -689,7 +702,6 @@ fn consume_effect(t: &Tag, source: Source<'_>) -> Result<Option<Value>> {
     let kind = identifier(&string(
         t.get("type").ok_or("missing consume effect type")?,
     )?)?;
-    validate_source(kind.strip_prefix("minecraft:").unwrap_or(&kind), t)?;
     let Tag::Compound(fields) = t else {
         return Err("consume effect is not a map".into());
     };
@@ -719,12 +731,12 @@ fn consume_effect(t: &Tag, source: Source<'_>) -> Result<Option<Value>> {
         match kind.as_str() {
             "minecraft:apply_effects" => {
                 r.required("effects", |v| list(v, |v| effect_details(v, true)))?;
-                r.f("probability", 1.0)?;
+                r.f_in("probability", 1.0, Limit::UNIT)?;
             }
             "minecraft:remove_effects" => r.required("effects", holder_set)?,
             "minecraft:clear_all_effects" => (),
             "minecraft:teleport_randomly" => {
-                r.f("diameter", 16.0)?;
+                r.f_in("diameter", 16.0, Limit::FLOAT_POSITIVE)?;
                 r.b("directional_particles", true)?;
             }
             "minecraft:play_sound" => r.required("sound", sound)?,
@@ -744,14 +756,13 @@ fn consume_effect(t: &Tag, source: Source<'_>) -> Result<Option<Value>> {
     .map(Some)
 }
 fn explosion(t: &Tag) -> Result<Value> {
-    validate_source("firework_explosion", t)?;
     let colors = |v: &Tag| {
         Ok(Value::List(
             integer_list(v)?.into_iter().map(Value::Int).collect(),
         ))
     };
     record(t, |r| {
-        r.required("shape", string_value)?;
+        r.required("shape", EXPLOSION_SHAPE.of(string_value))?;
         r.default("colors", Value::List(vec![]), colors)?;
         r.default("fade_colors", Value::List(vec![]), colors)?;
         r.b("has_trail", false)?;
@@ -777,12 +788,11 @@ fn trim_pattern(t: &Tag, source: Source<'_>) -> Result<Value> {
     })
 }
 fn instrument(t: &Tag, source: Source<'_>) -> Result<Value> {
-    validate_source("instrument", t)?;
     record(t, |r| {
         r.required("sound_event", sound)?;
-        r.required("use_duration", float)?;
-        r.required("range", float)?;
-        r.i("durability_damage", 0)?;
+        r.required("use_duration", Limit::FLOAT_NOT_NEGATIVE.of(float))?;
+        r.required("range", Limit::FLOAT_POSITIVE.of(float))?;
+        r.i("durability_damage", 0, Limit::NOT_NEGATIVE)?;
         r.required("description", |v| text(v, source))
     })
 }
@@ -794,7 +804,7 @@ fn banner(t: &Tag) -> Result<Value> {
 }
 fn kinetic(t: &Tag) -> Result<Value> {
     record(t, |r| {
-        r.required("max_duration_ticks", int)?;
+        r.required("max_duration_ticks", Limit::NOT_NEGATIVE.of(int))?;
         r.f("min_speed", 0.0)?;
         r.f("min_relative_speed", 0.0)
     })
@@ -825,6 +835,8 @@ struct Source<'a> {
     effects: EffectSource<'a>,
     project_text: Option<&'a TextProjection<'a>>,
     deferred_template: bool,
+    /// The highest `max_stack_size` the patched item takes.
+    stack_ceiling: i32,
 }
 impl Source<'_> {
     const SAVED: Self = Self {
@@ -834,6 +846,7 @@ impl Source<'_> {
         effects: EffectSource::Decode,
         project_text: None,
         deferred_template: false,
+        stack_ceiling: VANILLA_STACK_CEILING,
     };
 
     fn component_type(self, id: &str) -> Result<()> {
@@ -846,9 +859,9 @@ impl Source<'_> {
 }
 
 #[doc(hidden)]
-pub fn validate_template_count(count: i32) -> Result<()> {
-    if !(1..=99).contains(&count) {
-        return Err("template count outside 1..99".into());
+pub fn validate_template_count(item: &str, count: i32) -> Result<()> {
+    if !stack_count_in_range(item, count.into()) {
+        return Err(format!("template count outside 1..{}", stack_ceiling(item)));
     }
     Ok(())
 }
@@ -934,11 +947,19 @@ fn compound_template_tag(t: &Tag, source: Source<'_>) -> Result<Template> {
             return Err("native template count must be nonzero".into());
         }
     } else {
-        validate_template_count(count)?;
+        validate_template_count(&item, count)?;
     }
     let patch = t
         .get("components")
-        .map(|c| template_patch(c, source))
+        .map(|c| {
+            template_patch(
+                c,
+                Source {
+                    stack_ceiling: stack_ceiling(&item),
+                    ..source
+                },
+            )
+        })
         .transpose()?
         .unwrap_or_default();
     Ok(Template { item, count, patch })
@@ -1113,8 +1134,8 @@ pub fn from_admitted_component_tag(
 fn effect_component(t: &Tag, consumable: bool, source: Source<'_>) -> Result<Value> {
     record(t, |r| {
         let key = if consumable {
-            r.f("consume_seconds", 1.6)?;
-            r.id("animation", "eat", string_value)?;
+            r.f_in("consume_seconds", 1.6, Limit::FLOAT_NOT_NEGATIVE)?;
+            r.id("animation", "eat", ANIMATION.of(string_value))?;
             r.id("sound", "minecraft:entity.generic.eat", sound)?;
             r.b("has_consume_particles", true)?;
             "on_consume_effects"
@@ -1148,6 +1169,18 @@ pub fn from_component_tag_with(id: &str, t: &Tag, is_native: fn(&str) -> bool) -
         },
     )
 }
+/// A built-in component decoded and encoded again by its own codec: number types, namespaces and omitted defaults as saved. Consume effects of other namespaces keep their fields.
+pub fn recoded_component_tag(id: &str, t: &Tag) -> Result<Tag> {
+    component_tag(
+        &identifier(id)?,
+        t,
+        Source {
+            effects: EffectSource::Preserve,
+            ..Source::SAVED
+        },
+    )?
+    .tag(super::Projection::Codec)
+}
 /// Datafix output represents native stacks, whose template counts are not bounded by CODEC.
 pub fn from_upgraded_component_tag(id: &str, t: &Tag) -> Result<Value> {
     component_tag(
@@ -1169,7 +1202,6 @@ fn component_tag(id: &str, t: &Tag, source: Source<'_>) -> Result<Value> {
 }
 fn decode_component(id: &str, t: &Tag, source: Source<'_>) -> Result<Value> {
     let name = id.strip_prefix("minecraft:").unwrap_or(id);
-    validate_source(name, t)?;
     // Recursive template and predicate paths do not carry the large leaf dispatcher's frame.
     Ok(match name {
         "lock" => item_predicate(t, source)?,
@@ -1191,7 +1223,8 @@ fn decode_component(id: &str, t: &Tag, source: Source<'_>) -> Result<Value> {
                 predicate(t, source)?
             }
         }
-        "charged_projectiles" | "bundle_contents" => list(t, |v| template(v, source))?,
+        "charged_projectiles" => CHARGED.of(|t| list(t, |v| template(v, source)))(t)?,
+        "bundle_contents" => list(t, |v| template(v, source))?,
         "pot_decorations" => record(t, |r| {
             for k in ["back", "left", "right", "front"] {
                 r.optional(k, |v| template(v, source))?;
@@ -1225,7 +1258,7 @@ fn decode_component(id: &str, t: &Tag, source: Source<'_>) -> Result<Value> {
 
 #[inline(never)]
 fn component_leaf(name: &str, id: &str, t: &Tag, source: Source<'_>) -> Result<Value> {
-    Ok(match name {
+    let value = match name {
         "creative_slot_lock" => unit(t)?,
         "map_post_processing" | "additional_trade_cost" => int(t)?,
         "custom_data" => {
@@ -1237,10 +1270,7 @@ fn component_leaf(name: &str, id: &str, t: &Tag, source: Source<'_>) -> Result<V
             value
         }
         "bucket_entity_data" => {
-            let Tag::Compound(value) = t else {
-                return Err("bucket entity data is not a compound".into());
-            };
-            Value::convert_compound(value, &[])
+            Value::convert_compound(crate::custom_data::borrow(t)?.as_ref(), &[])
         }
         "intangible_projectile" => unit(t)?,
         "map_decorations" => map(t, |v| {
@@ -1269,7 +1299,7 @@ fn component_leaf(name: &str, id: &str, t: &Tag, source: Source<'_>) -> Result<V
         }
         "recipes" => list(t, ident)?,
         "container_loot" => record(t, |r| {
-            r.required("loot_table", ident)?;
+            r.required("loot_table", text_identifier)?;
             r.default("seed", Value::Long(0), |v| {
                 Ok(Value::Long(if let Tag::Long(v) = v {
                     *v
@@ -1353,55 +1383,59 @@ fn component_leaf(name: &str, id: &str, t: &Tag, source: Source<'_>) -> Result<V
         "use_effects" => record(t, |r| {
             r.b("can_sprint", false)?;
             r.b("interact_vibrations", true)?;
-            r.f("speed_multiplier", 0.2)
+            r.f_in("speed_multiplier", 0.2, Limit::UNIT)
         })?,
         "food" => record(t, |r| {
-            r.required("nutrition", int)?;
+            r.required("nutrition", Limit::NOT_NEGATIVE.of(int))?;
             r.required("saturation", float)?;
             r.b("can_always_eat", false)
         })?,
         "consumable" => effect_component(t, true, source)?,
         "use_cooldown" => record(t, |r| {
-            r.required("seconds", float)?;
+            r.required("seconds", Limit::FLOAT_POSITIVE.of(float))?;
             r.optional("cooldown_group", ident)
         })?,
         "damage_resistant" => record(t, |r| r.required("types", holder_set))?,
         "repairable" => record(t, |r| r.required("items", holder_set))?,
-        "enchantable" => record(t, |r| r.required("value", int))?,
-        "villager_food" => record(t, |r| r.required("nutrition", int))?,
+        "enchantable" => record(t, |r| r.required("value", Limit::POSITIVE.of(int)))?,
+        "villager_food" => record(t, |r| r.required("nutrition", Limit::POSITIVE.of(int)))?,
         "tool" => record(t, |r| {
             r.required("rules", |v| {
                 list(v, |v| {
                     record(v, |r| {
                         r.required("blocks", holder_set)?;
-                        r.optional("speed", float)?;
+                        r.optional("speed", Limit::FLOAT_POSITIVE.of(float))?;
                         r.optional("correct_for_drops", boolean)
                     })
                 })
             })?;
             r.f("default_mining_speed", 1.0)?;
-            r.i("damage_per_block", 1)?;
+            r.i("damage_per_block", 1, Limit::NOT_NEGATIVE)?;
             r.b("can_destroy_blocks_in_creative", true)
         })?,
         "weapon" => record(t, |r| {
-            r.i("item_damage_per_attack", 1)?;
-            r.f("disable_blocking_for_seconds", 0.0)
+            r.i("item_damage_per_attack", 1, Limit::NOT_NEGATIVE)?;
+            r.f_in(
+                "disable_blocking_for_seconds",
+                0.0,
+                Limit::FLOAT_NOT_NEGATIVE,
+            )
         })?,
         "attack_range" => record(t, |r| {
-            for (k, v) in [
-                ("min_reach", 0.0),
-                ("max_reach", 3.0),
-                ("min_creative_reach", 0.0),
-                ("max_creative_reach", 5.0),
-                ("hitbox_margin", 0.3),
-                ("mob_factor", 1.0),
+            for (k, v, limit) in [
+                ("min_reach", 0.0, REACH),
+                ("max_reach", 3.0, REACH),
+                ("min_creative_reach", 0.0, REACH),
+                ("max_creative_reach", 5.0, REACH),
+                ("hitbox_margin", 0.3, Limit::UNIT),
+                ("mob_factor", 1.0, MOB_FACTOR),
             ] {
-                r.f(k, v)?;
+                r.f_in(k, v, limit)?;
             }
             Ok(())
         })?,
         "equippable" => record(t, |r| {
-            r.required("slot", string_value)?;
+            r.required("slot", SLOT.of(string_value))?;
             r.id("equip_sound", "minecraft:item.armor.equip_generic", sound)?;
             r.optional("asset_id", ident)?;
             r.optional("camera_overlay", ident)?;
@@ -1425,8 +1459,8 @@ fn component_leaf(name: &str, id: &str, t: &Tag, source: Source<'_>) -> Result<V
             r.optional("hit_sound", sound)
         })?,
         "kinetic_weapon" => record(t, |r| {
-            r.i("contact_cooldown_ticks", 10)?;
-            r.i("delay_ticks", 0)?;
+            r.i("contact_cooldown_ticks", 10, Limit::NOT_NEGATIVE)?;
+            r.i("delay_ticks", 0, Limit::NOT_NEGATIVE)?;
             for k in [
                 "dismount_conditions",
                 "knockback_conditions",
@@ -1440,8 +1474,8 @@ fn component_leaf(name: &str, id: &str, t: &Tag, source: Source<'_>) -> Result<V
             r.optional("hit_sound", sound)
         })?,
         "attack_animation" | "interact_animation" => record(t, |r| {
-            r.id("type", "whack", string_value)?;
-            r.i("duration", 6)
+            r.id("type", "whack", SWING.of(string_value))?;
+            r.i("duration", 6, Limit::NOT_NEGATIVE)
         })?,
         "provides_banner_patterns" => holder_set(t)?,
         "break_sound" => sound(t)?,
@@ -1459,7 +1493,7 @@ fn component_leaf(name: &str, id: &str, t: &Tag, source: Source<'_>) -> Result<V
         })?,
         "mob_visibility" => record(t, |r| {
             r.required("targeting_entity_types", holder_set)?;
-            r.required("visibility", float)
+            r.required("visibility", VISIBILITY.of(float))
         })?,
         "attribute_modifiers" => list(t, |v| attribute_entry(v, source))?,
         "custom_model_data" => record(t, |r| {
@@ -1513,11 +1547,14 @@ fn component_leaf(name: &str, id: &str, t: &Tag, source: Source<'_>) -> Result<V
                 Ok(())
             })
         })?,
-        "writable_book_content" => record(t, |r| r.list("pages", |v| filterable(v, string_value)))?,
+        "writable_book_content" => record(t, |r| {
+            let pages = |v: &Tag| list(v, |v| filterable(v, PAGE.of(string_value)));
+            r.default("pages", Value::List(vec![]), PAGES.of(pages))
+        })?,
         "written_book_content" => record(t, |r| {
-            r.required("title", |v| filterable(v, string_value))?;
+            r.required("title", |v| filterable(v, TITLE.of(string_value)))?;
             r.required("author", string_value)?;
-            r.i("generation", 0)?;
+            r.i("generation", 0, GENERATION)?;
             r.list("pages", |v| filterable(v, |v| text(v, source)))?;
             r.b("resolved", false)
         })?,
@@ -1528,13 +1565,10 @@ fn component_leaf(name: &str, id: &str, t: &Tag, source: Source<'_>) -> Result<V
         "instrument" => holder(t, |v| instrument(v, source))?,
         "provides_trim_material" => holder(t, |v| trim_material(v, source))?,
         "entity_data" | "block_entity_data" => {
-            let mut v = t.clone();
-            let id = ident(t.get("id").ok_or("missing typed data id")?)?.to_tag()?;
-            let Tag::Compound(entries) = &mut v else {
-                return Err("typed data not a compound".into());
-            };
+            let mut entries = crate::custom_data::borrow(t)?.into_owned();
+            let id = ident(entries.get_str("id").ok_or("missing typed data id")?)?.to_tag()?;
             entries.insert("id".into(), id);
-            Value::convert_nbt(&v, &[])
+            Value::convert_nbt(&Tag::Compound(entries), &[])
         }
         "lodestone_tracker" => record(t, |r| {
             r.optional("target", |v| {
@@ -1559,7 +1593,11 @@ fn component_leaf(name: &str, id: &str, t: &Tag, source: Source<'_>) -> Result<V
                 };
                 Ok(Value::Byte(v as i8))
             })?;
-            r.list("explosions", explosion)
+            r.default(
+                "explosions",
+                Value::List(vec![]),
+                EXPLOSIONS.of(|v| list(v, explosion)),
+            )
         })?,
         "banner_patterns" => list(t, |v| {
             record(v, |r| {
@@ -1582,15 +1620,20 @@ fn component_leaf(name: &str, id: &str, t: &Tag, source: Source<'_>) -> Result<V
         "blocks_attacks" => blocks_attacks(t)?,
         _ if !id.starts_with("minecraft:") => Value::convert_nbt(t, &[]),
         _ => return Err(format!("unknown component codec {id}")),
-    })
+    };
+    if let Some(limit) = own_limit(name, source.stack_ceiling) {
+        limit.check(&value)?;
+    }
+    Ok(value)
 }
 /// Decodes `ResolvableProfile.CODEC` through [`crate::profile_codec`], accepting only complete results.
 fn profile(t: &Tag) -> Result<Value> {
     if matches!(t, Tag::String(_)) {
-        return Ok(Value::Map(vec![(Value::string("name"), string_value(t)?)]));
+        let name = Limit::PlayerName.of(string_value)(t)?;
+        return Ok(Value::Map(vec![(Value::string("name"), name)]));
     }
     record(t, |r| {
-        r.optional("name", string_value)?;
+        r.optional("name", Limit::PlayerName.of(string_value))?;
         r.optional("id", |v| {
             let (id, true) = crate::profile_codec::uuid_codec_nbt(v)
                 .ok_or("profile UUID must have four integers")?
@@ -1641,8 +1684,8 @@ fn profile(t: &Tag) -> Result<Value> {
 }
 fn blocks_attacks(t: &Tag) -> Result<Value> {
     record(t, |r| {
-        r.f("block_delay_seconds", 0.0)?;
-        r.f("disable_cooldown_scale", 1.0)?;
+        r.f_in("block_delay_seconds", 0.0, Limit::FLOAT_NOT_NEGATIVE)?;
+        r.f_in("disable_cooldown_scale", 1.0, Limit::FLOAT_NOT_NEGATIVE)?;
         let default_reduction = Value::List(vec![Value::Map(vec![
             (Value::string("base"), Value::Float(0f32.to_bits())),
             (Value::string("factor"), Value::Float(1f32.to_bits())),
@@ -1650,7 +1693,7 @@ fn blocks_attacks(t: &Tag) -> Result<Value> {
         r.default("damage_reductions", default_reduction, |v| {
             list(v, |v| {
                 record(v, |r| {
-                    r.f("horizontal_blocking_angle", 90.0)?;
+                    r.f_in("horizontal_blocking_angle", 90.0, Limit::FLOAT_POSITIVE)?;
                     r.optional("type", holder_set)?;
                     r.required("base", float)?;
                     r.required("factor", float)
@@ -1664,7 +1707,7 @@ fn blocks_attacks(t: &Tag) -> Result<Value> {
         ]);
         r.default("item_damage", default_item, |v| {
             record(v, |r| {
-                r.required("threshold", float)?;
+                r.required("threshold", Limit::FLOAT_NOT_NEGATIVE.of(float))?;
                 r.required("base", float)?;
                 r.required("factor", float)
             })
@@ -1810,58 +1853,348 @@ fn item_predicate(t: &Tag, source: Source<'_>) -> Result<Value> {
         })
     })
 }
-/// A borrowed view used by the saved codec's constraints on both raw source tags
-/// and stream values whose shape was built by their typed encoder.
+/// What a codec refuses in a value of the right type. Each is written once: the reader of a field and the
+/// check of a stream value name the same one.
 #[derive(Clone, Copy)]
-enum Input<'a> {
-    Tag(&'a Tag),
-    Value(&'a Value),
+enum Limit {
+    Int(i32, i32),
+    Float(f32, f32),
+    /// Above the first, up to the second.
+    FloatAbove(f32, f32),
+    OneOf(&'static [&'static str]),
+    Length(usize),
+    /// UTF-16 units of a string, of both sides of a filterable one, or of each entry of a list.
+    Text(usize),
+    /// `ExtraCodecs.PLAYER_NAME`: up to 16 visible ASCII characters.
+    PlayerName,
 }
-impl<'a> Input<'a> {
-    fn field(self, name: &str) -> Option<Self> {
-        match self {
-            Self::Tag(tag) => tag.get(name).map(Self::Tag),
-            Self::Value(Value::Map(entries)) => entries.iter().rev().find_map(|(k, value)| {
-                matches!(k, Value::String(units) if units.iter().copied().eq(name.encode_utf16()))
-                    .then_some(Self::Value(value))
-            }),
-            _ => None,
+impl Limit {
+    const NOT_NEGATIVE: Self = Self::Int(0, i32::MAX);
+    const POSITIVE: Self = Self::Int(1, i32::MAX);
+    const FLOAT_NOT_NEGATIVE: Self = Self::Float(0.0, f32::MAX);
+    const FLOAT_POSITIVE: Self = Self::FloatAbove(0.0, f32::MAX);
+    const UNIT: Self = Self::Float(0.0, 1.0);
+
+    /// `read`, refusing a value outside this limit.
+    fn of(self, read: impl Fn(&Tag) -> Result<Value>) -> impl Fn(&Tag) -> Result<Value> {
+        move |t| {
+            let value = read(t)?;
+            self.check(&value)?;
+            Ok(value)
         }
     }
-    fn list(self) -> impl Iterator<Item = Self> + 'a {
-        let (tags, values): (&[Tag], &[Value]) = match self {
-            Self::Tag(Tag::List(v)) => (v, &[]),
-            Self::Value(Value::List(v) | Value::Set(v)) => (&[], v),
-            _ => (&[], &[]),
+
+    fn check(self, value: &Value) -> Result<()> {
+        match self {
+            Self::Int(min, max) => {
+                let Value::Int(n) = value else {
+                    return Err("expected integer".into());
+                };
+                if !(min..=max).contains(n) {
+                    return Err(format!("integer outside {min}..{max}"));
+                }
+            }
+            Self::Float(min, max) | Self::FloatAbove(min, max) => {
+                let Value::Float(bits) = value else {
+                    return Err("expected float".into());
+                };
+                let n = f32::from_bits(*bits);
+                // `Float.compareTo` order, as `ExtraCodecs.floatRange` uses.
+                let above = n.total_cmp(&min);
+                if !n.is_finite()
+                    || above.is_lt()
+                    || matches!(self, Self::FloatAbove(..)) && above.is_eq()
+                    || n.total_cmp(&max).is_gt()
+                {
+                    return Err("float outside component codec range".into());
+                }
+            }
+            Self::OneOf(names) => {
+                let Value::String(units) = value else {
+                    return Err("expected string".into());
+                };
+                if !names
+                    .iter()
+                    .any(|name| units.iter().copied().eq(name.encode_utf16()))
+                {
+                    return Err(format!(
+                        "unknown enum value {}",
+                        String::from_utf16_lossy(units)
+                    ));
+                }
+            }
+            Self::PlayerName => {
+                let Value::String(units) = value else {
+                    return Err("expected string".into());
+                };
+                if units.len() > 16 || !units.iter().all(|unit| (33..127).contains(unit)) {
+                    return Err("invalid player name".into());
+                }
+            }
+            Self::Length(max) => {
+                let n = match value {
+                    Value::ByteArray(v) => v.len(),
+                    Value::IntArray(v) => v.len(),
+                    Value::LongArray(v) => v.len(),
+                    Value::List(v) | Value::Set(v) => v.len(),
+                    _ => return Ok(()),
+                };
+                if n > max {
+                    return Err(format!("component list exceeds {max}"));
+                }
+            }
+            Self::Text(max) => match value {
+                Value::String(units) if units.len() > max => {
+                    return Err(format!("component string exceeds {max}"));
+                }
+                Value::List(entries) => {
+                    for entry in entries {
+                        self.check(entry)?;
+                    }
+                }
+                Value::Map(_) => {
+                    for side in ["raw", "filtered"] {
+                        if let Some(value) = entry(value, side) {
+                            super::with_tree_stack(|| self.check(value))?;
+                        }
+                    }
+                }
+                _ => (),
+            },
+        }
+        Ok(())
+    }
+
+    /// Checks what `path` names inside `value`: each entry of a list on the way, nothing where a field is absent.
+    fn check_at(self, value: &Value, path: &[&str]) -> Result<()> {
+        let Some((name, rest)) = path.split_first() else {
+            return self.check(value);
         };
-        tags.iter()
-            .map(Self::Tag)
-            .chain(values.iter().map(Self::Value))
-    }
-    fn string(self) -> Option<&'a [u16]> {
-        match self {
-            Self::Tag(Tag::String(v)) => Some(&v.0),
-            Self::Value(Value::String(v)) => Some(v),
-            _ => None,
+        if let Value::List(entries) | Value::Set(entries) = value {
+            for entry in entries {
+                self.check_at(entry, path)?;
+            }
+            return Ok(());
         }
-    }
-    fn matches(self, expected: &str) -> bool {
-        self.string()
-            .is_some_and(|v| v.iter().copied().eq(expected.encode_utf16()))
+        entry(value, name).map_or(Ok(()), |value| self.check_at(value, rest))
     }
 }
 
-fn validate_source(name: &str, tag: &Tag) -> Result<()> {
-    validate_codec_limits(name, Input::Tag(tag))
+/// The value a map holds for `name`; the last one counts.
+fn entry<'a>(map: &'a Value, name: &str) -> Option<&'a Value> {
+    let Value::Map(entries) = map else {
+        return None;
+    };
+    entries.iter().rev().find_map(|(k, value)| {
+        matches!(k, Value::String(units) if units.iter().copied().eq(name.encode_utf16()))
+            .then_some(value)
+    })
+}
+
+const DYE: Limit = Limit::OneOf(&[
+    "white",
+    "orange",
+    "magenta",
+    "light_blue",
+    "yellow",
+    "lime",
+    "pink",
+    "gray",
+    "light_gray",
+    "cyan",
+    "purple",
+    "blue",
+    "brown",
+    "green",
+    "red",
+    "black",
+]);
+const ANIMATION: Limit = Limit::OneOf(&[
+    "none",
+    "eat",
+    "drink",
+    "block",
+    "bow",
+    "trident",
+    "crossbow",
+    "spyglass",
+    "toot_horn",
+    "brush",
+    "bundle",
+    "spear",
+]);
+const SLOT: Limit = Limit::OneOf(&[
+    "mainhand", "feet", "legs", "chest", "head", "offhand", "body", "saddle",
+]);
+const SWING: Limit = Limit::OneOf(&["none", "whack", "stab"]);
+const EXPLOSION_SHAPE: Limit =
+    Limit::OneOf(&["small_ball", "large_ball", "star", "creeper", "burst"]);
+const REACH: Limit = Limit::Float(0.0, 64.0);
+const MOB_FACTOR: Limit = Limit::Float(0.0, 2.0);
+const VISIBILITY: Limit = Limit::Float(0.0, 10.0);
+const CHARGED: Limit = Limit::Length(1024);
+const LORE_LINES: Limit = Limit::Length(256);
+const EXPLOSIONS: Limit = Limit::Length(256);
+const PAGES: Limit = Limit::Length(100);
+const PAGE: Limit = Limit::Text(1024);
+const TITLE: Limit = Limit::Text(32);
+const GENERATION: Limit = Limit::Int(0, 3);
+
+/// The limit of a component that is one number, word or list. `stack_ceiling` is the highest
+/// `max_stack_size` the patched item takes.
+fn own_limit(name: &str, stack_ceiling: i32) -> Option<Limit> {
+    Some(match name {
+        "max_stack_size" => Limit::Int(1, stack_ceiling),
+        "max_damage" => Limit::POSITIVE,
+        "damage" | "repair_cost" => Limit::NOT_NEGATIVE,
+        "ominous_bottle_amplifier" => Limit::Int(0, 4),
+        "minimum_attack_charge" => Limit::UNIT,
+        "potion_duration_scale" => Limit::FLOAT_NOT_NEGATIVE,
+        "rarity" => Limit::OneOf(&["common", "uncommon", "rare", "epic"]),
+        "base_color"
+        | "dye"
+        | "wolf/collar"
+        | "tropical_fish/base_color"
+        | "tropical_fish/pattern_color"
+        | "cat/collar"
+        | "sheep/color"
+        | "shulker/color"
+        | "cushion/color" => DYE,
+        "fox/variant" => Limit::OneOf(&["red", "snow"]),
+        "salmon/size" => Limit::OneOf(&["small", "medium", "large"]),
+        "parrot/variant" => Limit::OneOf(&["red_blue", "blue", "green", "yellow_blue", "gray"]),
+        "tropical_fish/pattern" => Limit::OneOf(&[
+            "kob",
+            "sunstreak",
+            "snooper",
+            "dasher",
+            "brinely",
+            "spotty",
+            "flopper",
+            "stripey",
+            "glitter",
+            "blockfish",
+            "betty",
+            "clayfish",
+        ]),
+        "mooshroom/variant" => Limit::OneOf(&["red", "brown"]),
+        "rabbit/variant" => Limit::OneOf(&[
+            "brown",
+            "white",
+            "black",
+            "white_splotched",
+            "gold",
+            "salt",
+            "evil",
+        ]),
+        "horse/variant" => Limit::OneOf(&[
+            "white",
+            "creamy",
+            "chestnut",
+            "brown",
+            "black",
+            "gray",
+            "dark_brown",
+        ]),
+        "llama/variant" => Limit::OneOf(&["creamy", "white", "brown", "gray"]),
+        "axolotl/variant" => Limit::OneOf(&["lucy", "wild", "gold", "cyan", "blue"]),
+        "lore" => LORE_LINES,
+        "charged_projectiles" => CHARGED,
+        _ => return None,
+    })
+}
+
+/// The limits inside a component or consume effect that is a record, by the path of the field.
+fn field_limits(name: &str) -> &'static [(&'static [&'static str], Limit)] {
+    match name {
+        "use_effects" => &[(&["speed_multiplier"], Limit::UNIT)],
+        "food" => &[(&["nutrition"], Limit::NOT_NEGATIVE)],
+        "consumable" => &[
+            (&["consume_seconds"], Limit::FLOAT_NOT_NEGATIVE),
+            (&["animation"], ANIMATION),
+        ],
+        "use_cooldown" => &[(&["seconds"], Limit::FLOAT_POSITIVE)],
+        "enchantable" => &[(&["value"], Limit::POSITIVE)],
+        "villager_food" => &[(&["nutrition"], Limit::POSITIVE)],
+        "tool" => &[
+            (&["damage_per_block"], Limit::NOT_NEGATIVE),
+            (&["rules", "speed"], Limit::FLOAT_POSITIVE),
+        ],
+        "weapon" => &[
+            (&["item_damage_per_attack"], Limit::NOT_NEGATIVE),
+            (&["disable_blocking_for_seconds"], Limit::FLOAT_NOT_NEGATIVE),
+        ],
+        "attack_range" => &[
+            (&["min_reach"], REACH),
+            (&["max_reach"], REACH),
+            (&["min_creative_reach"], REACH),
+            (&["max_creative_reach"], REACH),
+            (&["hitbox_margin"], Limit::UNIT),
+            (&["mob_factor"], MOB_FACTOR),
+        ],
+        "equippable" => &[(&["slot"], SLOT)],
+        "kinetic_weapon" => &[
+            (&["contact_cooldown_ticks"], Limit::NOT_NEGATIVE),
+            (&["delay_ticks"], Limit::NOT_NEGATIVE),
+            (
+                &["dismount_conditions", "max_duration_ticks"],
+                Limit::NOT_NEGATIVE,
+            ),
+            (
+                &["knockback_conditions", "max_duration_ticks"],
+                Limit::NOT_NEGATIVE,
+            ),
+            (
+                &["damage_conditions", "max_duration_ticks"],
+                Limit::NOT_NEGATIVE,
+            ),
+        ],
+        "attack_animation" | "interact_animation" => {
+            &[(&["type"], SWING), (&["duration"], Limit::NOT_NEGATIVE)]
+        }
+        "mob_visibility" => &[(&["visibility"], VISIBILITY)],
+        "profile" => &[(&["name"], Limit::PlayerName)],
+        "firework_explosion" => &[(&["shape"], EXPLOSION_SHAPE)],
+        "instrument" => &[
+            (&["use_duration"], Limit::FLOAT_NOT_NEGATIVE),
+            (&["range"], Limit::FLOAT_POSITIVE),
+            (&["durability_damage"], Limit::NOT_NEGATIVE),
+        ],
+        "apply_effects" => &[(&["probability"], Limit::UNIT)],
+        "teleport_randomly" => &[(&["diameter"], Limit::FLOAT_POSITIVE)],
+        "fireworks" => &[(&["explosions"], EXPLOSIONS)],
+        "writable_book_content" => &[(&["pages"], PAGES), (&["pages"], PAGE)],
+        "written_book_content" => &[(&["title"], TITLE), (&["generation"], GENERATION)],
+        "blocks_attacks" => &[
+            (&["block_delay_seconds"], Limit::FLOAT_NOT_NEGATIVE),
+            (&["disable_cooldown_scale"], Limit::FLOAT_NOT_NEGATIVE),
+            (&["item_damage", "threshold"], Limit::FLOAT_NOT_NEGATIVE),
+            (
+                &["damage_reductions", "horizontal_blocking_angle"],
+                Limit::FLOAT_POSITIVE,
+            ),
+        ],
+        _ => &[],
+    }
+}
+
+fn check_limits(name: &str, value: &Value, stack_ceiling: i32) -> Result<()> {
+    if let Some(limit) = own_limit(name, stack_ceiling) {
+        limit.check(value)?;
+    }
+    for (path, limit) in field_limits(name) {
+        limit.check_at(value, path)?;
+    }
+    Ok(())
 }
 
 /// Validate the persistent constraints not enforced by the stream type itself.
-/// The typed stream encoder owns the record shape; this does not project NBT.
+/// The typed stream encoder owns the record shape; this does not project NBT. `stack_ceiling` is
+/// the highest `max_stack_size` the patched item takes.
 #[doc(hidden)]
-pub fn validate_stream_value(id: &str, value: &Value) -> Result<()> {
+pub fn validate_stream_value(id: &str, value: &Value, stack_ceiling: i32) -> Result<()> {
     let name = id.strip_prefix("minecraft:").unwrap_or(id);
-    let input = Input::Value(value);
-    validate_codec_limits(name, input)?;
+    check_limits(name, value, stack_ceiling)?;
     match (name, value) {
         ("enchantments" | "stored_enchantments", Value::Map(entries)) => {
             for (_, level) in entries {
@@ -1876,24 +2209,22 @@ pub fn validate_stream_value(id: &str, value: &Value) -> Result<()> {
             } else {
                 "death_effects"
             };
-            if let Some(effects) = input.field(key) {
-                for effect in effects.list() {
-                    if let Some(kind) = effect.field("type") {
-                        for (id, codec) in [
-                            ("minecraft:apply_effects", "apply_effects"),
-                            ("minecraft:teleport_randomly", "teleport_randomly"),
-                        ] {
-                            if kind.matches(id) {
-                                validate_codec_limits(codec, effect)?;
-                            }
+            if let Some(Value::List(effects)) = entry(value, key) {
+                for effect in effects {
+                    for (id, codec) in [
+                        ("minecraft:apply_effects", "apply_effects"),
+                        ("minecraft:teleport_randomly", "teleport_randomly"),
+                    ] {
+                        if entry(effect, "type") == Some(&Value::string(id)) {
+                            check_limits(codec, effect, stack_ceiling)?;
                         }
                     }
                 }
             }
         }
         ("can_place_on" | "can_break", _) => {
-            let check = |predicate: Input<'_>| {
-                if let Some(Input::Value(Value::Map(entries))) = predicate.field("components") {
+            let check = |predicate: &Value| {
+                if let Some(Value::Map(entries)) = entry(predicate, "components") {
                     for (key, value) in entries {
                         let Value::String(key) = key else {
                             return Err("invalid exact component key".into());
@@ -1902,20 +2233,22 @@ pub fn validate_stream_value(id: &str, value: &Value) -> Result<()> {
                         if !super::is_persistent(&key) {
                             return Err(format!("transient exact component {key}"));
                         }
-                        super::with_tree_stack(|| validate_stream_value(&key, value))?;
+                        super::with_tree_stack(|| {
+                            validate_stream_value(&key, value, stack_ceiling)
+                        })?;
                     }
                 }
                 Ok(())
             };
-            if matches!(value, Value::List(_)) {
-                if input.list().next().is_none() {
+            if let Value::List(predicates) = value {
+                if predicates.is_empty() {
                     return Err("empty adventure predicate".into());
                 }
-                for predicate in input.list() {
+                for predicate in predicates {
                     check(predicate)?;
                 }
             } else {
-                check(input)?;
+                check(value)?;
             }
         }
         ("custom_data" | "bucket_entity_data", value) if !matches!(value, Value::Map(_)) => {
@@ -1929,286 +2262,6 @@ pub fn validate_stream_value(id: &str, value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn validate_codec_limits(name: &str, t: Input<'_>) -> Result<()> {
-    fn integer(t: Input<'_>, min: i32, max: i32) -> Result<()> {
-        let n = match t {
-            Input::Tag(t) => super::source::integer(t)?,
-            Input::Value(Value::Int(n)) => *n,
-            _ => return Err("expected integer".into()),
-        };
-        if !(min..=max).contains(&n) {
-            return Err(format!("integer outside {min}..{max}"));
-        }
-        Ok(())
-    }
-    fn real(t: Input<'_>, min: f32, max: f32, exclusive: bool) -> Result<()> {
-        let bits = match t {
-            Input::Tag(t) => {
-                let Value::Float(n) = float(t)? else {
-                    unreachable!()
-                };
-                n
-            }
-            Input::Value(Value::Float(n)) => *n,
-            _ => return Err("expected float".into()),
-        };
-        let n = f32::from_bits(bits);
-        // `Float.compareTo` order, as `ExtraCodecs.floatRange` uses.
-        let below = n.total_cmp(&min);
-        if !n.is_finite()
-            || below.is_lt()
-            || exclusive && below.is_eq()
-            || n.total_cmp(&max).is_gt()
-        {
-            return Err("float outside component codec range".into());
-        }
-        Ok(())
-    }
-    fn field(t: Input<'_>, k: &str, f: impl FnOnce(Input<'_>) -> Result<()>) -> Result<()> {
-        t.field(k).map_or(Ok(()), f)
-    }
-    fn enumeration(t: Input<'_>, values: &[&str]) -> Result<()> {
-        let units = t.string().ok_or("expected string")?;
-        if !values
-            .iter()
-            .any(|value| units.iter().copied().eq(value.encode_utf16()))
-        {
-            return Err(format!(
-                "unknown enum value {}",
-                String::from_utf16_lossy(units)
-            ));
-        }
-        Ok(())
-    }
-    fn limit(t: Input<'_>, max: usize) -> Result<()> {
-        let n = match t {
-            Input::Tag(Tag::List(v)) => v.len(),
-            Input::Tag(Tag::ByteArray(v)) | Input::Value(Value::ByteArray(v)) => v.len(),
-            Input::Tag(Tag::IntArray(v)) | Input::Value(Value::IntArray(v)) => v.len(),
-            Input::Tag(Tag::LongArray(v)) | Input::Value(Value::LongArray(v)) => v.len(),
-            Input::Value(Value::List(v) | Value::Set(v)) => v.len(),
-            _ => return Ok(()),
-        };
-        if n > max {
-            return Err(format!("component list exceeds {max}"));
-        }
-        Ok(())
-    }
-    fn string_limit(t: Input<'_>, max: usize) -> Result<()> {
-        if let Some(v) = t.string() {
-            if v.len() > max {
-                return Err(format!("component string exceeds {max}"));
-            }
-        } else {
-            for k in ["raw", "filtered"] {
-                field(t, k, |v| super::with_tree_stack(|| string_limit(v, max)))?;
-            }
-        }
-        Ok(())
-    }
-    const DYE: &[&str] = &[
-        "white",
-        "orange",
-        "magenta",
-        "light_blue",
-        "yellow",
-        "lime",
-        "pink",
-        "gray",
-        "light_gray",
-        "cyan",
-        "purple",
-        "blue",
-        "brown",
-        "green",
-        "red",
-        "black",
-    ];
-    match name {
-        "max_stack_size" => integer(t, 1, 99)?,
-        "max_damage" => integer(t, 1, i32::MAX)?,
-        "damage" | "repair_cost" => integer(t, 0, i32::MAX)?,
-        "ominous_bottle_amplifier" => integer(t, 0, 4)?,
-        "minimum_attack_charge" => real(t, 0.0, 1.0, false)?,
-        "potion_duration_scale" => real(t, 0.0, f32::MAX, false)?,
-        "rarity" => enumeration(t, &["common", "uncommon", "rare", "epic"])?,
-        "base_color"
-        | "dye"
-        | "wolf/collar"
-        | "tropical_fish/base_color"
-        | "tropical_fish/pattern_color"
-        | "cat/collar"
-        | "sheep/color"
-        | "shulker/color"
-        | "cushion/color" => enumeration(t, DYE)?,
-        "fox/variant" => enumeration(t, &["red", "snow"])?,
-        "salmon/size" => enumeration(t, &["small", "medium", "large"])?,
-        "parrot/variant" => enumeration(t, &["red_blue", "blue", "green", "yellow_blue", "gray"])?,
-        "tropical_fish/pattern" => enumeration(
-            t,
-            &[
-                "kob",
-                "sunstreak",
-                "snooper",
-                "dasher",
-                "brinely",
-                "spotty",
-                "flopper",
-                "stripey",
-                "glitter",
-                "blockfish",
-                "betty",
-                "clayfish",
-            ],
-        )?,
-        "mooshroom/variant" => enumeration(t, &["red", "brown"])?,
-        "rabbit/variant" => enumeration(
-            t,
-            &[
-                "brown",
-                "white",
-                "black",
-                "white_splotched",
-                "gold",
-                "salt",
-                "evil",
-            ],
-        )?,
-        "horse/variant" => enumeration(
-            t,
-            &[
-                "white",
-                "creamy",
-                "chestnut",
-                "brown",
-                "black",
-                "gray",
-                "dark_brown",
-            ],
-        )?,
-        "llama/variant" => enumeration(t, &["creamy", "white", "brown", "gray"])?,
-        "axolotl/variant" => enumeration(t, &["lucy", "wild", "gold", "cyan", "blue"])?,
-        "use_effects" => field(t, "speed_multiplier", |v| real(v, 0.0, 1.0, false))?,
-        "food" => field(t, "nutrition", |v| integer(v, 0, i32::MAX))?,
-        "consumable" => {
-            field(t, "consume_seconds", |v| real(v, 0.0, f32::MAX, false))?;
-            field(t, "animation", |v| {
-                enumeration(
-                    v,
-                    &[
-                        "none",
-                        "eat",
-                        "drink",
-                        "block",
-                        "bow",
-                        "trident",
-                        "crossbow",
-                        "spyglass",
-                        "toot_horn",
-                        "brush",
-                        "bundle",
-                        "spear",
-                    ],
-                )
-            })?;
-        }
-        "use_cooldown" => field(t, "seconds", |v| real(v, 0.0, f32::MAX, true))?,
-        "enchantable" => field(t, "value", |v| integer(v, 1, i32::MAX))?,
-        "villager_food" => field(t, "nutrition", |v| integer(v, 1, i32::MAX))?,
-        "tool" => {
-            field(t, "damage_per_block", |v| integer(v, 0, i32::MAX))?;
-            if let Some(rules) = t.field("rules") {
-                for rule in rules.list() {
-                    field(rule, "speed", |v| real(v, 0.0, f32::MAX, true))?;
-                }
-            }
-        }
-        "weapon" => {
-            field(t, "item_damage_per_attack", |v| integer(v, 0, i32::MAX))?;
-            field(t, "disable_blocking_for_seconds", |v| {
-                real(v, 0.0, f32::MAX, false)
-            })?;
-        }
-        "attack_range" => {
-            for k in [
-                "min_reach",
-                "max_reach",
-                "min_creative_reach",
-                "max_creative_reach",
-            ] {
-                field(t, k, |v| real(v, 0.0, 64.0, false))?;
-            }
-            field(t, "hitbox_margin", |v| real(v, 0.0, 1.0, false))?;
-            field(t, "mob_factor", |v| real(v, 0.0, 2.0, false))?;
-        }
-        "equippable" => field(t, "slot", |v| {
-            enumeration(
-                v,
-                &[
-                    "mainhand", "feet", "legs", "chest", "head", "offhand", "body", "saddle",
-                ],
-            )
-        })?,
-        "kinetic_weapon" => {
-            for k in ["contact_cooldown_ticks", "delay_ticks"] {
-                field(t, k, |v| integer(v, 0, i32::MAX))?;
-            }
-            for k in [
-                "dismount_conditions",
-                "knockback_conditions",
-                "damage_conditions",
-            ] {
-                if let Some(v) = t.field(k) {
-                    field(v, "max_duration_ticks", |v| integer(v, 0, i32::MAX))?;
-                }
-            }
-        }
-        "attack_animation" | "interact_animation" => {
-            field(t, "type", |v| enumeration(v, &["none", "whack", "stab"]))?;
-            field(t, "duration", |v| integer(v, 0, i32::MAX))?;
-        }
-        "mob_visibility" => field(t, "visibility", |v| real(v, 0.0, 10.0, false))?,
-        "firework_explosion" => field(t, "shape", |v| {
-            enumeration(v, &["small_ball", "large_ball", "star", "creeper", "burst"])
-        })?,
-        "instrument" => {
-            field(t, "use_duration", |v| real(v, 0.0, f32::MAX, false))?;
-            field(t, "range", |v| real(v, 0.0, f32::MAX, true))?;
-            field(t, "durability_damage", |v| integer(v, 0, i32::MAX))?;
-        }
-        "apply_effects" => field(t, "probability", |v| real(v, 0.0, 1.0, false))?,
-        "teleport_randomly" => field(t, "diameter", |v| real(v, 0.0, f32::MAX, true))?,
-        "lore" => limit(t, 256)?,
-        "fireworks" => field(t, "explosions", |v| limit(v, 256))?,
-        "writable_book_content" => {
-            field(t, "pages", |v| {
-                limit(v, 100)?;
-                for v in v.list() {
-                    string_limit(v, 1024)?;
-                }
-                Ok(())
-            })?;
-        }
-        "written_book_content" => {
-            field(t, "title", |v| string_limit(v, 32))?;
-            field(t, "generation", |v| integer(v, 0, 3))?;
-        }
-        "blocks_attacks" => {
-            for k in ["block_delay_seconds", "disable_cooldown_scale"] {
-                field(t, k, |v| real(v, 0.0, f32::MAX, false))?;
-            }
-            if let Some(reductions) = t.field("damage_reductions") {
-                for v in reductions.list() {
-                    field(v, "horizontal_blocking_angle", |v| {
-                        real(v, 0.0, f32::MAX, true)
-                    })?;
-                }
-            }
-        }
-        _ => (),
-    }
-    Ok(())
-}
 fn attribute_entry(t: &Tag, source: Source<'_>) -> Result<Value> {
     fn enumeration(t: &Tag, values: &[&str]) -> Result<Value> {
         let name = string(t)?;
@@ -2296,6 +2349,17 @@ mod tests {
     fn parse(s: &str) -> Tag {
         sunrise_core::nbt::parse_snbt(s).unwrap().0
     }
+    #[test]
+    fn a_crossbow_holds_at_most_1024_projectiles() {
+        let read = |id: &str, n: usize| {
+            let arrow = Tag::compound([("id", Tag::String("minecraft:arrow".into()))]);
+            from_component_tag(id, &Tag::List(vec![arrow; n]))
+        };
+        assert!(read("minecraft:charged_projectiles", 1024).is_ok());
+        assert!(read("minecraft:charged_projectiles", 1025).is_err());
+        assert!(read("minecraft:bundle_contents", 1025).is_ok());
+    }
+
     #[test]
     fn source_alternatives_and_always_present_defaults_use_codec_types() {
         assert_eq!(

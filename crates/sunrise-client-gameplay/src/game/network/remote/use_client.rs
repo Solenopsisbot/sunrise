@@ -206,6 +206,7 @@ impl crate::game::ClientGame<'_> {
         let Some((slot, _)) = lp.common.pl.using.take() else {
             return;
         };
+        lp.common.pl.use_start = Default::default();
         let Some(stack) = self.common.stack_in(&lp.common, slot).cloned() else {
             return;
         };
@@ -280,7 +281,7 @@ impl crate::game::ClientGame<'_> {
     /// `Consumable.onConsumeTick` for another player using a consumable: the
     /// crumbs at their mouth every 4 ticks once 21.875% of its use has passed
     /// (`shouldEmitParticlesAndSounds`; the sounds come from the server).
-    pub(in crate::game::client_side) fn remote_player_eating(
+    pub fn remote_player_eating(
         &mut self,
         lp: &mut crate::game::ClientTurn,
         item: &str,
@@ -300,9 +301,8 @@ impl crate::game::ClientGame<'_> {
         else {
             return;
         };
-        let duration = consumable.ticks().max(0) as u32;
-        let remaining = duration - ticks.min(duration);
-        if !consumable.should_emit(remaining as i32) {
+        let remaining = consumable.ticks().max(0).wrapping_sub(ticks as i32);
+        if !consumable.should_emit(remaining) {
             return;
         }
         let options = self.item_particle(lp, &ItemStack::new(item, 1));
@@ -363,9 +363,8 @@ impl crate::game::ClientGame<'_> {
                 self.remote_use_instrument(lp, held);
                 return true;
             }
-            // EnderEyeItem.use: startUsingItem unless an End portal frame is
-            // aimed at, with or without a stronghold to throw the eye at.
-            "minecraft:ender_eye" => !self.aims_at_end_portal_frame(lp),
+            // EnderEyeItem.use starts using with or without a stronghold (an aimed frame already PASSed in remote_use_item).
+            "minecraft:ender_eye" => true,
             // Item.use: a kinetic weapon starts being used.
             id if sunrise_sim::spear_sim::Kinetic::of(id).is_some() => true,
             // ShieldItem.use: anything that blocks attacks, off cooldown.
@@ -764,8 +763,6 @@ impl crate::game::ClientGame<'_> {
         true
     }
 }
-
-use sunrise_gameplay_common::game::end_common::EndGameExt as _;
 
 use sunrise_gameplay_common::game::side_ops::presentation::PresentationSideGameExt as _;
 

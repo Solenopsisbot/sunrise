@@ -39,6 +39,10 @@ pub trait Env {
     fn select(&mut self, selector: &Selector) -> Vec<Holder>;
     /// A holder from a plain name (a player, a UUID, or just a name).
     fn named(&mut self, name: &str) -> Holder;
+    /// The holders of a plain name, at least one: a UUID names an entity in each level that has it.
+    fn all_named(&mut self, name: &str) -> Vec<Holder> {
+        vec![self.named(name)]
+    }
     /// The executing entity; `player` is whether it is the player.
     fn source(&mut self) -> Option<(Holder, bool)>;
     /// `ComponentArgument.getResolvedComponent`: selectors and scores resolved.
@@ -223,7 +227,7 @@ pub fn resolve_holders(
             // `Scoreboard.getTrackedPlayers`: name-only holders (`ScoreHolder.forNameOnly`), no display name.
             return Ok(tracked.iter().map(|n| Holder::named(n)).collect());
         }
-        ScoreHolderArg::Name(n) => vec![env.named(n)],
+        ScoreHolderArg::Name(n) => env.all_named(n),
         ScoreHolderArg::Selector(s) => env.select(s),
     };
     if found.is_empty() {

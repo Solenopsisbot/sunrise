@@ -1,0 +1,2 @@
+sunrise-client cut_layout::game::remote::tests::use_flag_tests::same_tick_use_stop_and_restart_still_sends_living_flags lib daily resources
+sunrise-client cut_layout::game::remote::tests::use_flag_tests::client_restarts_use_when_same_living_flags_arrive_after_complete_event lib daily resources

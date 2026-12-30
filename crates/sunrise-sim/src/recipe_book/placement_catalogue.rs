@@ -10,12 +10,21 @@ use sunrise_core::nbt::Compound;
 pub(super) struct Category {
     id: String,
     recipe_type: String,
-    icon: String,
-    secondary_icon: Option<String>,
+    icon: WireIconStack,
+    secondary_icon: Option<WireIconStack>,
     target_menu: String,
     book: RecipeBookTypeKey,
     search_group: String,
     displays: Vec<Entry>,
+}
+
+/// Stable wire form of a category tab icon: canonical item id, never a local slot.
+#[derive(mod_api::Wire)]
+struct WireIconStack {
+    item: mod_api::Identifier,
+    count: u32,
+    damage: Option<u32>,
+    components: Option<Compound>,
 }
 
 #[derive(mod_api::Wire)]
@@ -154,11 +163,54 @@ fn write_cells(out: &mut mod_api::wire::Writer, info: &PlacementInfo) {
     });
 }
 
-fn write_category_header(out: &mut mod_api::wire::Writer, category: &RecipeBookCategory) {
+fn icon_identifier(stack: &mod_api::ItemStack) -> Result<mod_api::Identifier, super::Refusal> {
+    let id = mod_api::__private::item_key_id(stack.item()).ok_or(super::Refusal::Invalid)?;
+    mod_api::Identifier::parse(id)
+        .ok()
+        .ok_or(super::Refusal::Invalid)
+}
+
+fn write_icon_stack(
+    out: &mut mod_api::wire::Writer,
+    item: &mod_api::Identifier,
+    stack: &mod_api::ItemStack,
+) {
+    out.record(|out| {
+        out.put(item);
+        out.put(&stack.count());
+        out.put(&stack.damage_component());
+        out.put_opt(stack.components().map(mod_api::Components::as_nbt));
+    });
+}
+
+fn resolve_category_icons(
+    category: &RecipeBookCategory,
+) -> Result<(mod_api::Identifier, Option<mod_api::Identifier>), super::Refusal> {
+    let primary = icon_identifier(&category.icon)?;
+    let secondary = category
+        .secondary_icon
+        .as_ref()
+        .map(icon_identifier)
+        .transpose()?;
+    Ok((primary, secondary))
+}
+
+fn write_category_header(
+    out: &mut mod_api::wire::Writer,
+    category: &RecipeBookCategory,
+    primary: &mod_api::Identifier,
+    secondary: Option<&mod_api::Identifier>,
+) {
     out.put(&category.id);
     out.put(&category.recipe_type);
-    out.put(&category.icon);
-    out.put(&category.secondary_icon);
+    write_icon_stack(out, primary, &category.icon);
+    match (secondary, &category.secondary_icon) {
+        (Some(item), Some(stack)) => {
+            out.put(&1u8);
+            write_icon_stack(out, item, stack);
+        }
+        _ => out.put(&0u8),
+    }
     out.put(&category.target_menu);
     out.put(&category.book);
     out.put(&category.search_group);
@@ -189,14 +241,15 @@ fn write_entry(
 pub(super) fn write_categories(
     out: &mut mod_api::wire::Writer,
     declarations: &[RecipeBookCategory],
-) {
+) -> Result<(), super::Refusal> {
     out.put_len(declarations.len());
     for category in declarations {
         if out.error().is_some() {
-            return;
+            return Ok(());
         }
+        let (primary, secondary) = resolve_category_icons(category)?;
         out.record(|out| {
-            write_category_header(out, category);
+            write_category_header(out, category, &primary, secondary.as_ref());
             out.put_len(category.displays.len());
             for entry in &category.displays {
                 if out.error().is_some() {
@@ -211,19 +264,21 @@ pub(super) fn write_categories(
             }
         });
     }
+    Ok(())
 }
 
 pub(super) fn write_borrowed_categories(
     out: &mut mod_api::wire::Writer,
     declarations: &[super::BorrowedCategory<'_>],
-) {
+) -> Result<(), super::Refusal> {
     out.put_len(declarations.len());
     for borrowed in declarations {
         if out.error().is_some() {
-            return;
+            return Ok(());
         }
+        let (primary, secondary) = resolve_category_icons(borrowed.category)?;
         out.record(|out| {
-            write_category_header(out, borrowed.category);
+            write_category_header(out, borrowed.category, &primary, secondary.as_ref());
             out.put_len(borrowed.displays.len());
             for entry in &borrowed.displays {
                 if out.error().is_some() {
@@ -233,6 +288,7 @@ pub(super) fn write_borrowed_categories(
             }
         });
     }
+    Ok(())
 }
 
 impl From<StaticIngredient> for Ingredient {
@@ -281,32 +337,52 @@ impl From<StaticIngredient> for Ingredient {
     }
 }
 
-impl From<Category> for RecipeBookCategory {
-    fn from(value: Category) -> Self {
-        Self {
-            id: value.id,
-            recipe_type: value.recipe_type,
-            icon: value.icon,
-            secondary_icon: value.secondary_icon,
-            target_menu: value.target_menu,
-            book: value.book,
-            search_group: value.search_group,
-            displays: value
-                .displays
-                .into_iter()
-                .map(|entry| RecipeBookDisplayEntry {
-                    recipe: entry.recipe,
-                    displays: entry.displays,
-                    placement: entry.placement.map(|info| PlacementInfo {
-                        cells: info
-                            .cells
-                            .into_iter()
-                            .map(|cell| cell.map(Into::into))
-                            .collect(),
-                        shape: info.shape,
-                    }),
-                })
-                .collect(),
+impl TryFrom<WireIconStack> for mod_api::ItemStack {
+    type Error = super::Refusal;
+    fn try_from(value: WireIconStack) -> Result<Self, Self::Error> {
+        let key = mod_api::__private::item_key_by_identifier(&value.item)
+            .ok_or(super::Refusal::Invalid)?;
+        let mut stack = mod_api::ItemStack::new(key, value.count).ok_or(super::Refusal::Invalid)?;
+        if let Some(damage) = value.damage {
+            stack.set_damage(damage);
         }
+        if let Some(components) = value.components {
+            stack
+                .set_components(components)
+                .map_err(|_| super::Refusal::Invalid)?;
+        }
+        Ok(stack)
+    }
+}
+
+impl TryFrom<Category> for RecipeBookCategory {
+    type Error = super::Refusal;
+    fn try_from(value: Category) -> Result<Self, Self::Error> {
+        let mut category = Self::new(
+            value.id,
+            value.recipe_type,
+            value.icon.try_into()?,
+            value.target_menu,
+            value.book,
+            value.search_group,
+        );
+        category.secondary_icon = value.secondary_icon.map(TryInto::try_into).transpose()?;
+        category.displays = value
+            .displays
+            .into_iter()
+            .map(|entry| RecipeBookDisplayEntry {
+                recipe: entry.recipe,
+                displays: entry.displays,
+                placement: entry.placement.map(|info| PlacementInfo {
+                    cells: info
+                        .cells
+                        .into_iter()
+                        .map(|cell| cell.map(Into::into))
+                        .collect(),
+                    shape: info.shape,
+                }),
+            })
+            .collect();
+        Ok(category)
     }
 }

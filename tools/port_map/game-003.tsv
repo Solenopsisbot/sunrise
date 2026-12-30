@@ -63,7 +63,7 @@ RandomSequences.createSequence	port	crates/sunrise-items/src/random_sequences.rs
 RandomSequences.DirtyMarkingRandomSource.nextInt	skip:java		marks the saved data dirty on each draw; Sunrise saves every sequence
 RandomSequences.DirtyMarkingRandomSource.equals	skip:java		wrapper equality
 RandomizableContainer.trySaveLootTable	port	crates/sunrise-game-data/src/block_entity_nbt.rs::Fields::loot_table	saves LootTable and a non-zero seed, no items
-SimpleContainer.getItem	port	crates/sunrise-world/src/simple_container.rs::SimpleContainer::get	library port; villager and piglin inventories are plain vectors
+SimpleContainer.getItem	port	crates/sunrise-world/src/simple_container.rs::SimpleContainer::get	library port; villager, piglin and pillager inventories are a CarrierInventory
 SimpleContainer.removeAllItems	port	crates/sunrise-world/src/simple_container.rs::SimpleContainer::remove_all
 SimpleContainer.removeItemNoUpdate	port	crates/sunrise-world/src/simple_container.rs::SimpleContainer::remove_no_update
 SimpleContainer.setItem	port	crates/sunrise-world/src/simple_container.rs::SimpleContainer::set

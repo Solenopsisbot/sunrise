@@ -1,0 +1,3 @@
+ids = ["hook:toast_add"]
+why = "#8088: toast_add exposes engine toast families and the submitting mod id plus optional ModToast.kind for mod requests."
+migrate = "Rebuild toast_add listeners against version 4. Engine toasts carry ToastSource::Engine(kind); requests submitted through ClientHost::add_toast carry ToastSource::Mod { mod_id, kind }. Match both the mod id and optional kind token when filtering a particular mod toast."

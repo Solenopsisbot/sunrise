@@ -2,7 +2,7 @@ use crate::game::global_loot_modifiers::root_caps;
 use crate::game::location_world::LevelLocation;
 use crate::game::native_hooks::EntityRef;
 use crate::game::native_hooks::fire::EnchantedBlockLootCall;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use sunrise_core::biome::BiomeZoom;
 use sunrise_core::equipment_slot::EquipmentSlot;
 use sunrise_core::geometry::Vec3;
@@ -51,21 +51,51 @@ pub enum LootTarget {
     Boat(u32),
 }
 
-/// Consume the sole block-owned marker before any callback or inventory mutation.
+/// Consume the sole block-owned marker before any callback or inventory mutation, marking nothing unsaved.
 pub fn take_block_pending(world: &mut World, key: (i32, i32, i32)) -> Option<PendingContainerLoot> {
+    let chunk_key = (key.0 >> 4, key.2 >> 4);
     if !world.block_entities.contains_key(&key)
         || !world
             .chunks
-            .get(&(key.0 >> 4, key.2 >> 4))
+            .get(&chunk_key)
             .and_then(|c| c.saved.as_ref())
             .is_some_and(|s| s.pending_loot.contains_key(&key))
     {
         return None;
     }
-    let mut pending = None;
-    world.with_chunk_extras(key, |extras| pending = extras.pending_loot.remove(&key));
-    world.modified.insert((key.0 >> 4, key.2 >> 4));
-    pending
+    let chunk = Arc::make_mut(world.chunks.get_mut(&chunk_key)?);
+    Arc::make_mut(chunk.saved.as_mut()?)
+        .pending_loot
+        .remove(&key)
+}
+
+/// [`take_block_pending`] for a `LootTable.fill`, whose `setItem` calls mark the chunk unsaved unless silent.
+pub fn take_block_roll(
+    world: &mut World,
+    facts: &sunrise_items::blocks::BlockFacts,
+    key: (i32, i32, i32),
+) -> Option<PendingContainerLoot> {
+    let pending = take_block_pending(world, key)?;
+    if !silent_set_item(world, facts, key) {
+        world.modified.insert((key.0 >> 4, key.2 >> 4));
+    }
+    Some(pending)
+}
+
+/// Whether `setItem` at `key` leaves out `setChanged()`: `HopperBlockEntity`'s, or a mod container's declared so.
+pub fn silent_set_item(
+    world: &World,
+    facts: &sunrise_items::blocks::BlockFacts,
+    key: (i32, i32, i32),
+) -> bool {
+    let state = world.block(key.0, key.1, key.2);
+    match world.block_entities.mod_container(state.0) {
+        Some(container) => container.silent_set_item,
+        None => {
+            sunrise_game_data::block_entity_types::factory_block(&facts.get(state).name)
+                == "minecraft:hopper"
+        }
+    }
 }
 
 pub fn mixed_state_dropped(entity: &BlockEntity) -> bool {
@@ -1124,7 +1154,7 @@ impl super::GameLevel<'_> {
         let LootTarget::Block(key) = target else {
             unreachable!("level inventory access")
         };
-        let Some(pending) = take_block_pending(self.world, key) else {
+        let Some(pending) = take_block_roll(self.world, self.facts, key) else {
             return;
         };
         let Some(entity) = self.world.block_entities.get(&key) else {

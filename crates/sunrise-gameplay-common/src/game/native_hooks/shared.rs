@@ -286,6 +286,9 @@ impl mod_api::__private::DamageContainerBackend for LiveDamageContainer<'_> {
     fn set_post_attack_invulnerability_ticks(&mut self, value: i32) {
         self.0.record_post_attack_invulnerability_ticks(value);
     }
+    fn set_should_cause_side_effects(&mut self, value: bool) {
+        self.0.record_should_cause_side_effects(value);
+    }
     fn add_reduction_modifier(
         &mut self,
         reduction: mod_api::Reduction,
@@ -487,6 +490,21 @@ pub const DAMAGE_HOOKS: DamageHooks = DamageHooks {
     shield: Some(shield_block),
     accepted: Some(crate::game::native_hooks::living_death::capture_hit),
 };
+fn with_contact_host<R>(
+    level: sunrise_sim::block_contact::StepLevel<'_, '_>,
+    f: impl FnOnce(mod_api::LevelRandomSide<'_>) -> R,
+) -> R {
+    use sunrise_sim::block_contact::StepLevel;
+    match level {
+        StepLevel::Server(level) => f(mod_api::LevelRandomSide::Server(&mut HitLevel(
+            level.reborrow(),
+        ))),
+        StepLevel::Client(level) => f(mod_api::LevelRandomSide::Client(
+            &crate::game::native_surface::FrictionView(level, None),
+        )),
+    }
+}
+
 /// The contacts of a simulating entity with a block, as the simulation's own code (client-lib)
 /// reports them.
 pub const BLOCK_CONTACT_HOOKS: sunrise_sim::block_contact::Hooks =
@@ -496,17 +514,9 @@ pub const BLOCK_CONTACT_HOOKS: sunrise_sim::block_contact::Hooks =
         },
         step_on: |level, step, movement| {
             use self::bounce_restitution::StepOnView;
-            use sunrise_sim::block_contact::StepLevel;
-            match level {
-                StepLevel::Server(level) => StepOnView(mod_api::LevelRandomSide::Server(
-                    &mut HitLevel(level.reborrow()),
-                ))
-                .native_step_on(step, movement),
-                StepLevel::Client(level) => StepOnView(mod_api::LevelRandomSide::Client(
-                    &crate::game::native_surface::FrictionView(level, None),
-                ))
-                .native_step_on(step, movement),
-            }
+            with_contact_host(level, |host| {
+                StepOnView(host).native_step_on(step, movement)
+            })
         },
         any_inside: || mod_api::__private::has_scoped_hook(mod_api::HookId::EntityInside),
         inside_listens: |state| {
@@ -539,6 +549,26 @@ pub const BLOCK_CONTACT_HOOKS: sunrise_sim::block_contact::Hooks =
                     effects,
                 },
             );
+        },
+        any_fluid_inside: || {
+            mod_api::__private::has_scoped_hook(mod_api::HookId::FluidEntityInside)
+        },
+        fluid_inside_listens: |fluid| {
+            mod_api::__private::fluid_listens(mod_api::HookId::FluidEntityInside, fluid)
+        },
+        fluid_inside_fire: |level, dimension, fluid, effects| {
+            with_contact_host(level, |host| {
+                fluid_entity_inside::FluidInsideLevel(host).native_fluid_entity_inside(
+                    crate::game::native_hooks::fire::FluidEntityInsideCall {
+                        dimension,
+                        entity: fluid.entity,
+                        kind: fluid.kind,
+                        fluid: fluid.fluid,
+                        pos: fluid.position,
+                        effects,
+                    },
+                )
+            });
         },
         state_to_api: |id| id.try_into_api().ok(),
         state_to_engine: |state| state.try_into_engine(&()).ok(),
@@ -584,13 +614,12 @@ pub fn mod_particles_ok(
     options: &ParticleOptions,
     state: Option<BlockStateId>,
     state_ok: impl Fn(BlockStateId) -> bool,
+    items: &sunrise_items::items::Items,
     positions: &[[f64; 3]],
     spread: [f64; 3],
     speed: f64,
 ) -> bool {
     use ParticleType as T;
-    // A native mod's own type: the name has to be namespaced, and a client
-    // draws it only when its pack has the sprite set.
     if let Some(name) = &options.mod_particle {
         let namespaced = name
             .split_once(':')
@@ -598,6 +627,12 @@ pub fn mod_particles_ok(
         if !namespaced {
             return false;
         }
+    }
+    if let Some(value) = &options.typed_particle
+        && let Some(stack) = mod_api::__private::item_stack_of(value)
+        && stack.try_into_engine(items).is_err()
+    {
+        return false;
     }
     let supported = match options.ty {
         T::Block | T::BlockMarker | T::FallingDust | T::DustPillar | T::BlockCrumble => {
@@ -894,7 +929,7 @@ pub trait SharedGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         }
         let registry = self.pack.assets.registry;
         let mut blocks = FxHashMap::default(); // LOOKUP
-        let states = (0..registry.len() as u32)
+        let stateful: Vec<bool> = (0..registry.len() as u32)
             .map(|id| {
                 let Some(state) = registry.state(BlockStateId(id)) else {
                     return false;
@@ -909,11 +944,25 @@ pub trait SharedGameExt1<'__sg>: crate::game::SideGame<'__sg> {
                 })
             })
             .collect();
+        let mut stock = FxHashMap::default(); // LOOKUP
+        let entityless = (0..registry.len() as u32)
+            .map(|id| {
+                registry.state(BlockStateId(id)).is_some_and(|state| {
+                    let name = state.name.as_str();
+                    !stateful[id as usize]
+                        && name.starts_with("minecraft:")
+                        && *stock.entry(name).or_insert_with(|| {
+                            sunrise_game_data::block_entity_types::type_for(name).is_none()
+                                && BlockEntity::for_block(name).is_none()
+                        })
+                })
+            })
+            .collect();
         lp.common
             .lv
             .world
             .block_entities
-            .set_stateful_entities(states);
+            .set_entity_states(stateful, entityless);
     }
     /// Create a block entity from an actual state using the level's creation hook.
     fn new_block_entity_for_state(
@@ -921,6 +970,11 @@ pub trait SharedGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         lp: &mut crate::game::Turn<Self::TurnSide>,
         state: BlockStateId,
     ) -> Option<BlockEntity> {
+        self.ensure_stateful_entity_table(lp);
+        // Most blocks: nothing to ask, so no level to build.
+        if lp.common.lv.world.block_entities.entityless(state.0) {
+            return None;
+        }
         self.with_level(lp, |_, level, _| level.new_block_entity_for_state(state))
     }
     /// Fill any missing or unreadable side of a loaded content sign from its declared

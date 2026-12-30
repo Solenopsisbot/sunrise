@@ -25,7 +25,7 @@ fn each_loaded_pick_is_told_to_the_block_parts_after_its_vanilla_effects() {
     let assets = crate::assets::Assets::load(&root).unwrap();
     let facts = BlockFacts::load(&root, assets.registry).unwrap();
     let collision = crate::collisions::load(&root, assets.registry).unwrap();
-    let tables = AnimateTables::load(&root, assets.registry).unwrap();
+    let tables = AnimateTables::load(&root, assets.registry, &assets.block_tags).unwrap();
     let biomes = Biomes::load(&sunrise_assets::resource_source::ResourceRoot::directory(
         root.clone(),
     ))

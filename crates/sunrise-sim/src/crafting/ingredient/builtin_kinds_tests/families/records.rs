@@ -74,10 +74,14 @@ fn container_loot_component_recipe_decodes_validates_and_matches() {
             let shown = ingredient.shown.as_ref().unwrap()[0].data().unwrap();
             assert_eq!(
                 shown.other("minecraft:container_loot"),
-                Some(&Tag::compound([
-                    ("loot_table", Tag::String(table.into())),
-                    ("seed", Tag::Long(seed)),
-                ]))
+                Some(&Tag::compound(
+                    [
+                        ("loot_table", Tag::String(table.into())),
+                        ("seed", Tag::Long(seed)),
+                    ]
+                    .into_iter()
+                    .filter(|(_, value)| value != &Tag::Long(0))
+                ))
             );
             let mut stack = ItemStack::new("minecraft:stick", 1);
             stack.data_mut().set_loot_component(

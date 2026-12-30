@@ -1,7 +1,6 @@
-//! Regression tests for #5370: mod `RenderLevelStage` world draws (`WorldPrimitives`)
-//! inside an active shader pack (`AfterOpaqueBlocks` against `colortex0` + `depthtex0`
-//! before `final`) and post-pack consumers depth-testing against the exported reversed-Z
-//! `world_depth` after `final`.
+//! Shader-pack fixtures for world depth and mod draws. The `AfterOpaqueBlocks` fixture invokes
+//! the `PackPost` boundary callback directly; the composite fixture manually draws a broad
+//! prepared `ModPipelines` stage range from `CustomGeometry`.
 use super::depth_test::{Gpu, SIZE, VERTEX, fixture_frame};
 use super::*;
 use crate::gfx::Vertex;
@@ -604,12 +603,13 @@ fn pack_boundaries_fire_in_order_and_draw_pack_custom_depth_tests_mod_pipelines(
     read.unmap();
 }
 
-/// §3a design test: with a pack that draws terrain and a composite pass that inverts colour, a
-/// mod GLSL pipeline quad submitted at `AfterOpaqueBlocks` draws once at `CustomGeometry`
-/// (before the pack's composite chain) and is inverted by the composite pass.
+/// With a pack that draws terrain and a composite pass that inverts colour, this fixture submits
+/// an `AfterOpaqueBlocks` run and manually draws the broad `0..=STAGE_CUSTOM_GEOMETRY` range from
+/// the `CustomGeometry` callback. The pixel assertion checks that the run reaches the composite;
+/// production selection at the `AfterOpaqueBlocks` boundary is not exercised.
 #[test]
 #[ignore = "daily"]
-fn pack_composite_inverts_mod_glsl_quad_drawn_once_after_opaque_blocks() {
+fn pack_composite_inverts_mod_run_from_manual_stage_range_at_custom_geometry() {
     use crate::gfx::mod_pipelines::{Batch as PipelineBatch, PipelineRun, PipelineVertex};
     use crate::mod_pipelines::Pipelines;
     use mod_api::{Identifier, PipelineBlend, RenderPipeline, WorldDepth};
@@ -652,8 +652,8 @@ fn pack_composite_inverts_mod_glsl_quad_drawn_once_after_opaque_blocks() {
         read,
     } = stage_fixture(files);
 
-    // Additive red (100, 0, 0) quad: drawn once over black gives (100, 0, 0), inverted by
-    // composite to (155, 255, 255); drawn twice would give (200, 0, 0) -> (55, 255, 255).
+    // The fixture clears to (16, 16, 16): adding red (100, 0, 0) gives (116, 16, 16), which
+    // composite maps to (139, 239, 239). A second draw would give (216, 16, 16) -> (39, 239, 239).
     let id = Identifier::parse("test:after_opaque_mod").unwrap();
     let shader = Identifier::parse("test:core/after_opaque_mod").unwrap();
     let registered = [
@@ -675,9 +675,6 @@ fn pack_composite_inverts_mod_glsl_quad_drawn_once_after_opaque_blocks() {
     let mut primitives = WorldPrimitives::new(&gpu.device, (T::Rgba8Unorm, false));
     primitives.pipelines.build(&gpu.device, &set, None).unwrap();
 
-    // Additive red (100, 0, 0) quad over `gpu.clear`'s (16, 16, 16) background: drawn once
-    // before composite gives (116, 16, 16), inverted to (139, 239, 239). Drawn twice would give
-    // (216, 16, 16) -> (39, 239, 239); drawn after composite would not be inverted.
     let quad_color = rgba([100, 0, 0]);
     let pipe_verts: Vec<PipelineVertex> = [[0.0f32, -1.0], [0.0, 1.0], [0.5, 1.0], [0.5, -1.0]]
         .into_iter()
@@ -759,7 +756,10 @@ fn pack_composite_inverts_mod_glsl_quad_drawn_once_after_opaque_blocks() {
         super::super::in_flight::poll_live,
     )
     .unwrap();
-    assert_eq!(draw_count, 1, "mod quad must draw once before composite");
+    assert_eq!(
+        draw_count, 1,
+        "custom geometry callback must run once before composite"
+    );
 
     encoder.copy_texture_to_buffer(
         screen.texture().as_image_copy(),
@@ -799,7 +799,7 @@ fn pack_composite_inverts_mod_glsl_quad_drawn_once_after_opaque_blocks() {
     assert_eq!(
         sample(10, 8),
         [139, 239, 239],
-        "AfterOpaqueBlocks mod quad must draw once before composite over (16,16,16) and invert to (139,239,239)"
+        "manually prepared mod run must draw once before composite over (16,16,16) and invert to (139,239,239)"
     );
     drop(mapped);
     read.unmap();

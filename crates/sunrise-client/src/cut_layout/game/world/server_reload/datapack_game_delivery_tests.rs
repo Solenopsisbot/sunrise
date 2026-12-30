@@ -113,7 +113,7 @@ fn datapack_game_reload_delivers_only_successful_generations_and_disconnects_ref
                     Some(&DatapackValue::Int(9))
                 );
                 write(&entry, "{broken");
-                assert!(!game.run_command(lp, "reload"));
+                assert!(game.reload_refused_by(lp, "reload"));
                 assert_eq!(
                     apply_packets(&rx, &mut datapacks),
                     0,

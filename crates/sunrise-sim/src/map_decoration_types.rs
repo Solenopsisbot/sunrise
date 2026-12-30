@@ -81,6 +81,11 @@ impl MapDecorationTypes {
         types
     }
 
+    /// The ids of the registered types, in no set order.
+    pub fn ids(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.by_id.keys().copied() // ORDER-FREE: the one caller sorts them
+    }
+
     /// The sprite of the type `id` (`mymod:treasure`).
     pub fn sprite(&self, id: &str) -> Option<&'static str> {
         self.by_id.get(id).map(|e| e.sprite)

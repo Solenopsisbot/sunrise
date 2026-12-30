@@ -481,8 +481,6 @@ pub(crate) mod tests {
         with_game(|game| {
             game.with_turn(|game, lp| {
                 let (villager, _rx, first) = open_trade(game, lp, 3);
-                let before = game.lan_trade_session(lp, 12).unwrap().sequences.len();
-                assert_eq!(before, 2, "levels 4 and 5 were lent");
                 assert!(villager.set_level(
                     &mut sunrise_gameplay::game::server_side::ServerAt { g: game, lp },
                     1
@@ -491,7 +489,6 @@ pub(crate) mod tests {
                     &mut sunrise_gameplay::game::server_side::ServerAt { g: game, lp },
                     5
                 ));
-                assert_eq!(game.lan_trade_session(lp, 12).unwrap().sequences.len(), 4);
                 // The trade makes 12 experience: past level 1's 10, so level 2 is rolled.
                 let mut gm = game
                     .guest_menus_mut(lp, 12)
@@ -500,10 +497,13 @@ pub(crate) mod tests {
                     .take()
                     .unwrap();
                 let items = game.items();
+                let loot =
+                    merchant::DetachedLoot::new(items, &game.stations().trades, [0.0; 3]).unwrap();
                 let trade_env = merchant::TradeEnv {
                     trades: &game.stations().trades,
                     enchantments: &game.stations().enchantments,
-                    maps: None,
+                    loot: &loot,
+                    sequences: &|id| game.server.rand_sequences.peek(id, 0),
                 };
                 let session = &mut gm.merchant.session;
                 session.origin = [0.0; 3];
@@ -515,7 +515,7 @@ pub(crate) mod tests {
                     .unwrap()
                     .merchant
                     .restore(Some(gm));
-                // Level 7: nothing more to lend, and no further level-up.
+                // Level 7: no further level-up.
                 assert!(villager.set_level(
                     &mut sunrise_gameplay::game::server_side::ServerAt { g: game, lp },
                     7
@@ -527,7 +527,6 @@ pub(crate) mod tests {
                     }),
                     Some(7)
                 );
-                assert!(game.lan_trade_session(lp, 12).unwrap().sequences.is_empty());
                 assert!(villager.set_level(
                     &mut sunrise_gameplay::game::server_side::ServerAt { g: game, lp },
                     i32::MAX
@@ -539,7 +538,6 @@ pub(crate) mod tests {
                     }),
                     Some(i32::MAX)
                 );
-                assert!(game.lan_trade_session(lp, 12).unwrap().sequences.is_empty());
             });
         });
     }

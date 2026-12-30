@@ -88,7 +88,7 @@ impl RegisterBlockStateModelsEvent<'_> {
     {
         self.definitions.push(BlockStateDefinitionRegistration {
             id,
-            provider: BlockStateProvider::Definition(Arc::new(provider)),
+            provider: BlockStateDefinitionProvider::Definition(Arc::new(provider)),
         });
     }
 
@@ -107,7 +107,7 @@ impl RegisterBlockStateModelsEvent<'_> {
     {
         self.definitions.push(BlockStateDefinitionRegistration {
             id,
-            provider: BlockStateProvider::ModelProperty(Arc::new(value)),
+            provider: BlockStateDefinitionProvider::ModelProperty(Arc::new(value)),
         });
     }
 }
@@ -121,7 +121,7 @@ pub struct BlockStateDefinitionRegistration {
     /// The block-state definition type or block model property identifier.
     pub id: Identifier,
     /// What the identifier names and the callback behind it.
-    pub provider: BlockStateProvider,
+    pub provider: BlockStateDefinitionProvider,
 }
 
 /// The callback a [`BlockStateDefinitionRegistration`] binds.
@@ -129,7 +129,7 @@ pub struct BlockStateDefinitionRegistration {
 // hidden: retained registration staging belongs to the game
 #[doc(hidden)]
 #[non_exhaustive]
-pub enum BlockStateProvider {
+pub enum BlockStateDefinitionProvider {
     /// The provider invoked when a blockstate file names the definition type.
     Definition(Arc<BlockStateDefinitionFn>),
     /// The value of a block model property blockstate selects read.

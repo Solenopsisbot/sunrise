@@ -5,7 +5,7 @@ use crate::game::minecarts_server::CartHit;
 use sunrise_core::{geometry::Vec3, random::RandomSource};
 use sunrise_game_data::sound_source::BLOCKS;
 use sunrise_gameplay_common::game::minecarts::{
-    CART_KEY_Y, CartKind, Minecart, TNT_PRIME_EVENT, cart_is_destroyed, display_offset,
+    CART_KEY_Y, CartKind, CartType, Minecart, TNT_PRIME_EVENT, cart_is_destroyed, display_offset,
 };
 use sunrise_gameplay_common::game::resident_memory::{
     is_destroying_vehicle, is_preparing_vehicle_removal,
@@ -337,23 +337,30 @@ impl ServerGame<'_> {
     }
 
     /// `VehicleEntity.destroy(level, dropItem)`: the cart's item, carrying the
-    /// vehicle's `CustomName` as `DataComponents.CUSTOM_NAME`.
+    /// vehicle's `CustomName` as `DataComponents.CUSTOM_NAME`, a `§` in it still plain text.
     pub(in crate::game) fn cart_drop(
         &self,
         lp: &crate::game::server_side::ServerTurn,
-        kind: CartKind,
+        cart: CartType,
         id: u32,
     ) -> ItemStack {
-        let mut stack = ItemStack::new(kind.item(), 1);
+        self.vehicle_drop(lp, cart.drop_item(), id)
+    }
+
+    /// `item` with the custom name of the vehicle `id`, a cart or a boat.
+    pub(in crate::game) fn vehicle_drop(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        item: &str,
+        id: u32,
+    ) -> ItemStack {
+        let mut stack = ItemStack::new(item, 1);
         if let Some(name) = self
             .common
             .persist_raw(&lp.common, id)
             .and_then(|raw| raw.get("CustomName"))
         {
-            let text = sunrise_sim::entity_nbt::name_text(name);
-            stack.data_mut().custom_name = Some(sunrise_game_data::scoreboard::component_tag(
-                &text.component(),
-            ));
+            stack.data_mut().custom_name = Some(item_name(name));
         }
         stack
     }
@@ -391,11 +398,12 @@ impl ServerGame<'_> {
         {
             return false;
         }
-        let Some(kind) = lp.common.lv.bodies.carts.get(key).map(|c| c.kind) else {
+        let Some(cart) = lp.common.lv.bodies.carts.get(key).map(|c| c.cart_type()) else {
             return false;
         };
+        let kind = cart.kind;
         let mut cancel = false;
-        self.native_vehicle_damage(lp, kind.id(), &mut damage, &mut cancel);
+        self.native_vehicle_damage(lp, cart.id(), &mut damage, &mut cancel);
         if cancel {
             return false;
         }
@@ -456,7 +464,7 @@ impl ServerGame<'_> {
                     }
                 });
             } else {
-                self.native_vehicle_destroy(lp, kind.id(), at);
+                self.native_vehicle_destroy(lp, cart.id(), at);
                 if !lp.common.lv.bodies.carts.contains(key)
                     || lp.common.lv.persist.contains_removal(&target)
                 {
@@ -465,6 +473,8 @@ impl ServerGame<'_> {
                 let Some(slots) = lp.common.lv.bodies.carts.get(key).map(|c| c.items.len()) else {
                     return true;
                 };
+                // The name goes with the row the kill takes.
+                let drop = self.cart_drop(lp, cart, id);
                 let _save_lease = SaveGateLease::enter();
                 if self.kill_vehicle_object(lp, target) && !creative {
                     self.entity_killed_event(lp, at, false);
@@ -474,7 +484,7 @@ impl ServerGame<'_> {
                         .rules
                         .bool_at(sunrise_game_data::gamerules::vanilla::ENTITY_DROPS)
                     {
-                        self.spawn_item_own(lp, self.cart_drop(lp, kind, id), at, 10);
+                        self.spawn_item_own(lp, drop, at, 10);
                         self.drop_vehicle_contents(lp, at, &vec![None; slots]);
                         // ...and angers the piglins that see the player who broke it.
                         self.cart_destroy_angers(lp, hit, kind);
@@ -486,4 +496,37 @@ impl ServerGame<'_> {
     }
 }
 
+/// A vehicle's name as the item it drops holds it: written out again by the component's codec, or as it
+/// was when that refuses it.
+fn item_name(name: &sunrise_core::nbt::Tag) -> sunrise_core::nbt::Tag {
+    sunrise_world::component_value::source::recoded_component_tag("minecraft:custom_name", name)
+        .unwrap_or_else(|error| {
+            log::warn!("The name of a broken vehicle is not a text component: {error}");
+            name.clone()
+        })
+}
+
 use sunrise_gameplay_common::game::minecarts::CartDismountGameExt as _;
+
+#[cfg(test)]
+mod name_tests {
+    use super::item_name;
+    use sunrise_core::nbt::{Tag, parse_snbt};
+
+    #[test]
+    fn a_vehicles_name_keeps_its_style_and_the_types_of_its_numbers() {
+        let read = |snbt: &str| parse_snbt(snbt).unwrap().0;
+        for same in [
+            r#"{text:"Fer",color:"red",italic:0b,extra:[{text:"ry",bold:1b}]}"#,
+            r#"{translate:"%s %s %s",with:[5b,7L,1.5d]}"#,
+        ] {
+            assert_eq!(item_name(&read(same)), read(same), "{same}");
+        }
+        assert_eq!(
+            item_name(&read(r#"{text:"Ferry"}"#)),
+            Tag::String("Ferry".into())
+        );
+        // Not a text: kept as it is.
+        assert_eq!(item_name(&read("{colour:3}")), read("{colour:3}"));
+    }
+}

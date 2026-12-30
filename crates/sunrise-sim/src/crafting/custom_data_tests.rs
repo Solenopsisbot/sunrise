@@ -159,7 +159,7 @@ fn custom_ingredient_scalars_reach_hook_with_narrowest_width() {
             else {
                 panic!("expected decoded stonecutting recipe");
             };
-            assert_eq!(cut.input.order, ["minecraft:emerald"]);
+            assert_eq!(*cut.input.order, ["minecraft:emerald"]);
         },
     );
 }
@@ -245,8 +245,8 @@ fn vanilla_recipe_corpus_preserves_ingredient_membership_and_order() {
                 }
             }
             let parsed = super::Ingredient::parse(source, &items).unwrap();
-            assert_eq!(parsed.order, expected, "{}", entry.path().display());
-            assert_eq!(parsed.items, expected.into_iter().collect());
+            assert_eq!(*parsed.order, expected, "{}", entry.path().display());
+            assert_eq!(*parsed.items, expected.into_iter().collect());
             assert!(parsed.children.is_none());
             assert!(parsed.custom.is_none());
             checked += 1;

@@ -1,0 +1,6 @@
+sunrise-client cut_layout::game::server_side::commands::terrain_cmds::entity_slot_tests::a_carriers_stacks_stay_in_their_slots lib daily resources
+sunrise-client cut_layout::game::server_side::commands::terrain_cmds::entity_slot_tests::commands_pass_over_the_slots_a_mob_does_not_have lib daily resources
+sunrise-client cut_layout::game::server_side::commands::terrain_cmds::entity_slot_tests::commands_reach_a_mobs_inventory_slots lib daily resources
+sunrise-client cut_layout::game::server_side::commands::terrain_cmds::entity_slot_tests::commands_reach_a_players_crafting_grid lib daily resources
+sunrise-client cut_layout::game::server_side::commands::terrain_cmds::entity_slot_tests::commands_reach_a_players_cursor lib daily resources
+sunrise-client cut_layout::game::server_side::commands::terrain_cmds::entity_slot_tests::the_horse_chest_slot_puts_a_chest_on_and_takes_it_off lib daily resources

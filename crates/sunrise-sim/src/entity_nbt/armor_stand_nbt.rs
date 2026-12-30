@@ -306,7 +306,10 @@ fn normalize_pitch(pitch: f32) -> f32 {
 }
 
 /// The stand body, its position, loaded motion, normalized rotation and fall distance.
-pub fn armor_stand_from_nbt(tag: &Tag) -> Option<(ArmorStand, Vec3, Vec3, [f32; 2], f64)> {
+pub fn armor_stand_from_nbt(
+    tag: &Tag,
+    items: &crate::items::Items,
+) -> Option<(ArmorStand, Vec3, Vec3, [f32; 2], f64)> {
     let rot = rotation(tag);
     let at = position(tag)?;
     let Tag::Compound(saved) = tag else {
@@ -332,7 +335,7 @@ pub fn armor_stand_from_nbt(tag: &Tag) -> Option<(ArmorStand, Vec3, Vec3, [f32; 
     a.air = number(tag.get("Air")).map_or(300, |v| v as i32);
     a.name_visible = flag(tag, "CustomNameVisible");
     if let Some(eq) = tag.get("equipment") {
-        a.equipment = sunrise_items::equipment::Equipment::read(eq);
+        a.equipment = sunrise_items::equipment::Equipment::read(eq, items);
     }
     a.live.load(tag.get("attributes"), |_| true);
     a.no_gravity = flag(tag, "NoGravity");

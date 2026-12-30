@@ -7,6 +7,7 @@ use sunrise_core::random::{EntityRandom, LegacyRandom};
 use sunrise_gameplay::game::server_side::entity_io::admit_loaded_body;
 use sunrise_gameplay::game::server_side::fishing::WARNED_TABLES;
 use sunrise_gameplay_common::game::fishing_common::{Hook, State, bounds};
+use sunrise_gameplay_common::game::primary_items::PrimaryItemsGameExt1 as _;
 use sunrise_items::items::ItemStack;
 // Included as fishing's child so fixtures can construct its private hook state.
 use std::collections::{HashMap, HashSet};
@@ -106,17 +107,19 @@ fn caster(
         .world
         .chunks
         .insert((0, 0), Arc::new(sunrise_level::chunk::Chunk::empty(0, 0)));
-    lp.common.pl.player.set_live(PlayerMotion::new(
-        game.motion,
-        Vec3::new(FEET[0], FEET[1], FEET[2]),
-    ));
+    game.hold_console_body(
+        lp,
+        Box::new(PlayerMotion::new(
+            game.motion,
+            Vec3::new(FEET[0], FEET[1], FEET[2]),
+        )),
+    );
     lp.common.pl.inventory[lp.common.pl.selected] =
         Some(ItemStack::new("minecraft:fishing_rod", 1));
-    game.server.players.forged_actor().uuid = Some(7);
-    game.server.players.forged_actor().entity = Some(20);
+    sunrise_gameplay::game::native_entity_refs::tests::bind_local_player(game, lp, 20, 7);
     reload_loot(game, &[]);
 }
-/// The catalog's rows and permissive entries, as `CatalogSources` in sunrise-items binds vanilla tables.
+/// The catalog rows and permissive entries used when binding the test loot tables.
 struct CatalogSources {
     rows: [HashMap<String, u32>; 4],
     block_tags: HashSet<String>,
@@ -265,10 +268,8 @@ fn reel_in(
         (base.id.get(), base.position())
     };
     for _ in 0..times {
-        let mut hook = lp.common.lv.bodies.hooks.remove(key).unwrap();
-        hook.nibble = 1;
-        game.retrieve_hook_extracted(lp, &rod, &hook, key, id, pos);
-        lp.common.lv.bodies.hooks.insert(key, hook);
+        lp.common.lv.bodies.hooks.get_mut(key).unwrap().nibble = 1;
+        game.reel_in_hook(lp, &rod, key, id, pos);
     }
 }
 fn bobber_y(
@@ -419,15 +420,36 @@ fn reload_loot(
     files: &[(String, Vec<Vec<u8>>)],
 ) {
     let sources = CatalogSources::of(game.res.items());
-    let loot = sunrise_world::loot::LootData::load(
-        &game.options.resources,
-        &sunrise_world::loot::PackOverlay::new(files),
-        game.res.item_defaults(),
-        |_| {},
-        &sources,
-    )
-    .unwrap();
-    game.server.server_loot.0.set(Some(Arc::new(loot)));
+    let loot = Arc::new(
+        sunrise_world::loot::LootData::load(
+            &game.options.resources,
+            &sunrise_world::loot::PackOverlay::new(files),
+            game.res.item_defaults(),
+            |_| {},
+            &sources,
+        )
+        .unwrap(),
+    );
+    let mut items = game.res.items().clone();
+    items.set_loot_generation(loot.generation_arc());
+    game.common.server_items = Some(Arc::new(items));
+    game.copy_loot_enchantment_answers(&loot);
+    game.server.server_loot.0.set(Some(loot));
+}
+
+fn reload_loot_with_deterministic_fishing(
+    game: &mut sunrise_gameplay::game::ServerGame<'_>,
+    files: &[(String, Vec<Vec<u8>>)],
+) {
+    let mut overlay = vec![(
+        "loot_table/minecraft:gameplay/fishing".to_owned(),
+        vec![
+            br#"{"type":"minecraft:fishing","pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:cod"}]}]}"#
+                .to_vec(),
+        ],
+    )];
+    overlay.extend_from_slice(files);
+    reload_loot(game, &overlay);
 }
 
 /// The catch rolls the tables loaded when the bobber is reeled in, not those it floated with.
@@ -460,11 +482,21 @@ fn a_reload_removes_or_adds_the_mediums_table_under_a_floating_bobber() {
                 for added in [false, true] {
                     let (floats, caught_with): (&[_], &[_]) =
                         if added { (&[], &pool) } else { (&pool, &[]) };
-                    reload_loot(game, floats);
+                    reload_loot_with_deterministic_fishing(game, floats);
                     cast(game, lp, 90);
                     assert_eq!(status(game, lp)["state"], "Bobbing");
-                    reload_loot(game, caught_with);
-                    // The medium is asked again before the rod is used.
+                    assert_eq!(
+                        status(game, lp)["loot_table"],
+                        if added { "minecraft:gameplay/fishing" } else { "medium:pool" }
+                    );
+                    reload_loot_with_deterministic_fishing(game, caught_with);
+                    let asks = medium.lock().unwrap().asks;
+                    assert_eq!(
+                        status(game, lp)["loot_table"],
+                        if added { "medium:pool" } else { "minecraft:gameplay/fishing" }
+                    );
+                    assert_eq!(medium.lock().unwrap().asks, asks);
+                    // The medium is asked again on the next tick before the rod is used.
                     game.tick_entities_walk(lp, true).unwrap();
                     let before = item_keys(lp);
                     reel_in(game, lp, 1);

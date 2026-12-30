@@ -388,6 +388,86 @@ impl DirectEntity {
         self == Self::LargeFireball
     }
 }
+/// Non-player identity retained even after a projectile or blast source leaves the level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DamageEntity {
+    pub id: i32,
+    pub uuid: [i32; 4],
+    pub kind: mod_api::EntityTypeKey,
+    pub position: sunrise_core::geometry::Vec3,
+}
+
+impl From<&crate::store::base::EntityBase> for DamageEntity {
+    fn from(base: &crate::store::base::EntityBase) -> Self {
+        Self {
+            id: base.id.wire(),
+            uuid: base.uuid,
+            kind: base.kind,
+            position: base.position(),
+        }
+    }
+}
+
+/// The two roles of a resolved DamageSource. A zero id means that role was absent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlowSource {
+    pub causing: i32,
+    pub direct: i32,
+    pub cause_entity: Option<DamageEntity>,
+    pub direct_entity: Option<DamageEntity>,
+}
+
+/// A successful hit and its source are replaced as a unit, independently of hook subscriptions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CommittedBlow {
+    pub damage: Damage,
+    pub tick: i64,
+    pub source: Option<BlowSource>,
+}
+
+impl CommittedBlow {
+    /// Resolve only the entities named by this damage factory, once per distinct id.
+    pub fn capture(
+        damage: Damage,
+        tick: i64,
+        attack: &Attack,
+        lookup: impl Fn(mod_api::EntityId) -> Option<DamageEntity>,
+    ) -> Self {
+        let hit = mob_source(&damage, attack);
+        let resolve = |id: i32| {
+            let wire = mod_api::EntityId::from_wire(id)?;
+            attack
+                .removed_direct
+                .filter(|entity| entity.id == id)
+                .or_else(|| lookup(wire))
+        };
+        let cause_entity = resolve(hit.causing);
+        let direct_entity = if hit.direct == hit.causing {
+            cause_entity
+        } else {
+            resolve(hit.direct)
+        };
+        CommittedBlow {
+            damage,
+            tick,
+            source: Some(BlowSource {
+                causing: hit.causing,
+                direct: hit.direct,
+                cause_entity,
+                direct_entity,
+            }),
+        }
+    }
+
+    pub fn synthetic(damage: Damage, tick: i64) -> Self {
+        Self {
+            damage,
+            tick,
+            source: None,
+        }
+    }
+}
+
 /// Who attacks in a hit and what they hold, as `living_knockback` and the weapon of
 /// `living_incoming_damage` name them. The site that starts the attack builds it (the game's
 /// `attack_of`) and lends it with the level the hit lands in ([`DamageLevel::attacked_by`]), so
@@ -396,6 +476,10 @@ impl DirectEntity {
 pub struct Attack {
     /// The attacking entity's id, 0 for none.
     pub attacker: i32,
+    /// Command and explicit explosion sources can name nonliving causes.
+    pub explicit_causing: Option<i32>,
+    /// An entity discarded before the blast starts.
+    pub removed_direct: Option<DamageEntity>,
     /// The projectile delivering this hit, if any (`DamageSource.getDirectEntity`).
     pub projectile: Option<i32>,
     /// The class family of [`Self::projectile`] (`AbstractArrow`, `LargeFireball`, or another `Projectile`).
@@ -436,6 +520,8 @@ pub struct EnchantmentActor {
 
 /// The attack of a hit nobody started: environment damage, falls, a level built outside a hit.
 pub static NO_ATTACK: Attack = Attack {
+    explicit_causing: None,
+    removed_direct: None,
     attacker: 0,
     projectile: None,
     projectile_kind: DirectEntity::Other,

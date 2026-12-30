@@ -6,6 +6,7 @@ pub mod conditions;
 pub mod eval;
 pub mod functions;
 pub mod global_modifiers;
+pub mod item_predicates;
 pub mod kinds;
 mod location;
 mod luck;
@@ -14,10 +15,12 @@ pub mod providers;
 pub mod roll_random;
 pub mod schema;
 pub mod tree;
+mod typed;
+pub use typed::with_nbt_text;
 pub mod visit;
 pub use location::{
-    LootLocation, block_entity_matches, component_value_equals, components_match,
-    exact_components_match, location_offset, location_offset_tag, reads_block_entity,
+    LootLocation, block_entity_matches, component_value_equals, components_match, location_offset,
+    location_offset_tag, reads_block_entity,
 };
 pub use luck::{MAX_BONUS_ROLLS, MAX_LUCK, bounded_luck, entry_weight, pool_rolls, weight_draw};
 pub mod number;
@@ -73,6 +76,7 @@ pub struct RecipePriorityLayer {
 pub struct PackOverlay<'a> {
     /// Immutable enabled package IDs for this owning server data load.
     pub conditions: &'a crate::conditions::LoadConditions,
+    /// An id with no file is one of the root's that a pack's `filter` hides.
     pub files: &'a [(String, Vec<Vec<u8>>)],
     /// Recipe-priority layers, lowest pack first. Kept separately from path winners.
     pub priority_layers: &'a [RecipePriorityLayer],
@@ -103,10 +107,32 @@ impl<'a> PackOverlay<'a> {
         let prefix = format!("{kind}/");
         self.files
             .iter()
+            .filter(|(_, files)| !files.is_empty())
             .filter_map(move |(key, files)| Some((key.strip_prefix(&prefix)?, files)))
+    }
+    /// The root's own files under `<kind>/` that a pack's `filter` hides, with the prefix stripped.
+    pub fn hidden(&self, kind: &str) -> impl Iterator<Item = &str> {
+        let prefix = format!("{kind}/");
+        self.files
+            .iter()
+            .filter(|(_, files)| files.is_empty())
+            .filter_map(move |(key, _)| key.strip_prefix(&prefix))
+    }
+    /// Whether the packs add, replace or hide any file under `<kind>/`.
+    pub fn changes(&self, kind: &str) -> bool {
+        self.kind(kind).next().is_some() || self.hidden(kind).next().is_some()
     }
     /// The overlay's tag files of one registry over every namespace, keyed by the tag id `<ns>:<path>`.
     pub fn tag_kind(&self, registry: &str) -> impl Iterator<Item = (String, &Vec<Vec<u8>>)> {
+        self.tag_files(registry)
+            .filter(|(_, files)| !files.is_empty())
+    }
+    /// The root's own tags of one registry that a pack's `filter` hides, by tag id.
+    pub fn hidden_tags(&self, registry: &str) -> impl Iterator<Item = String> {
+        self.tag_files(registry)
+            .filter_map(|(id, files)| files.is_empty().then_some(id))
+    }
+    fn tag_files(&self, registry: &str) -> impl Iterator<Item = (String, &Vec<Vec<u8>>)> {
         let prefix = format!("{registry}/");
         self.files.iter().filter_map(move |(key, files)| {
             let rest = key.strip_prefix("tags/")?;
@@ -213,17 +239,6 @@ pub fn recipe_result_id(result: &Value) -> Option<&str> {
         _ => None,
     }
 }
-/// `CustomDataPredicate`: whether the SNBT or JSON `pattern` is a typed subset of the stack's custom data.
-pub fn custom_data_matches(pattern: &Value, data: Option<&sunrise_core::nbt::Compound>) -> bool {
-    let Some(Tag::Compound(pattern)) = nbt_predicate_tag(pattern) else {
-        return false;
-    };
-    let empty = sunrise_core::nbt::Compound::new();
-    let data = data.unwrap_or(&empty);
-    pattern
-        .iter()
-        .all(|(k, v)| sunrise_core::nbt::compare_nbt(v, data.get(k)))
-}
 /// A tag written in a data pack's JSON: SNBT text read whole, or JSON converted as `JsonOps.convertTo(NbtOps)` does.
 pub fn nbt_predicate_tag(value: &Value) -> Option<Tag> {
     match value {
@@ -276,8 +291,6 @@ mod loot_conditions;
 use loot_conditions::overlay_map;
 #[path = "loot_copy.rs"]
 pub mod copy;
-#[path = "loot_item_predicates.rs"]
-pub mod item_predicates;
 mod predicates;
 pub use predicates::load_predicates;
 
@@ -344,6 +357,9 @@ pub fn shared_tables(root: &Path, overlay: &PackOverlay) -> io::Result<Arc<LootT
         overlay
             .kind("loot_table")
             .for_each(|file| file.hash(&mut hasher));
+        overlay
+            .hidden("loot_table")
+            .for_each(|id| id.hash(&mut hasher));
         hasher.finish()
     };
     let held = |loaded: &mut Vec<(u64, Weak<LootTables>)>| {
@@ -536,11 +552,13 @@ impl LootData {
             &predicates,
             validate_typed_loot_condition,
         ));
-        refused.extend(refused_entries(
-            "slot source",
-            &slot_sources,
-            validate_slot_source,
-        ));
+        refused.extend(refused_entries("slot source", &slot_sources, |value| {
+            component_validation::validate_slot_source_with(
+                value,
+                &registry,
+                &crate::native_load_hooks::loot_registry,
+            )
+        }));
         refuse(refused)?;
         let mut raw_enchantments = HashMap::new();
         load_kind(&all, "enchantment", &mut raw_enchantments)?;

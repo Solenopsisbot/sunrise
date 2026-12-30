@@ -2,13 +2,8 @@
 //! items, a shulker box or a bundle. One rule and one entry point, which asks the parts of
 //! the stack's item (`ItemPart::can_fit_inside_container_items`) after vanilla's answer.
 use super::ItemStack;
+pub use sunrise_items::bundle::vanilla_fits_inside_container_items;
 use sunrise_world::native_load_context::LoopContext;
-
-/// Vanilla's `Item.canFitInsideContainerItems`: a shulker box can't go inside an item that
-/// holds items (`ShulkerBoxBlock` items answer false).
-pub fn vanilla_fits_inside_container_items(stack: &ItemStack) -> bool {
-    !stack.item.ends_with("shulker_box")
-}
 
 /// `ItemStack.canFitInsideContainerItems` (`ShulkerBoxSlot.mayPlace`): vanilla's answer,
 /// then the parts of the stack's item. An item with no such part keeps vanilla's answer at

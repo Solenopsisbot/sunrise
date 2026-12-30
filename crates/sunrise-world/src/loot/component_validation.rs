@@ -2,6 +2,7 @@
 use super::*;
 use crate::item_defaults::validate_component_map;
 use std::cell::OnceCell;
+use std::sync::Arc;
 
 fn keyed<'a>(value: &'a Value, name: &str) -> &'a Value {
     value
@@ -245,6 +246,9 @@ fn validate_entry_with(
         "loot_table" if value["value"].is_object() => {
             validate_loot_table_with(&value["value"], registry, load)?
         }
+        "slots" => {
+            validate_nested_slot_source(&value["slot_source"], registry, load)?;
+        }
         _ => {}
     }
     Ok(())
@@ -305,18 +309,34 @@ pub(super) fn refuse(mut errors: Vec<String>) -> std::io::Result<()> {
 /// a registered `SLOT_SOURCE_TYPE`. A string reference and an inline group exist
 /// only in nested fields (`SlotSources.CODEC`).
 pub fn validate_slot_source(value: &Value) -> Result<(), String> {
+    validate_slot_source_with(
+        value,
+        &OnceCell::new(),
+        &crate::native_load_hooks::loot_registry,
+    )
+}
+
+pub(super) fn validate_slot_source_with(
+    value: &Value,
+    registry: &OnceCell<Option<Arc<dyn super::bind::LootRegistry>>>,
+    load: &dyn Fn() -> Option<Arc<dyn super::bind::LootRegistry>>,
+) -> Result<(), String> {
     if !value.is_object() {
         return Err("expected a typed slot source object".into());
     }
-    validate_nested_slot_source(value)
+    validate_nested_slot_source(value, registry, load)
 }
 
 /// `SlotSources.CODEC`: a registered `SLOT_SOURCE_TYPE`, a reference by id or an
 /// inline group; only the stock filtered source owns an item predicate.
-fn validate_nested_slot_source(value: &Value) -> Result<(), String> {
+fn validate_nested_slot_source(
+    value: &Value,
+    registry: &OnceCell<Option<Arc<dyn super::bind::LootRegistry>>>,
+    load: &dyn Fn() -> Option<Arc<dyn super::bind::LootRegistry>>,
+) -> Result<(), String> {
     if let Some(values) = value.as_array() {
         for value in values {
-            validate_nested_slot_source(value)?;
+            validate_nested_slot_source(value, registry, load)?;
         }
         return Ok(());
     }
@@ -324,15 +344,31 @@ fn validate_nested_slot_source(value: &Value) -> Result<(), String> {
         return Ok(());
     }
     let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
-    match kind.strip_prefix("minecraft:").unwrap_or(kind) {
-        "group" => validate_nested_slot_source(&value["terms"]),
-        "contents" | "limit_slots" => validate_nested_slot_source(&value["slot_source"]),
+    let parsed = sunrise_core::identifier::Identifier::parse(kind).ok();
+    let canonical = parsed.as_ref().map(|id| id.as_str()).unwrap_or(kind);
+    match canonical.strip_prefix("minecraft:").unwrap_or(canonical) {
+        "group" => validate_nested_slot_source(&value["terms"], registry, load),
+        "contents" | "limit_slots" => {
+            validate_nested_slot_source(&value["slot_source"], registry, load)
+        }
         "filtered" => {
             validate_item_predicate(&value["item_filter"])?;
-            validate_nested_slot_source(&value["slot_source"])
+            validate_nested_slot_source(&value["slot_source"], registry, load)
         }
         "slot_range" | "empty" => Ok(()),
-        _ => Err(format!("unknown slot source type {kind:?}")),
+        _ => {
+            let registered = parsed.as_ref().is_some_and(|id| {
+                registry
+                    .get_or_init(load)
+                    .as_deref()
+                    .is_some_and(|r| r.contains_slot_source(id.as_str()))
+            });
+            if registered {
+                Ok(())
+            } else {
+                Err(format!("unknown slot source type {kind:?}"))
+            }
+        }
     }
 }
 
@@ -358,6 +394,80 @@ mod slot_source_tests {
         ] {
             assert!(validate_slot_source(&file).is_err(), "{file}");
         }
+    }
+
+    struct SlotRegistry;
+    impl super::super::bind::LootRegistry for SlotRegistry {
+        fn contains(&self, _: &str, _: bool) -> bool {
+            false
+        }
+        fn conditional(&self, _: &str) -> bool {
+            true
+        }
+        fn decode_function(
+            &self,
+            _: &str,
+            _: &serde_json::Value,
+        ) -> Result<
+            super::super::bind::DecodedRule<dyn super::super::access::LootRegisteredFunction>,
+            String,
+        > {
+            Err("unused".into())
+        }
+        fn decode_condition(
+            &self,
+            _: &str,
+            _: &serde_json::Value,
+        ) -> Result<
+            super::super::bind::DecodedRule<dyn super::super::access::LootRegisteredCondition>,
+            String,
+        > {
+            Err("unused".into())
+        }
+        fn contains_slot_source(&self, kind: &str) -> bool {
+            kind == "example:network_slot"
+        }
+    }
+
+    #[test]
+    fn a_registered_slot_source_type_validates_and_an_unregistered_one_names_the_type() {
+        use std::cell::OnceCell;
+        use std::sync::Arc;
+        let load = || Some(Arc::new(SlotRegistry) as Arc<dyn super::super::bind::LootRegistry>);
+        let registry = OnceCell::new();
+        assert_eq!(
+            super::validate_slot_source_with(
+                &json!({"type": "example:network_slot", "network": "main"}),
+                &registry,
+                &load,
+            ),
+            Ok(())
+        );
+        let nested = json!({
+            "type": "minecraft:limit_slots",
+            "limit": 1,
+            "slot_source": {"type": "example:network_slot"}
+        });
+        assert_eq!(
+            super::validate_slot_source_with(&nested, &registry, &load),
+            Ok(())
+        );
+        let err = validate_slot_source(&json!({"type": "example:network_slot"})).unwrap_err();
+        assert!(err.contains("example:network_slot"), "{err}");
+    }
+
+    #[test]
+    fn nested_empty_namespace_slot_source_validates() {
+        assert_eq!(validate_slot_source(&json!({"type": ":empty"})), Ok(()));
+        assert_eq!(
+            super::validate_loot_table(&json!({"pools":[{"rolls":1,"entries":[{
+                "type":"minecraft:slots",
+                "slot_source":{"type":":empty"}
+            }]}]})),
+            Ok(())
+        );
+        let err = validate_slot_source(&json!({"type": "example:nope"})).unwrap_err();
+        assert!(err.contains("example:nope"), "{err}");
     }
 }
 

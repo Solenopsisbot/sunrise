@@ -25,6 +25,7 @@ pub struct DeferredGameEventPlayer {
 
 pub enum PendingWrite {
     BlockTick(super::Dim, BlockPos, BlockId, i32, TickPriority),
+    CancelBlockTick(super::Dim, BlockPos, BlockId),
     FluidTick(super::Dim, BlockPos, FluidKind, i32, TickPriority),
     /// A level or entity-bound sound. `seed` is the caller's (`ServerLevel.playSeededSound`), or
     /// `None` to draw the level's next sound seed when the sound is published (`Level.playSound`).

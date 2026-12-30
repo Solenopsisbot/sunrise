@@ -461,7 +461,7 @@ fn the_wither_effect_hurts_with_wither() {
         None,
     );
     assert_eq!(
-        pig.last_damage.map(|(d, _)| d.kind),
+        pig.last_damage.map(|hit| hit.damage.kind),
         Some(DamageKind::Wither)
     );
 }

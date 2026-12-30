@@ -112,7 +112,7 @@ impl Attack {
         });
         HurtSource {
             damage_type,
-            causing: self.arrow_cause(damage_type, causing),
+            causing: self.projectile_cause(damage_type, causing),
             direct,
             direct_type: self.direct_entity_type(direct),
             position: self.position,
@@ -127,12 +127,18 @@ impl Attack {
         })
     }
 
-    fn arrow_cause(&self, damage_type: &str, causing: i32) -> i32 {
+    fn projectile_cause(&self, damage_type: &str, causing: i32) -> i32 {
         if causing == 0
             && self.direct.is_none()
-            && matches!(damage_type, "minecraft:arrow" | "minecraft:trident")
+            && matches!(
+                damage_type,
+                "minecraft:arrow"
+                    | "minecraft:trident"
+                    | "minecraft:fireball"
+                    | "minecraft:unattributed_fireball"
+            )
         {
-            // AbstractArrow/ThrownTrident name themselves as cause if their owner is gone.
+            // Arrows, tridents and fireballs name themselves as cause without an owner.
             self.projectile.unwrap_or(0)
         } else {
             causing
@@ -180,7 +186,9 @@ pub fn mob_source<'a>(damage: &Damage, attack: &'a Attack) -> HurtSource<'a> {
     });
     HurtSource {
         damage_type,
-        causing: attack.arrow_cause(damage_type, causing),
+        causing: attack
+            .explicit_causing
+            .unwrap_or_else(|| attack.projectile_cause(damage_type, causing)),
         direct,
         direct_type: attack.direct_entity_type(direct),
         position: damage.from,

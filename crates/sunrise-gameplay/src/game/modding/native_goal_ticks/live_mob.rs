@@ -53,6 +53,25 @@ impl GoalCx<'_, '_> {
         Some(self.live_mob(mob)?.ai.nav.is_done())
     }
 
+    pub(super) fn r_mob_can_path_to(
+        &self,
+        mob: MobRef,
+        at: [f64; 3],
+        accuracy: f32,
+    ) -> Option<bool> {
+        if !super::super::native_mob_navigation::navigation_move_accepts(at, 1.0)
+            || !accuracy.is_finite()
+            || accuracy < 0.0
+        {
+            return None;
+        }
+        let read = self.live_mob_row(mob)?;
+        Some(
+            read.mob
+                .can_path_to(read.base, read.synced, self.w, at, accuracy),
+        )
+    }
+
     pub(super) fn r_mob_navigation_speed(&self, mob: MobRef) -> Option<f64> {
         Some(self.live_mob(mob)?.ai.nav.speed_modifier)
     }

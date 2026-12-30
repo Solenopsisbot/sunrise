@@ -387,7 +387,7 @@ impl crate::game::ServerGame<'_> {
             let cause = if acting {
                 lp.common.pl.mining = None;
                 lp.pl.destroy_delay = 0;
-                lp.common.pl.using = None;
+                self.clear_using_item(lp);
                 lp.pl.data.last_death = last_death;
                 lp.common.pl.death_cause.take()
             } else {

@@ -152,7 +152,7 @@ mod tests {
             None,
             &Default::default(),
         );
-        let n = sunrise_sim::entity_nbt::trident_from_nbt(&tag).unwrap();
+        let n = sunrise_sim::entity_nbt::trident_from_nbt(&tag, &Default::default()).unwrap();
         let mut back = ThrownTrident::from_nbt(n, &tag, &registry);
         assert_eq!(back.hit_ground_sound(), "minecraft:entity.arrow.hit");
         // readAdditionalSaveData: no SoundEvent, or no identifier, is the default.
@@ -161,7 +161,7 @@ mod tests {
             Tag::compound([pos.clone()]),
             Tag::compound([pos, ("SoundEvent", Tag::String("Not An Id".into()))]),
         ] {
-            let n = sunrise_sim::entity_nbt::trident_from_nbt(&tag).unwrap();
+            let n = sunrise_sim::entity_nbt::trident_from_nbt(&tag, &Default::default()).unwrap();
             assert_eq!(n.sound_event, "minecraft:item.trident.hit_ground");
         }
     }
@@ -178,14 +178,14 @@ mod tests {
             ("life", Tag::Short(-1)),
             ("shake", Tag::Byte(-1)),
         ]);
-        let loaded = sunrise_sim::entity_nbt::trident_from_nbt(&tag).unwrap();
+        let loaded = sunrise_sim::entity_nbt::trident_from_nbt(&tag, &Default::default()).unwrap();
         assert_eq!((loaded.life, loaded.shake), (-1, 255));
         // `Entity.load` reads `Fire` with `getShortOr` as well: 40000 is -25536.
         let burning = Tag::compound([
             ("Pos", Tag::List(vec![Tag::Double(0); 3])),
             ("Fire", Tag::Int(40000)),
         ]);
-        let fire = sunrise_sim::entity_nbt::trident_from_nbt(&burning)
+        let fire = sunrise_sim::entity_nbt::trident_from_nbt(&burning, &Default::default())
             .unwrap()
             .fire_ticks;
         assert_eq!(fire, -25536);
@@ -233,7 +233,7 @@ mod tests {
             tag.get("inBlockState"),
             Some(&Tag::String("minecraft:stone".into()))
         );
-        let loaded = sunrise_sim::entity_nbt::trident_from_nbt(&tag).unwrap();
+        let loaded = sunrise_sim::entity_nbt::trident_from_nbt(&tag, &Default::default()).unwrap();
         let back = ThrownTrident::from_nbt(loaded, &tag, &registry);
         assert_eq!(back.last_state, t.last_state);
     }
@@ -263,7 +263,7 @@ mod tests {
             ("Pos", Tag::List(vec![Tag::Double(0); 3])),
             ("fall_distance", Tag::Double(5.0_f64.to_bits())),
         ]);
-        let loaded = sunrise_sim::entity_nbt::trident_from_nbt(&tag).unwrap();
+        let loaded = sunrise_sim::entity_nbt::trident_from_nbt(&tag, &Default::default()).unwrap();
         let back = ThrownTrident::from_nbt(loaded, &tag, &registry);
         assert_eq!(
             fall(&back.to_nbt(
@@ -343,7 +343,8 @@ mod tests {
         };
         // `/summon minecraft:trident 7.5 0 7.5 {crit:1b}` (the fuzz scenario).
         let summoned = Tag::compound([at(), ("crit", Tag::Byte(1))]);
-        let loaded = sunrise_sim::entity_nbt::trident_from_nbt(&summoned).unwrap();
+        let loaded =
+            sunrise_sim::entity_nbt::trident_from_nbt(&summoned, &Default::default()).unwrap();
         assert!(loaded.critical);
         let t = ThrownTrident::from_nbt(loaded, &summoned, &registry);
         assert!(t.critical);
@@ -357,7 +358,8 @@ mod tests {
         );
         assert_eq!(crit(&read), Some(Tag::Byte(1)));
         // Chunk save and reload keeps it.
-        let reloaded = sunrise_sim::entity_nbt::trident_from_nbt(&read).unwrap();
+        let reloaded =
+            sunrise_sim::entity_nbt::trident_from_nbt(&read, &Default::default()).unwrap();
         let mut resident = ThrownTrident::from_nbt(reloaded, &read, &registry);
         assert!(resident.critical);
         assert_eq!(
@@ -372,7 +374,8 @@ mod tests {
         );
         // `/data merge {crit:0b}` on the resident trident clears it.
         let merged = Tag::compound([at(), ("crit", Tag::Byte(0))]);
-        let patch = sunrise_sim::entity_nbt::trident_from_nbt(&merged).unwrap();
+        let patch =
+            sunrise_sim::entity_nbt::trident_from_nbt(&merged, &Default::default()).unwrap();
         assert!(!patch.critical);
         resident.load_nbt(patch, &merged, &registry);
         assert!(!resident.critical);

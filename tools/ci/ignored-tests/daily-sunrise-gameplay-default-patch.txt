@@ -1,0 +1,2 @@
+sunrise-gameplay game::server_side::creatures_server::death_loot_context_tests::a_goats_horn_keeps_no_instrument_its_item_already_has lib daily resources
+sunrise-gameplay game::server_side::lan_actions_server::packets::creative_patch_tests::a_creative_stack_keeps_only_what_its_item_does_not_say lib daily child-process

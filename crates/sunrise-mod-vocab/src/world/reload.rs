@@ -211,7 +211,7 @@ impl std::fmt::Display for ReloadStageError {
     }
 }
 impl ReloadStageError {
-    /// Format a staging failure for the log or command reply. Each listener
+    /// Format a staging failure for the log. Each listener
     /// error contributes its own message once, even across nested resources.
     pub fn diagnostic(&self) -> String {
         use std::{error::Error, fmt::Write};

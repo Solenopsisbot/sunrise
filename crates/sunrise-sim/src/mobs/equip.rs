@@ -47,6 +47,9 @@ impl Slot {
 pub struct Equippable<'a> {
     /// `Equippable.slot`, an `EquipmentSlot` name (`head`, `mainhand`, `body`, `saddle`, ...).
     pub slot: &'static str,
+    /// `Equippable.equipOnInteract`: a player's click puts it on a mob that can wear it
+    /// (`Equippable.equipOnTarget`).
+    pub equip_on_interact: bool,
     /// `Equippable.allowedEntities`: when absent any entity type may wear it.
     allowed: Option<&'a Tag>,
     tags: &'a EntityTypeTags,
@@ -95,6 +98,10 @@ pub fn equippable<'a>(
         slot: SLOT_NAMES
             .into_iter()
             .find(|name| slot.0.iter().copied().eq(name.encode_utf16()))?,
+        equip_on_interact: sunrise_world::datafix::dynamic::as_bool(
+            component.get("equip_on_interact"),
+            false,
+        ),
         allowed: component.get("allowed_entities"),
         tags: &items.entity_type_tags,
     })

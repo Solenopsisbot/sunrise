@@ -3,6 +3,7 @@ use sunrise_core::use_animation::UseAnimation;
 use sunrise_gameplay_common::game::item_use_common::ItemUseState;
 use sunrise_gameplay_common::game::item_use_common::hand_of;
 use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
+use sunrise_gameplay_common::game::tables::GameItems as _;
 use sunrise_items::items::{ItemInfo, ItemStack};
 
 impl crate::game::ClientGame<'_> {
@@ -27,7 +28,7 @@ impl crate::game::ClientGame<'_> {
         if left.count > 0 {
             return Some(left);
         }
-        sunrise_sim::item_sync::use_remainder(stack, Some(info))
+        Some(sunrise_sim::item_sync::use_remainder(stack, Some(info))?.created(self.res.items()))
     }
     /// `LivingEntityUseItemEvent.Finish` on a server's client, whose
     /// `completeUsingItem` (`handleEntityEvent(9)`) ran for `stack` in `slot`.
@@ -97,6 +98,41 @@ impl crate::game::ClientGame<'_> {
         };
         let group = sunrise_items::cooldowns::group(stack, default.as_ref());
         lp.common.pl.cooldowns.add(group, component.ticks());
+    }
+    pub(in crate::game) fn client_apply_use_remainder(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+        stack_before: &ItemStack,
+    ) {
+        if lp.common.pl.creative {
+            return;
+        }
+        let slot = self.held_slot(&lp.common);
+        let current = self.common.stack_in(&lp.common, slot);
+        if current.map_or(0, |stack| stack.count) >= stack_before.count {
+            return;
+        }
+        // Emptied hand only: `LivingEntity.handleExtraItemsCreatedOnUse` is empty on the client, and `ServerPlayer`'s override adds or drops the surplus.
+        if current.is_none_or(|stack| stack.is_empty())
+            && let Some(remainder) = sunrise_sim::item_sync::use_remainder(
+                stack_before,
+                self.items().get(&stack_before.item),
+            )
+        {
+            let remainder = remainder.created(self.items());
+            *self.common.stack_in_mut(&mut lp.common, slot) = Some(remainder);
+        }
+    }
+    /// `Mob.usePlayerItem`: consumes one of `stack_before`'s item and leaves its `use_remainder`.
+    pub(in crate::game) fn client_use_player_item(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+        stack_before: &ItemStack,
+    ) {
+        if !lp.common.pl.creative {
+            self.consume_held(lp);
+        }
+        self.client_apply_use_remainder(lp, stack_before);
     }
     pub(in crate::game) fn client_consume_held_slot(
         &mut self,

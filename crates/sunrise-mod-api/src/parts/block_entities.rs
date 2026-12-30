@@ -1054,6 +1054,35 @@ pub mod tests {
     }
 
     #[test]
+    pub(crate) fn block_entity_lockable_is_set_by_the_types_owner_only() {
+        let mut r = PartRegistrar::new("test");
+        let registrar: &mut dyn Registrar = &mut r;
+        registrar.block_entity_type("plain").build();
+        registrar.block_entity_type("kept").lockable(true).build();
+        let key = registrar.block_entity_type("open").lockable(false).build();
+        assert!(r.refused.is_empty(), "{:?}", r.refused);
+        let lockable = |r: &PartRegistrar| {
+            r.block_entity_types
+                .iter()
+                .map(|(_, decl)| (decl.id.clone(), decl.lockable))
+                .collect::<Vec<_>>()
+        };
+        let declared = [
+            ("test:plain".to_owned(), true),
+            ("test:kept".to_owned(), true),
+            ("test:open".to_owned(), false),
+        ];
+        assert_eq!(lockable(&r), declared);
+        r.mod_id = "other";
+        r.set_block_entity_lockable(key, true);
+        assert_eq!(
+            r.refused,
+            ["lockable requires an owned block entity declaration"]
+        );
+        assert_eq!(lockable(&r), declared);
+    }
+
+    #[test]
     pub(crate) fn block_entity_implicit_components_refuse_invalid_keys_ids_reserved_and_duplicates()
     {
         let cases: &[(&str, &[(&str, &str)], &str)] = &[
@@ -1183,6 +1212,48 @@ pub mod tests {
         r.set_block_entity_implicit_hooks(key, hooks);
         assert!(r.refused.iter().any(|msg| msg.contains("owned")));
         assert!(r.block_entity_implicit_hooks.is_empty());
+    }
+
+    #[test]
+    pub(crate) fn block_entity_menu_titles_publish_and_enforce_ownership() {
+        struct Declares;
+        #[mod_api::__subscriptions]
+        impl Hooks for Declares {
+            fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+                r.block_entity_type("press")
+                    .menu_title(
+                        |_: &dyn crate::LevelHost, _: &crate::BlockEntityMenuTitleEvent<'_>| {
+                            crate::Text::literal("Press")
+                        },
+                    )
+                    .build();
+                r.block_entity_type("plain").build();
+            }
+        }
+        crate::__private::install_parts(
+            &[ModEntry::new("test", Box::new(Declares))],
+            &crate::parts::tests::rule_schema(),
+            |_| false,
+        )
+        .unwrap();
+        assert!(crate::__private::block_entity_menu_title("test:press").is_some());
+        assert!(crate::__private::block_entity_menu_title("test:plain").is_none());
+
+        let mut r = PartRegistrar::new("declarer");
+        let key = (&mut r as &mut dyn Registrar)
+            .block_entity_type("other:press")
+            .build();
+        r.mod_id = "other";
+        r.set_block_entity_menu_title(
+            key,
+            Arc::new(
+                |_: &dyn crate::LevelHost, _: &crate::BlockEntityMenuTitleEvent<'_>| {
+                    crate::Text::literal("Taken")
+                },
+            ),
+        );
+        assert!(r.refused.iter().any(|msg| msg.contains("owned")));
+        assert!(r.block_entity_menu_titles.is_empty());
     }
 
     #[test]
@@ -1364,6 +1435,35 @@ impl BlockEntitiesRegistrar for PartRegistrar {
         }
     }
 
+    fn set_block_entity_menu_title(
+        &mut self,
+        key: crate::BlockEntityTypeKey,
+        title: Arc<dyn crate::BlockEntityMenuTitle>,
+    ) {
+        let id = self
+            .registry_keys
+            .borrow()
+            .block_entity_types
+            .id(mod_vocab::__private::parts_installation::block_entity_type_key_slot(key))
+            .map(str::to_owned);
+        let Some(id) = id.filter(|id| {
+            self.block_entity_types
+                .iter()
+                .any(|(owner, decl)| *owner == self.mod_id && decl.id == *id)
+        }) else {
+            self.refused
+                .push("menu title requires an owned block entity declaration".into());
+            return;
+        };
+        self.block_entity_menu_titles.insert(
+            id,
+            mod_vocab::__private::RegisteredBlockEntityMenuTitle::new(
+                mod_vocab::__private::game::CallbackOwner::for_mod(self.mod_id),
+                title,
+            ),
+        );
+    }
+
     fn set_block_entity_ticker_selector(
         &mut self,
         kind: crate::BlockEntityTypeKey,
@@ -1386,6 +1486,22 @@ impl BlockEntitiesRegistrar for PartRegistrar {
         } else {
             self.refused
                 .push("ticker selector requires an owned block entity declaration".into());
+        }
+    }
+
+    fn set_block_entity_lockable(&mut self, key: crate::BlockEntityTypeKey, lockable: bool) {
+        let keys = self.registry_keys.borrow();
+        let slot = mod_vocab::__private::parts_installation::block_entity_type_key_slot(key);
+        let declared = keys.block_entity_types.id(slot).and_then(|id| {
+            self.block_entity_types
+                .iter_mut()
+                .find(|(owner, decl)| *owner == self.mod_id && decl.id == id)
+        });
+        if let Some((_, decl)) = declared {
+            decl.lockable = lockable;
+        } else {
+            self.refused
+                .push("lockable requires an owned block entity declaration".into());
         }
     }
 

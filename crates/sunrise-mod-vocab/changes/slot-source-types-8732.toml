@@ -1,0 +1,19 @@
+ids = [
+    "trait:ModSlotSourceCodec",
+    "method:ModSlotSourceCodec::decode",
+    "trait:ModSlotSource",
+    "method:ModSlotSource::referenced_context_params",
+    "method:ModSlotSource::resolve",
+    "trait:SlotSourceContext",
+    "method:SlotSourceContext::params",
+    "method:SlotSourceContext::entity",
+    "method:SlotSourceContext::position",
+    "method:SlotSourceContext::container",
+    "method:SlotSourceContext::tags",
+    "type:SlotSourceContainer",
+    "type:SlotSourceContainer.Entity",
+    "type:SlotSourceContainer.Block",
+    "method:LootTypesRegistrar::add_slot_source_type",
+    "handle:Registrar::register_slot_source_type",
+]
+why = "Slot sources are static map codecs registered by id in SLOT_SOURCE_TYPE, the same way loot functions and conditions register. A datapack loot table, item modifier or execute command can name a mod type such as example:network_slot. Decode runs once at load into a bound ModSlotSource. resolve answers the addressed stacks in stable order; empty means no stacks, not an error. resolve takes &mut dyn SlotSourceContext. A command supplies the entity and position of its source and the entity or block it targets as container, as ItemCommands.getSlotsFromProvider does; a loot roll has loot params and no container. Missing entity or position answers empty. Built-in minecraft slot source types and duplicate ids refuse registration."

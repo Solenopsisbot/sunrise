@@ -27,6 +27,8 @@ impl PartRegistrar {
         let block_entity_implicit_components = self.block_entity_implicit_components.clone();
         let block_entity_implicit_hooks: std::collections::HashSet<String> =
             self.block_entity_implicit_hooks.keys().cloned().collect();
+        let block_entity_menu_titles: std::collections::HashSet<String> =
+            self.block_entity_menu_titles.keys().cloned().collect();
         let type_identities = self.type_identities.clone();
         let custom_registry_count = self.custom_registries.len();
         let data_map_count = self.data_maps.len();
@@ -56,6 +58,11 @@ impl PartRegistrar {
                         .block_entity_implicit_hooks
                         .extract_if(|id, _| !block_entity_implicit_hooks.contains(id))
                         .map(|(_, hooks)| hooks)
+                        .collect();
+                    let rejected_titles: Vec<_> = registrar
+                        .block_entity_menu_titles
+                        .extract_if(|id, _| !block_entity_menu_titles.contains(id))
+                        .map(|(_, title)| title)
                         .collect();
                     let rejected_factories = std::mem::replace(
                         &mut registrar.menu_screen_factories,
@@ -105,6 +112,7 @@ impl PartRegistrar {
                     discard_startup_registrations(owner, rejected_tags.items);
                     discard_startup_registrations(owner, rejected_transforms.into_values());
                     discard_startup_registrations(owner, rejected_hooks);
+                    discard_startup_registrations(owner, rejected_titles);
                     discard_startup_registrations(
                         owner,
                         rejected_factories.into_values(),
@@ -118,6 +126,8 @@ impl PartRegistrar {
             game_rules,
             custom_stats,
             custom_stat_owners,
+            sound_events,
+            mob_effects,
             enchanting_table_offsets,
             block_entity_types,
             block_entity_ticker_selectors,
@@ -128,6 +138,7 @@ impl PartRegistrar {
             entity_attribute_modifications,
             attributes,
             attribute_widenings,
+            creative_tabs,
             spawn_placements,
             biome_regions,
             biome_modifiers,
@@ -143,9 +154,11 @@ impl PartRegistrar {
             pos_rule_test_types,
             feature_types,
             placement_modifier_types,
+            block_state_provider_types,
             loot_modifier_serializers,
             loot_function_types,
             loot_condition_types,
+            slot_source_types,
             dimensions,
             chunk_generators,
             biome_sources,
@@ -293,6 +306,11 @@ mod tests {
                 .transform(|_: &mut crate::Compound, _: crate::StructureTransform| Ok(()))
                 .implicit_component("Energy", "broken:energy")
                 .remove_components_from_tag(&["Energy"])
+                .menu_title(
+                    |_: &dyn crate::LevelHost, _: &crate::BlockEntityMenuTitleEvent<'_>| {
+                        crate::Text::literal("Broken")
+                    },
+                )
                 .build();
             r.block_entity_part(&kind, Callback).unwrap();
             r.register_config(crate::ConfigSpec::new(crate::ConfigKind::Common, ""), None)
@@ -434,6 +452,7 @@ mod tests {
         assert!(registrar.block_entity_transforms.is_empty());
         assert!(registrar.block_entity_implicit_components.is_empty());
         assert!(registrar.block_entity_implicit_hooks.is_empty());
+        assert!(registrar.block_entity_menu_titles.is_empty());
         assert!(registrar.parts.block_entity_kinds.is_empty());
         let keys = registrar.registry_keys.borrow();
         assert!(keys.declared_fluids.contains_key("healthy:soup"));

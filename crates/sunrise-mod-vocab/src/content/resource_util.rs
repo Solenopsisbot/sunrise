@@ -4,14 +4,31 @@ use crate::content::resource::{
     uniform_slots_end,
 };
 use crate::{
-    Capability, Host, HostTransaction, Overanswered, ResourceHandler, ServerHost, StorageSlot,
-    TransactionContext, TransactionError,
+    Capability, Host, HostTransaction, ItemResource, ItemStack, Overanswered, ResourceHandler,
+    ServerHost, StorageSlot, TransactionContext, TransactionError,
 };
 use std::ops::Range;
 
 /// Several handlers as one (`CombinedResourceHandler`): their indices one after another, the
 /// first handler's from 0. An insert or extract without an index asks each handler in turn, so
 /// each places it its own way.
+///
+/// Indices are numbered in construction order, with each backing handler's size sampled once.
+/// Slot-less insert and extract visit the backing handlers in construction order; a handler
+/// accepting zero or refusing a resource does not stop later handlers. Partial totals are
+/// returned and the remainder stays with the caller.
+///
+/// There is no separate simulate call. Simulation is running the transfer in a transaction that
+/// is then aborted, which restores the journaled backing state. A later commit replays the same
+/// call and may move less if the backing state changed in between, reporting the actual total.
+/// Nested combined handlers behave as their flattened construction order. An empty combined
+/// handler has size 0 and accepts and extracts nothing.
+///
+/// Listing the same backing storage twice aliases its indices, and because both entries see the
+/// same state a transfer cannot double-count its capacity or contents, so prefer listing it once.
+/// Zero-amount insert and extract, indexed or not, are no-ops that do not touch backing handlers.
+/// `set_max_stack_size` forwards to every backing handler and is all or nothing: when one
+/// refuses, none keeps the new limit.
 // no wire: a mod-side handler, invoked where it was built; never crosses the boundary.
 #[non_exhaustive]
 pub struct CombinedResourceHandler<R> {
@@ -33,6 +50,12 @@ impl<R> CombinedResourceHandler<R> {
             })
             .collect();
         Self { handlers, size }
+    }
+
+    /// The backing handlers in construction order: the order slot-less transfers visit them
+    /// and their indices are numbered in.
+    pub fn handlers(&self) -> impl ExactSizeIterator<Item = &dyn ResourceHandler<R>> {
+        self.handlers.iter().map(|(handler, _)| handler.as_ref())
     }
 
     /// The handler `index` falls in, and the index within it.
@@ -73,6 +96,14 @@ impl<R> CombinedResourceHandler<R> {
         if !host.transaction_matches(Some(tx)) {
             return Err(TransactionError::InvalidContext);
         }
+        if amount == 0 {
+            let next = if indices.is_empty() {
+                indices.end
+            } else {
+                indices.start + 1
+            };
+            return Ok((0, next));
+        }
         let Some((handler, relative)) = self.locate_range(indices.clone()) else {
             return Ok((0, indices.end));
         };
@@ -87,6 +118,39 @@ impl<R> ResourceHandler<R> for CombinedResourceHandler<R> {
     /// The handlers' original sizes added up; `usize::MAX` at most.
     fn size(&self, _: &mut dyn ServerHost) -> usize {
         self.size
+    }
+    fn set_max_stack_size(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        limit: u32,
+    ) -> Result<bool, TransactionError<()>> {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
+        if self.handlers.is_empty() {
+            return Ok(false);
+        }
+        // All or nothing: the first refusal aborts this nested transaction, which undoes the
+        // limits the earlier handlers took, whatever the caller does with its own.
+        let set = host.transaction(|host, tx| {
+            for (handler, _) in &self.handlers {
+                match handler.set_max_stack_size(host, tx, limit) {
+                    Ok(true) => {}
+                    Ok(false) => return Err(None),
+                    Err(error) => return Err(Some(error)),
+                }
+            }
+            Ok(())
+        });
+        match set {
+            Ok(()) => Ok(true),
+            Err(TransactionError::Aborted(None)) => Ok(false),
+            Err(TransactionError::Aborted(Some(error))) => Err(error),
+            Err(TransactionError::InvalidContext) => Err(TransactionError::InvalidContext),
+            Err(TransactionError::Unavailable) => Err(TransactionError::Unavailable),
+            Err(TransactionError::CommitRefused) => Err(TransactionError::CommitRefused),
+        }
     }
     fn next_transfer_index(
         &self,
@@ -124,11 +188,11 @@ impl<R> ResourceHandler<R> for CombinedResourceHandler<R> {
         let (handler, at) = self.locate(index)?;
         handler.resource(host, at)
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
         self.locate(index)
             .map_or(0, |(handler, at)| handler.amount(host, at))
     }
-    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u32 {
+    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> i64 {
         self.locate(index)
             .map_or(0, |(handler, at)| handler.capacity(host, at, resource))
     }
@@ -151,6 +215,9 @@ impl<R> ResourceHandler<R> for CombinedResourceHandler<R> {
         if !host.transaction_matches(Some(tx)) {
             return Err(TransactionError::InvalidContext);
         }
+        if amount == 0 {
+            return Ok(0);
+        }
         self.locate(index).map_or(Ok(0), |(handler, at)| {
             handler.insert_at(host, tx, at, resource, amount)
         })
@@ -166,6 +233,9 @@ impl<R> ResourceHandler<R> for CombinedResourceHandler<R> {
     ) -> Result<u32, TransactionError<Overanswered>> {
         if !host.transaction_matches(Some(tx)) {
             return Err(TransactionError::InvalidContext);
+        }
+        if amount == 0 {
+            return Ok(0);
         }
         self.locate(index).map_or(Ok(0), |(handler, at)| {
             handler.insert_at_from_hopper(host, tx, at, resource, amount, source_ticked_game_time)
@@ -203,6 +273,9 @@ impl<R> ResourceHandler<R> for CombinedResourceHandler<R> {
     ) -> Result<u32, TransactionError<Overanswered>> {
         if !host.transaction_matches(Some(tx)) {
             return Err(TransactionError::InvalidContext);
+        }
+        if amount == 0 {
+            return Ok(0);
         }
         self.locate(index).map_or(Ok(0), |(handler, at)| {
             handler.extract_at(host, tx, at, resource, amount)
@@ -292,10 +365,10 @@ impl<R> ResourceHandler<R> for CombinedResourceHandler<R> {
 ///     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<R> {
 ///         self.0.resource(host, index)
 ///     }
-///     fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+///     fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
 ///         self.0.amount(host, index)
 ///     }
-///     fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u32 {
+///     fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> i64 {
 ///         self.0.capacity(host, index, resource)
 ///     }
 ///     fn is_valid(&self, host: &mut dyn ServerHost, index: usize, resource: &R) -> bool {
@@ -452,11 +525,11 @@ impl<R> ResourceHandler<R> for RangedResourceHandler<R> {
         let at = self.inner(index)?;
         self.handler.resource(host, at)
     }
-    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+    fn amount(&self, host: &mut dyn ServerHost, index: usize) -> i64 {
         self.inner(index)
             .map_or(0, |at| self.handler.amount(host, at))
     }
-    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u32 {
+    fn capacity(&self, host: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> i64 {
         self.inner(index)
             .map_or(0, |at| self.handler.capacity(host, at, resource))
     }
@@ -565,10 +638,10 @@ impl<R> ResourceHandler<R> for EmptyResourceHandler {
     fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<R> {
         None
     }
-    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
         0
     }
-    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&R>) -> u32 {
+    fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&R>) -> i64 {
         0
     }
     fn insert_at(
@@ -620,12 +693,12 @@ impl<R: Clone + PartialEq> ResourceHandler<R> for InfiniteResourceHandler<R> {
     fn resource(&self, _: &mut dyn ServerHost, index: usize) -> Option<R> {
         (index == 0).then(|| self.0.clone())
     }
-    fn amount(&self, _: &mut dyn ServerHost, index: usize) -> u32 {
-        if index == 0 { u32::MAX } else { 0 }
+    fn amount(&self, _: &mut dyn ServerHost, index: usize) -> i64 {
+        if index == 0 { i64::MAX } else { 0 }
     }
-    fn capacity(&self, _: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> u32 {
+    fn capacity(&self, _: &mut dyn ServerHost, index: usize, resource: Option<&R>) -> i64 {
         if index == 0 && resource.is_none_or(|resource| *resource == self.0) {
-            u32::MAX
+            i64::MAX
         } else {
             0
         }
@@ -680,11 +753,11 @@ impl<R> ResourceHandler<R> for VoidingResourceHandler {
     fn resource(&self, _: &mut dyn ServerHost, _: usize) -> Option<R> {
         None
     }
-    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> u32 {
+    fn amount(&self, _: &mut dyn ServerHost, _: usize) -> i64 {
         0
     }
-    fn capacity(&self, _: &mut dyn ServerHost, index: usize, _: Option<&R>) -> u32 {
-        if index == 0 { u32::MAX } else { 0 }
+    fn capacity(&self, _: &mut dyn ServerHost, index: usize, _: Option<&R>) -> i64 {
+        if index == 0 { i64::MAX } else { 0 }
     }
     fn insert_at(
         &self,
@@ -711,6 +784,297 @@ impl<R> ResourceHandler<R> for VoidingResourceHandler {
             return Err(TransactionError::InvalidContext);
         }
         Ok(0)
+    }
+}
+
+/// A container item context adapted to Sunrise storage traits, from Fabric's
+/// `ContainerItemContext`: a main slot of `ItemResource` and a route for what the main slot does
+/// not take. The motivating case is a bucket exchange: extract the full bucket from the main
+/// slot, then insert the empty bucket into the main slot and the overflow. This slice has only
+/// the main slot and overflow, with no additional slots. Simulation is running in a transaction
+/// and aborting it. Both the main slot and overflow handlers must journal their writes in the
+/// transaction so an abort restores them.
+pub trait ContainerItemContext {
+    /// The main slot, indexed at 0 by the default operations.
+    fn main_slot(&self) -> &dyn ResourceHandler<ItemResource>;
+    /// Inserts up to `amount` of `variant` without prioritising the main slot: after a main
+    /// insertion failed or for its remainder. Returns the amount taken, with the remainder left
+    /// with the caller. A mismatched `tx` is `InvalidContext`. A zero amount is `Ok(0)` and
+    /// touches nothing.
+    fn insert_overflow(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        variant: &ItemResource,
+        amount: u32,
+    ) -> Result<u32, TransactionError<Overanswered>>;
+    /// The variant in the main slot, or `None` when blank. Check it before operating because
+    /// the variant may have changed.
+    fn item_variant(&self, host: &mut dyn ServerHost) -> Option<ItemResource> {
+        self.main_slot().resource(host, 0)
+    }
+    /// How much of the main slot's variant is there, or 0 when blank.
+    fn amount(&self, host: &mut dyn ServerHost) -> i64 {
+        if self.item_variant(host).is_some() {
+            self.main_slot().amount(host, 0)
+        } else {
+            0
+        }
+    }
+    /// Extracts up to `amount` of `variant` from the main slot at index 0. A mismatched `tx` is
+    /// `InvalidContext` before touching the main slot; a zero amount is `Ok(0)`. An overanswer
+    /// is `TransactionError::Aborted(Overanswered)`.
+    fn extract(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        variant: &ItemResource,
+        amount: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
+        if amount == 0 {
+            return Ok(0);
+        }
+        let extracted = self.main_slot().extract_at(host, tx, 0, variant, amount)?;
+        checked_transfer(extracted, amount).map_err(TransactionError::Aborted)
+    }
+    /// Inserts up to `amount` of `variant` into the main slot at index 0 first, then sends the
+    /// remainder to [`Self::insert_overflow`]. Returns the total taken, with the remainder left
+    /// with the caller. A mismatched `tx` is `InvalidContext`; a zero amount is `Ok(0)`.
+    /// Atomicity is the caller's transaction: aborting it rolls back the main slot and overflow
+    /// writes that journaled in it. Simulation is running in a transaction and aborting it.
+    fn insert(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        variant: &ItemResource,
+        amount: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
+        if amount == 0 {
+            return Ok(0);
+        }
+        let in_main = self.main_slot().insert_at(host, tx, 0, variant, amount)?;
+        let in_main = checked_transfer(in_main, amount).map_err(TransactionError::Aborted)?;
+        let remainder = amount - in_main;
+        let in_overflow = self.insert_overflow(host, tx, variant, remainder)?;
+        let in_overflow =
+            checked_transfer(in_overflow, remainder).map_err(TransactionError::Aborted)?;
+        Ok(in_main + in_overflow)
+    }
+    /// Exchanges the main slot's current variant for `new_variant`, up to `max_amount`.
+    /// Returns the amount exchanged, or 0 when there is nothing to exchange or the exchange
+    /// cannot happen whole. A mismatched `tx` is `InvalidContext`; a zero `max_amount` or a blank
+    /// main slot is `Ok(0)` touching nothing. Runs in a nested transaction: extract the old
+    /// variant up to `max_amount`, then insert `new_variant` for the same amount. All or nothing:
+    /// if nothing was extracted or the insertion took a different amount, the nested transaction
+    /// aborts and returns `Ok(0)` with no writes kept. Errors from extract or insert propagate
+    /// after the nested abort rolls back.
+    fn exchange(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        new_variant: &ItemResource,
+        max_amount: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
+        if max_amount == 0 {
+            return Ok(0);
+        }
+        let Some(old) = self.item_variant(host) else {
+            return Ok(0);
+        };
+        match host.transaction(|host, tx| {
+            let extracted = self.extract(host, tx, &old, max_amount).map_err(Some)?;
+            if extracted == 0 {
+                return Err(None);
+            }
+            let inserted = self
+                .insert(host, tx, new_variant, extracted)
+                .map_err(Some)?;
+            if inserted != extracted {
+                return Err(None);
+            }
+            Ok(extracted)
+        }) {
+            Ok(extracted) => Ok(extracted),
+            Err(TransactionError::Aborted(Some(error))) => Err(error),
+            Err(TransactionError::Aborted(None)) => Ok(0),
+            Err(TransactionError::InvalidContext) => Err(TransactionError::InvalidContext),
+            Err(TransactionError::Unavailable) => Err(TransactionError::Unavailable),
+            Err(TransactionError::CommitRefused) => Err(TransactionError::CommitRefused),
+        }
+    }
+}
+
+/// A container item context that always reports the same variant and amount
+/// (`ConstantContainerContext`). Overflow is accepted and destroyed. Use it to check an API or
+/// simulate an operation, such as fluid extraction from a bucket: committing changes nothing
+/// anywhere. It is not a real inventory and must never be used to create items in committed
+/// gameplay. Exchanging the constant variant for another succeeds up to the constant amount
+/// because extraction is virtual and the new variant is destroyed as overflow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+// no wire: a mod-side context, invoked where it was built; never crosses the boundary.
+#[non_exhaustive]
+pub struct ConstantContainerContext {
+    main: ConstantMainSlot,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ConstantMainSlot {
+    variant: Option<ItemResource>,
+    amount: u32,
+}
+
+impl ConstantContainerContext {
+    /// Constant contents copied from `stack`: its variant and count. `stack` is never mutated.
+    pub fn new(stack: &ItemStack) -> Self {
+        Self::of(ItemResource::of(stack), stack.count())
+    }
+
+    /// A constant amount of `variant`; a zero amount is blank.
+    pub fn of(variant: ItemResource, amount: u32) -> Self {
+        let (variant, amount) = if amount == 0 {
+            (None, 0)
+        } else {
+            (Some(variant), amount)
+        };
+        Self {
+            main: ConstantMainSlot { variant, amount },
+        }
+    }
+}
+
+impl ResourceHandler<ItemResource> for ConstantMainSlot {
+    fn size(&self, _: &mut dyn ServerHost) -> usize {
+        1
+    }
+    fn resource(&self, _: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
+        if index == 0 {
+            self.variant.clone()
+        } else {
+            None
+        }
+    }
+    fn amount(&self, _: &mut dyn ServerHost, index: usize) -> i64 {
+        if index == 0 && self.variant.is_some() {
+            i64::from(self.amount)
+        } else {
+            0
+        }
+    }
+    fn capacity(
+        &self,
+        _: &mut dyn ServerHost,
+        index: usize,
+        resource: Option<&ItemResource>,
+    ) -> i64 {
+        if index == 0 && resource.is_none_or(|r| self.variant.as_ref() == Some(r)) {
+            i64::from(self.amount)
+        } else {
+            0
+        }
+    }
+    fn insert_at(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        _: usize,
+        _: &ItemResource,
+        _: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
+        Ok(0)
+    }
+    fn extract_at(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        index: usize,
+        resource: &ItemResource,
+        amount: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
+        Ok(if index == 0 && self.variant.as_ref() == Some(resource) {
+            amount.min(self.amount)
+        } else {
+            0
+        })
+    }
+}
+
+impl ContainerItemContext for ConstantContainerContext {
+    fn main_slot(&self) -> &dyn ResourceHandler<ItemResource> {
+        &self.main
+    }
+    fn insert_overflow(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        _: &ItemResource,
+        amount: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
+        Ok(amount)
+    }
+}
+
+/// A container item context with a main slot and an overflow handler
+/// (`OverflowContainerContext`). The main slot is tried first and the remainder goes to the
+/// overflow handler, such as a player inventory handler, a [`CombinedResourceHandler`] of an
+/// inventory and then a sink, or [`VoidingResourceHandler`] to destroy it. A remainder neither
+/// handler takes stays with the caller. The overflow handler must journal writes in the
+/// transaction for abort rollback, so a drop sink must queue drops for commit instead of
+/// spawning inside the transaction (the vocab ships no drop handler). Simulation is aborting the
+/// transaction.
+// no wire: a mod-side context, invoked where it was built; never crosses the boundary.
+#[non_exhaustive]
+pub struct OverflowContainerContext {
+    main: Box<dyn ResourceHandler<ItemResource>>,
+    overflow: Box<dyn ResourceHandler<ItemResource>>,
+}
+
+impl OverflowContainerContext {
+    /// A context over `main` and `overflow`.
+    pub fn new(
+        main: Box<dyn ResourceHandler<ItemResource>>,
+        overflow: Box<dyn ResourceHandler<ItemResource>>,
+    ) -> Self {
+        Self { main, overflow }
+    }
+}
+
+impl ContainerItemContext for OverflowContainerContext {
+    fn main_slot(&self) -> &dyn ResourceHandler<ItemResource> {
+        self.main.as_ref()
+    }
+    fn insert_overflow(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &TransactionContext,
+        variant: &ItemResource,
+        amount: u32,
+    ) -> Result<u32, TransactionError<Overanswered>> {
+        if !host.transaction_matches(Some(tx)) {
+            return Err(TransactionError::InvalidContext);
+        }
+        if amount == 0 {
+            return Ok(0);
+        }
+        let inserted = self.overflow.insert(host, tx, variant, amount)?;
+        checked_transfer(inserted, amount).map_err(TransactionError::Aborted)
     }
 }
 

@@ -2,9 +2,10 @@
 use mod_api::__private::entity_types as t;
 use mod_api::EntityTypeKey;
 use sunrise_core::geometry::Vec3;
+use sunrise_sim::minecart_types::behavior_spec;
 use sunrise_sim::mobs::{Mob, MobSyncedRef, OldLiving, Species};
 use sunrise_sim::store::base::{EntityBase, EntityPose, SHARED_FLAG_INVISIBLE};
-use sunrise_sim::store::classes_generated::{KINDS, kind_spec};
+use sunrise_sim::store::classes_generated::KINDS;
 use sunrise_sim::store::column::SlotColumn;
 use sunrise_sim::store::family::Family;
 use sunrise_sim::store::key::EntityKey;
@@ -198,7 +199,7 @@ pub fn shadow_style(kind: EntityTypeKey, state: &VisualState) -> Option<(f32, f3
             let (radius, strength) = sunrise_client::shadows::renderer_shadow(kind)?;
             (radius * state.scale, strength)
         }
-        _ if kind_spec(kind).is_some_and(|spec| spec.family != Family::Mob) => {
+        _ if behavior_spec(kind).is_some_and(|spec| spec.family != Family::Mob) => {
             sunrise_client::shadows::renderer_shadow(kind)?
         }
         _ => {
@@ -285,7 +286,7 @@ pub fn display_fire_animation(kind: EntityTypeKey, state: &VisualState) -> bool 
     {
         return false;
     }
-    if kind_spec(kind).is_some_and(|spec| spec.family == Family::Cart) {
+    if behavior_spec(kind).is_some_and(|spec| spec.family == Family::Cart) {
         return state.cart_fire_ticks > 0;
     }
     state.fire_ticks > 0 || state.shared_on_fire

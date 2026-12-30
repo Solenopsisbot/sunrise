@@ -1797,10 +1797,7 @@ impl ServerGame<'_> {
 
     /// Soul Speed's *location-based* modifiers and boots wear belong to the separate
     /// location-effect registry. Its particles and sound run in equipment tick order below.
-    pub(in crate::game) fn update_soul_speed_location(
-        &mut self,
-        lp: &mut crate::game::server_side::ServerTurn,
-    ) {
+    pub fn update_soul_speed_location(&mut self, lp: &mut crate::game::server_side::ServerTurn) {
         const ID: &str = "minecraft:soul_speed";
         let riding = self.server_acting_vehicle_id(lp).is_some();
         let Some(player) = lp.common.pl.player.as_mut() else {
@@ -1850,6 +1847,137 @@ impl ServerGame<'_> {
         }
         if wear && !lp.common.pl.creative {
             self.wear_boots(lp, 1);
+        }
+    }
+
+    /// `LivingEntity.stopLocationBasedEffects(stack, slot, attributes)` for the acting player.
+    pub(in crate::game::server_side) fn stop_player_location_based_effects(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        slot: sunrise_core::equipment_slot::EquipmentSlot,
+        stack: &ItemStack,
+    ) {
+        if lp.common.pl.player.as_ref().is_none_or(|p| p.client_side) {
+            return;
+        }
+        let slot_name = sunrise_items::equipment::SLOT_NAMES[slot as usize];
+        let item_mods: Vec<(String, String)> = {
+            let items = server_world_items!(self);
+            sunrise_sim::item_attributes::attribute_modifiers(stack, items)
+                .iter()
+                .filter(|row| {
+                    sunrise_sim::living_attributes::modifier_applies(&row.slot, slot_name)
+                })
+                .map(|row| (row.attribute.clone(), row.id.clone()))
+                .collect()
+        };
+        let enchant_mods: Vec<(String, String)> = server_world_stations!(self)
+            .enchantments
+            .modifier_rows(stack)
+            .into_iter()
+            .filter(|row| {
+                sunrise_gameplay_common::game::equipment_modifier_applies(&row.slot, slot_name)
+            })
+            .map(|row| (row.attribute, format!("{}/{slot_name}", row.id)))
+            .collect();
+        let soul_speed = stack.enchantment_level("minecraft:soul_speed") > 0
+            && server_world_stations!(self)
+                .enchantments
+                .get("minecraft:soul_speed")
+                .is_some_and(|def| def.matches_slot(slot_name));
+        let soul_mods = if soul_speed {
+            lp.common
+                .pl
+                .player
+                .as_ref()
+                .map(|p| p.location_effects.applied_level)
+                .filter(|&level| level > 0)
+                .map(|level| {
+                    soul_speed_modifiers(&server_world_stations!(self).enchantments, level)
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let Some(player) = lp.common.pl.player.as_mut() else {
+            return;
+        };
+        let mut removed = false;
+        for (attribute, id) in &item_mods {
+            let _ = player.set_modifier_unclamped(attribute, id, 0.0, "add_value", false);
+            removed = true;
+        }
+        for (attribute, id) in &enchant_mods {
+            let _ = player.set_modifier_unclamped(attribute, id, 0.0, "add_value", false);
+            removed = true;
+        }
+        if soul_speed {
+            player.location_effects.applied_level = 0;
+            player.location_effects.boots_level = 0;
+            for (attribute, id, _, op) in &soul_mods {
+                let _ = player.set_modifier_unclamped(attribute, id, 0.0, op, false);
+                removed = true;
+            }
+        }
+        if removed {
+            let _ = player.clamp_health_to_max();
+        }
+        if !item_mods.is_empty() {
+            lp.pl
+                .applied_modifiers
+                .retain(|(a, id)| !item_mods.iter().any(|m| m.0 == *a && m.1 == *id));
+        }
+        if !enchant_mods.is_empty() {
+            lp.pl
+                .potion_enchant_modifiers
+                .retain(|(a, id, _, _)| !enchant_mods.iter().any(|m| m.0 == *a && m.1 == *id));
+        }
+    }
+
+    /// `LivingEntity.stopLocationBasedEffects(stack, slot, attributes)` for a mob, stand, or dragon.
+    pub(in crate::game::server_side) fn stop_non_player_location_based_effects(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        target: Target,
+        slot: sunrise_core::equipment_slot::EquipmentSlot,
+        stack: &ItemStack,
+    ) {
+        use super::commands::body_by_id_mut;
+        let lv = &mut lp.common.lv;
+        let live = match target {
+            Target::Mob(id) => {
+                body_by_id_mut(&lv.store, &mut lv.bodies.mobs, id).map(|m| &mut m.extra.live)
+            }
+            Target::Stand(id) => {
+                body_by_id_mut(&lv.store, &mut lv.bodies.armor_stands, id).map(|a| &mut a.live)
+            }
+            Target::Dragon(id) => {
+                body_by_id_mut(&lv.store, &mut lv.bodies.dragons, id).map(|d| &mut d.live)
+            }
+            _ => None,
+        };
+        let Some(live) = live else {
+            return;
+        };
+        if let Err(error) = live.stop_item_modifiers(
+            slot,
+            stack,
+            server_world_items!(self),
+            &server_world_stations!(self).enchantments,
+        ) {
+            log::warn!("stop equipment modifiers: {error}");
+        }
+        if let Target::Mob(id) = target
+            && let Some(max) = live
+                .built()
+                .and_then(|map| map.computed_value_of("minecraft:max_health").ok())
+            && let Some(key) = super::native_mob_refs::mob_key(lp, id)
+        {
+            self.with_mob_turn(lp, key, |t| {
+                if t.synced.health() > max as f32 {
+                    t.synced.set_health(max as f32);
+                }
+            });
         }
     }
 

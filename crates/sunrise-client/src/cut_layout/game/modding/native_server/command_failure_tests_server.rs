@@ -79,7 +79,13 @@ fn tracked_executor_failure_survives_saved_depth_boundary() {
                             let entities = reopened.load_entities(0, 0).unwrap();
                             let cart = entities
                                 .iter()
-                                .find_map(|tag| Minecart::from_nbt(tag, CartKind::CommandBlock))
+                                .find_map(|tag| {
+                                    Minecart::from_nbt(
+                                        tag,
+                                        CartKind::CommandBlock,
+                                        &Default::default(),
+                                    )
+                                })
                                 .unwrap();
                             for command_block in [&**block, &cart.0.command] {
                                 assert_eq!(command_block.command, command);

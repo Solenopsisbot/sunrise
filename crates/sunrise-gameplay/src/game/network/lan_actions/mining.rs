@@ -85,7 +85,9 @@ impl crate::game::ServerGame<'_> {
         // Respawning gives it a new ServerPlayerGameMode: the clock goes with the body.
         play.server.destroy_pos = None;
         play.server.destroy_delay = 0;
-        play.common.using = None;
+        if play.common.using.take().is_some() {
+            play.server.presence.living_flags_dirty = true;
+        }
         play.server.last_progress = -1;
         if let Some((pos, _)) = cracked {
             self.guest_crack_gone(lp, conn, pos);

@@ -24,13 +24,20 @@ struct ServerSources {
 /// is the only one that asks the hook, and the others wait for its answer.
 static SOURCES: Mutex<Option<ServerSources>> = Mutex::new(None);
 
-/// Every byte of the packs' files, what a pack set is keyed by.
+/// Every byte of the packs' files, what a pack set is keyed by. The conditions count
+/// only beside packs or mods: the game's own data has none, and each load binds other
+/// registries to them.
 pub fn overlay_key(overlay: &sunrise_world::loot::PackOverlay) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     overlay.files.hash(&mut hasher);
     overlay.priority_layers.hash(&mut hasher);
-    overlay.conditions.hash(&mut hasher);
+    let vanilla = overlay.files.is_empty()
+        && overlay.priority_layers.is_empty()
+        && !overlay.conditions.has_mods();
+    if !vanilla {
+        overlay.conditions.hash(&mut hasher);
+    }
     hasher.finish()
 }
 
@@ -379,7 +386,7 @@ pub fn initialize_world_sync_data(
         sync.data = None;
     }
     sync.damage = Some(FrozenDamage::new(damage, overlay));
-    if overlay.kind("damage_type").next().is_some() {
+    if overlay.changes("damage_type") {
         cached_sync_data(
             sync,
             root,

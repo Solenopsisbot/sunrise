@@ -202,6 +202,27 @@ impl ChunkTicks {
         }
         self.trim();
     }
+    /// Remove every waiting occurrence of one type at one position, including saved ticks that
+    /// have not been unpacked yet.
+    fn cancel_scheduled(&mut self, pos: BlockPos, kind: TickTypeId) -> bool {
+        let key = (kind, pos);
+        let mut removed = false;
+        self.remove_if(|tick| {
+            let matches = tick.key() == key;
+            removed |= matches;
+            matches
+        });
+        if let Some(pending) = &mut self.pending {
+            let before = pending.len();
+            pending.retain(|tick| (tick.kind, tick.pos) != key);
+            removed |= pending.len() != before;
+        }
+        if removed {
+            self.positions.remove(&key);
+            self.trim();
+        }
+        removed
+    }
     pub fn pack(&self, game_time: i64) -> Vec<SavedTick> {
         let mut saved = self.pending.clone().unwrap_or_default();
         let mut queued = self.queue.values.clone();
@@ -326,6 +347,67 @@ mod tests {
         assert_eq!(level.count(), 1);
         level.tick(0, 100, |_| true, |_, _| ran += 1).unwrap();
         assert_eq!(ran, 2);
+        assert_eq!(level.count(), 0);
+    }
+    #[test]
+    fn cancellation_removes_saved_held_collected_and_uncollected_ticks() {
+        let pos = BlockPos::new(32, 64, 0);
+        let kind = TickTypeId(3);
+        let mut pending = LevelTicks::default();
+        pending
+            .add_chunk(
+                pos.chunk(),
+                ChunkTicks::from_saved(vec![tick(kind.0, pos.x, 10, 0, 0).saved(0)]),
+            )
+            .unwrap();
+        assert!(pending.has_scheduled(pos, kind));
+        assert!(pending.cancel_scheduled(pos, kind));
+        assert!(!pending.has_scheduled(pos, kind));
+        assert_eq!(pending.count(), 0);
+        let replacement = tick(kind.0, pos.x, 30, 2, 1);
+        assert_eq!(pending.schedule(replacement), ScheduleResult::Added);
+        assert!(pending.has_scheduled(pos, kind));
+        assert_eq!(
+            pending.chunk(pos.chunk()).unwrap().peek(),
+            Some(replacement)
+        );
+
+        let mut held = level();
+        let parked = tick(2, 32, 10, 0, 2);
+        assert_eq!(held.schedule(parked), ScheduleResult::Added);
+        held.begin_tick_where(10, 1, |_| true, |_| false).unwrap();
+        assert_eq!(held.next_tick().unwrap(), None);
+        held.finish_tick().unwrap();
+        assert!(held.has_scheduled(parked.pos, parked.kind));
+        assert!(held.cancel_scheduled(parked.pos, parked.kind));
+        assert!(!held.has_scheduled(parked.pos, parked.kind));
+        assert_eq!(held.count(), 0);
+
+        let mut level = level();
+        let collected = tick(0, 0, 10, 0, 0);
+        let uncollected = tick(1, 16, 10, 0, 1);
+        assert_eq!(level.schedule(collected), ScheduleResult::Added);
+        assert_eq!(level.schedule(uncollected), ScheduleResult::Added);
+        level.begin_tick(10, 1, |_| true).unwrap();
+        assert_eq!(level.peek_next_tick(), Some(collected));
+        assert!(level.will_tick_this_tick(collected.pos, collected.kind));
+        assert!(level.cancel_scheduled(collected.pos, collected.kind));
+        assert!(!level.will_tick_this_tick(collected.pos, collected.kind));
+        assert!(level.cancel_scheduled(uncollected.pos, uncollected.kind));
+        assert_eq!(level.next_tick().unwrap(), None);
+        level.finish_tick().unwrap();
+        assert_eq!(level.count(), 0);
+        assert!(!level.cancel_scheduled(collected.pos, collected.kind));
+    }
+    #[test]
+    fn cancellation_does_not_remove_a_tick_already_popped_for_its_callback() {
+        let mut level = level();
+        let active = tick(0, 0, 10, 0, 0);
+        assert_eq!(level.schedule(active), ScheduleResult::Added);
+        level.begin_tick(10, 1, |_| true).unwrap();
+        assert_eq!(level.next_tick().unwrap(), Some(active));
+        assert!(!level.cancel_scheduled(active.pos, active.kind));
+        level.finish_tick().unwrap();
         assert_eq!(level.count(), 0);
     }
     #[test]
@@ -619,6 +701,34 @@ impl LevelTicks {
     pub fn has_scheduled(&self, pos: BlockPos, kind: TickTypeId) -> bool {
         self.chunk(pos.chunk())
             .is_some_and(|c| c.has_scheduled(pos, kind))
+    }
+    /// Cancel a queued or collected-but-not-run occurrence. A tick already popped for its callback
+    /// is no longer waiting and cannot be cancelled.
+    pub fn cancel_scheduled(&mut self, pos: BlockPos, kind: TickTypeId) -> bool {
+        let key = (kind, pos);
+        let chunk_key = pos.chunk().pack();
+        let mut removed = false;
+        if let Some(chunk) = self.chunks.get_mut(&chunk_key) {
+            let old = chunk.peek();
+            removed |= chunk.cancel_scheduled(pos, kind);
+            if chunk.held.is_empty() {
+                self.held_chunks.remove(&chunk_key);
+            }
+            if chunk.peek() != old {
+                if let Some(head) = chunk.peek() {
+                    self.deadlines.put(chunk_key, head.trigger_tick);
+                } else {
+                    self.deadlines.remove(chunk_key);
+                }
+            }
+        }
+        let queued_before = self.to_run.len();
+        self.to_run.retain(|tick| tick.key() != key);
+        removed |= self.to_run.len() != queued_before;
+        if !self.to_run_set.is_empty() && !self.to_run.iter().any(|tick| tick.key() == key) {
+            self.to_run_set.remove(&key);
+        }
+        removed
     }
     pub fn will_tick_this_tick(&mut self, pos: BlockPos, kind: TickTypeId) -> bool {
         if self.to_run_set.is_empty() && !self.to_run.is_empty() {

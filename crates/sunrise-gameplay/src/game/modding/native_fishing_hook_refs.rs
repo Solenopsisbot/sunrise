@@ -1,7 +1,9 @@
-//! Fishing-hook handles for native server mods. A cast hook lives with the
-//! player who cast it, not in a level list, so a handle finds it through them.
+//! Native fishing handles resolve through the current level's store and hook column.
 use super::commands::Target;
+use crate::game::server_side::ServerTurn;
+use mod_api::PlayerRef;
 use mod_api::{EntityRef, FishingHookRef};
+use sunrise_items::items::ItemStack;
 
 impl crate::game::ServerGame<'_> {
     /// Narrows an entity to a cast fishing hook. None for another kind, a
@@ -11,10 +13,53 @@ impl crate::game::ServerGame<'_> {
         lp: &crate::game::server_side::ServerTurn,
         entity: EntityRef,
     ) -> Option<FishingHookRef> {
+        self.fishing_hook_by_id(lp, entity.id().get())?;
         matches!(self.native_entity_target(lp, entity)?, Target::Hook(_))
             .then(|| FishingHookRef::new(entity))
     }
 
+    pub fn player_fishing_hook(
+        &self,
+        lp: &ServerTurn,
+        player: PlayerRef,
+    ) -> Option<FishingHookRef> {
+        if !self.common.is_logical_server() {
+            return None;
+        }
+        self.player_handle_view(lp, player)?;
+        let (key, _) = self.common.own_hook(&lp.common, player.uuid())?;
+        let id = lp.common.lv.store.base(key)?.id.get();
+        self.fishing_hook(lp, self.entity(lp, id)?)
+    }
+    pub fn spawn_fishing_hook(
+        &mut self,
+        lp: &mut ServerTurn,
+        player: PlayerRef,
+        luck: i32,
+        lure: i32,
+    ) -> Option<FishingHookRef> {
+        self.native_living_player_turn(lp, player)
+            .ok()?
+            .run(lp, self, |game, lp| {
+                let key = game.cast_fishing_hook(lp, luck, lure)?;
+                let id = lp.common.lv.store.base(key)?.id.get();
+                game.fishing_hook(lp, game.entity(lp, id)?)
+            })?
+    }
+    pub fn fishing_hook_retrieve(
+        &mut self,
+        lp: &mut ServerTurn,
+        hook: FishingHookRef,
+        rod: &ItemStack,
+    ) -> Option<i32> {
+        self.fishing_hook(lp, hook.entity())?;
+        let (key, _, owner) = self.fishing_hook_by_id(lp, hook.entity().id().get())?;
+        let target = self.target_by_uuid(lp, owner)?;
+        self.for_player(lp, target, |game, lp| {
+            game.fishing_hook(lp, hook.entity())?;
+            game.retrieve_hook_damage(lp, key, rod)
+        })?
+    }
     /// `FishingHook.getPlayerOwner`: the player who cast it. None for a stale
     /// handle.
     pub(in crate::game) fn fishing_hook_player_owner(

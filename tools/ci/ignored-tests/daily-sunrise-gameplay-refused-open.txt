@@ -1,0 +1,3 @@
+sunrise-gameplay game::lan_actions::refused_open_tests::a_locked_container_closes_the_window_that_was_open lib daily child-process
+sunrise-gameplay game::lan_actions::refused_open_tests::a_spectator_opens_every_block_with_a_menu_but_no_unrolled_chest lib daily child-process
+sunrise-gameplay game::lan_actions::refused_open_tests::a_vehicle_opened_over_its_own_window_keeps_its_items lib daily child-process

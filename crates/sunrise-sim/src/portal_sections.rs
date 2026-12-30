@@ -3,7 +3,7 @@
 //! `Game::find_entity_portals` asks the same sections every tick whether their
 //! palette may hold a portal state. The answer only changes when a chunk's
 //! blocks change, so it is kept per chunk until the weak handle stops matching.
-use crate::{chunk::Chunk, fast_hash::FxHashMap, section_mask::SectionMask};
+use crate::{chunk::Chunk, chunk_map::ChunkMap, fast_hash::FxHashMap, section_mask::SectionMask};
 use std::sync::{Arc, Weak};
 
 struct Cached {
@@ -19,11 +19,14 @@ struct Cached {
 #[derive(Default)]
 pub struct PortalSections {
     chunks: FxHashMap<(i32, i32), Cached>, // LOOKUP
+    /// The last [`Self::any`] answer and the content revision it was read at.
+    any: Option<(u64, bool)>,
 }
 
 impl PortalSections {
     pub fn clear(&mut self) {
         self.chunks.clear();
+        self.any = None;
     }
     pub fn remove(&mut self, key: &(i32, i32)) {
         self.chunks.remove(key);
@@ -53,6 +56,20 @@ impl PortalSections {
             cached.chunk = Arc::downgrade(chunk);
         }
         cached.sections
+    }
+    /// Whether any resident column has a section whose palette may hold a portal.
+    pub fn any(&mut self, chunks: &ChunkMap, mut portal: impl FnMut(u32) -> bool) -> bool {
+        let revision = chunks.content_revision();
+        if let Some((read_at, any)) = self.any
+            && read_at == revision
+        {
+            return any;
+        }
+        let any = chunks
+            .iter()
+            .any(|(&key, chunk)| !self.get(key, chunk, &mut portal).is_empty());
+        self.any = Some((revision, any));
+        any
     }
 }
 
@@ -91,6 +108,23 @@ mod tests {
         );
         cache.remove(&(0, 0));
         assert!(cache.chunks.is_empty());
+    }
+
+    #[test]
+    fn the_whole_map_is_read_again_only_after_a_write() {
+        let mut cache = PortalSections::default();
+        let mut map = ChunkMap::default();
+        map.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        assert!(!cache.any(&map, |id| id == 7));
+        assert!(!cache.any(&map, |_| panic!("nothing was written")));
+        Arc::make_mut(map.get_mut(&(0, 0)).unwrap()).set(0, MIN_Y, 0, 7);
+        assert!(cache.any(&map, |id| id == 7));
+        map.remove(&(0, 0));
+        assert!(!cache.any(&map, |id| id == 7));
+        map.insert((1, 0), Arc::new(Chunk::empty(1, 0)));
+        assert!(!cache.any(&map, |id| id == 7));
+        cache.clear(); // resource reload: the same blocks, with changed facts
+        assert!(cache.any(&map, |id| id == 0));
     }
 
     #[test]

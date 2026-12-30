@@ -1122,6 +1122,58 @@ mod tests {
         assert_eq!(render(&Config::default()), TEMPLATE);
     }
 
+    #[test]
+    fn hosting_guide_settings_match_defaults() {
+        let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let guide = std::fs::read_to_string(workspace_root.join("docs/hosting.md"))
+            .expect("read docs/hosting.md");
+        let settings = guide
+            .split_once("## 4. Settings: `server.toml`")
+            .expect("find the server.toml settings section")
+            .1;
+        let toml = settings
+            .split_once("```toml")
+            .expect("find the settings TOML block")
+            .1
+            .split_once("```")
+            .expect("close the settings TOML block")
+            .0;
+
+        let guide_value: toml::Value = toml::from_str(toml).expect("parse the settings TOML block");
+        let template_value: toml::Value =
+            toml::from_str(TEMPLATE).expect("parse the config template");
+        // `[transfer]` and `[discord]` are documented in their own places, not in this block.
+        for section in [
+            "server",
+            "world",
+            "properties",
+            "engine",
+            "backups",
+            "updates",
+            "panel",
+            "api",
+        ] {
+            let expected = template_value
+                .get(section)
+                .unwrap_or_else(|| panic!("config template is missing [{section}]"))
+                .as_table()
+                .expect("config template section is a table");
+            let actual = guide_value
+                .get(section)
+                .unwrap_or_else(|| panic!("hosting guide is missing [{section}]"))
+                .as_table()
+                .expect("hosting guide section is a table");
+            for key in expected.keys() {
+                assert!(
+                    actual.contains_key(key),
+                    "hosting guide is missing [{section}].{key}"
+                );
+            }
+        }
+
+        assert_eq!(Config::parse(toml).unwrap(), Config::default());
+    }
+
     /// A server.toml from before the far ring was removed still loads, its `max_view_distance` unread.
     #[test]
     fn an_old_max_view_distance_is_ignored() {

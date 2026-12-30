@@ -148,6 +148,38 @@ pub fn schedule_block_tick(
     ticks.schedule_block(game_time, pos, block, delay, engine_tick_priority(priority))
         != sunrise_core::ticks::ScheduleResult::MissingChunk
 }
+/// Cancel a waiting scheduled block tick and mark its chunk dirty when an actual removal occurs.
+pub fn cancel_block_tick_id(
+    ticks: &mut sunrise_world::level::Ticks,
+    modified: &mut sunrise_level::world::ModifiedChunks,
+    pos: sunrise_core::position::BlockPos,
+    block: sunrise_world::level::states::BlockId,
+) -> bool {
+    let removed = ticks.cancel_block_tick(pos, block);
+    if removed {
+        modified.insert((pos.x >> 4, pos.z >> 4));
+    }
+    removed
+}
+/// Cancel a waiting scheduled block tick and mark its chunk dirty when an actual removal occurs.
+/// False when the block has no world form or no tick is waiting in its loaded chunk.
+pub fn cancel_block_tick(
+    ticks: &mut sunrise_world::level::Ticks,
+    modified: &mut sunrise_level::world::ModifiedChunks,
+    behaviours: &sunrise_world::level::Behaviours,
+    [x, y, z]: [i32; 3],
+    block: mod_api::BlockKey,
+) -> bool {
+    let Some(block) = behavior_block(block, behaviours) else {
+        return false;
+    };
+    cancel_block_tick_id(
+        ticks,
+        modified,
+        sunrise_core::position::BlockPos::new(x, y, z),
+        block,
+    )
+}
 /// `ScheduledTickAccess.scheduleTick(pos, fluid, delay, priority)` into the level's fluid queue,
 /// as [`schedule_block_tick`].
 pub fn schedule_fluid_tick(
@@ -552,7 +584,7 @@ pub mod component_edit;
 #[path = "api_values/stack_count.rs"]
 pub mod stack_count;
 #[allow(unused_imports)]
-pub use stack_count::TryIntoEnginePreservingCount;
+pub use stack_count::{TryIntoEnginePreservingCount, slot_write};
 
 pub trait TryIntoEngine<Context: ?Sized = Items> {
     type Engine;
@@ -810,7 +842,7 @@ impl TryIntoEngine for mod_api::ItemCost {
         if self.stack.count() > maximum {
             return Err(StackWriteError::CountExceeded { maximum });
         }
-        let stack = self.stack.try_into_engine_preserving_count(items)?;
+        let stack = stack_count::cost_stack(&self.stack, items)?;
         if &*stack.item == "minecraft:air" {
             return Err(StackWriteError::EmptyEngineStack);
         }
@@ -1050,7 +1082,7 @@ pub fn decode_stack_record(value: &ApiStack, item: Arc<str>) -> EngineStack {
             extra: None,
         };
     }
-    let (_, extra) = if value.damage_component() == Some(0) {
+    let (written_damage, extra) = if value.damage_component() == Some(0) {
         let mut patch = value
             .components()
             .map(|patch| patch.as_nbt().clone())
@@ -1066,7 +1098,8 @@ pub fn decode_stack_record(value: &ApiStack, item: Arc<str>) -> EngineStack {
     EngineStack {
         item,
         count: value.count(),
-        damage: value.damage(),
+        // A patch may name the damage without its namespace.
+        damage: value.damage_component().unwrap_or(written_damage),
         extra,
     }
 }
@@ -2015,9 +2048,9 @@ pub mod stack_limit_tests {
         short_max
             .set_components([("minecraft:max_stack_size".into(), Tag::Short(1))].into())
             .unwrap();
-        assert_eq!(
-            short_max.try_into_engine(&items),
-            Err(StackWriteError::InvalidMaximum)
+        assert!(
+            short_max.try_into_engine(&items).is_ok(),
+            "the codec reads any number"
         );
         for maximum in [1, 99] {
             let mut stack = ApiStack::new(key, maximum).unwrap();
@@ -2032,6 +2065,39 @@ pub mod stack_limit_tests {
                 .unwrap();
             assert_eq!(stack.try_into_engine(&items).unwrap().count, maximum);
         }
+    }
+
+    #[test]
+    fn a_raised_default_size_takes_whole_stacks_and_lower_patches() {
+        let mut items = catalog();
+        Arc::make_mut(&mut items.items)
+            .get_mut("minecraft:stick")
+            .unwrap()
+            .max_stack = 500;
+        let key = mod_api::__private::item_key("minecraft:stick").unwrap();
+        let write = |count: u32, size: Option<i32>| {
+            let mut stack = ApiStack::new(key, count).unwrap();
+            if let Some(size) = size {
+                stack
+                    .set_components(
+                        [(JavaString::from("minecraft:max_stack_size"), Tag::Int(size))].into(),
+                    )
+                    .unwrap();
+            }
+            stack.try_into_engine(&items).map(|stack| stack.count)
+        };
+        assert_eq!(write(500, None), Ok(500));
+        assert_eq!(write(500, Some(500)), Ok(500));
+        assert_eq!(write(200, Some(200)), Ok(200));
+        assert_eq!(
+            write(501, None),
+            Err(StackWriteError::CountExceeded { maximum: 500 })
+        );
+        assert_eq!(
+            write(201, Some(200)),
+            Err(StackWriteError::CountExceeded { maximum: 200 })
+        );
+        assert_eq!(write(1, Some(501)), Err(StackWriteError::InvalidMaximum));
     }
 
     #[cfg(test)]
@@ -2128,6 +2194,9 @@ pub mod stack_limit_tests {
                 "read {patch:?}"
             );
             let back = api.try_into_engine(&items).unwrap();
+            // A write leaves out what the item says itself.
+            let mut original = original;
+            original.settle(&items);
             assert_eq!(
                 sunrise_items::item_data::component_snapshot(&original),
                 sunrise_items::item_data::component_snapshot(&back),
@@ -2211,7 +2280,7 @@ pub mod stack_limit_tests {
 
     #[cfg(test)]
     #[test]
-    fn full_stack_write_round_trips_bare_damage() {
+    fn full_stack_write_names_a_bare_damage() {
         mod_api::testing::with_parts_registration_probe(
             Default::default(),
             |_| (),
@@ -2228,8 +2297,8 @@ pub mod stack_limit_tests {
 
                 let written = draft.try_into_engine(&items).unwrap();
                 let round_trip = written.try_into_api().unwrap();
-                assert_eq!(round_trip.damage_component(), None);
-                assert_eq!(round_trip.components().unwrap().as_nbt(), &patch);
+                assert_eq!(round_trip.damage_component(), Some(4));
+                assert!(round_trip.components().is_none());
             },
         );
     }
@@ -2424,6 +2493,7 @@ impl TryIntoEngine<()> for mod_api::BlockEntityTypeDecl {
         Ok(Self::Engine {
             id: self.id.clone(),
             blocks: self.blocks.clone(),
+            lockable: self.lockable,
         })
     }
 }

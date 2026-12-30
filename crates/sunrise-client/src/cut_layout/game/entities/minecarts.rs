@@ -20,6 +20,10 @@ pub(crate) mod lifetime_tests;
 pub(crate) mod minecart_tnt_tests;
 
 #[cfg(test)]
+#[path = "minecarts/mod_minecart_tests.rs"]
+mod mod_minecart_tests;
+
+#[cfg(test)]
 #[path = "minecarts/tests.rs"]
 pub(crate) mod tests;
 

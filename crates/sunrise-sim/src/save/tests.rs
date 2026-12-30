@@ -1515,11 +1515,11 @@ fn crafter_block_entity_round_trips() {
     crafter.crafting_ticks = 3;
     let tag = block_entity_encode::encode(
         (7, 8, 9),
-        &crate::containers::BlockEntity::Crafter(crafter),
+        &crate::containers::BlockEntity::Crafter(Box::new(crafter)),
         "minecraft:crafter",
         &Default::default(),
     );
-    let (pos, back) = decode_block_entity(&tag).expect("crafter");
+    let (pos, back) = decode_block_entity(&tag, &Default::default()).expect("crafter");
     assert_eq!(pos, (7, 8, 9));
     let crate::containers::BlockEntity::Crafter(back) = back else {
         panic!("not a crafter");
@@ -1541,11 +1541,11 @@ fn crafter_triggered_keeps_the_whole_int() {
         };
         let tag = block_entity_encode::encode(
             (0, 0, 0),
-            &crate::containers::BlockEntity::Crafter(crafter),
+            &crate::containers::BlockEntity::Crafter(Box::new(crafter)),
             "minecraft:crafter",
             &Default::default(),
         );
-        let (_, back) = decode_block_entity(&tag).expect("crafter");
+        let (_, back) = decode_block_entity(&tag, &Default::default()).expect("crafter");
         let crate::containers::BlockEntity::Crafter(back) = back else {
             panic!("not a crafter");
         };
@@ -1563,7 +1563,7 @@ fn crafter_triggered_double_load_floors_and_saturates() {
             ("z", Tag::Int(0)),
             ("triggered", Tag::Double(value.to_bits())),
         ]);
-        let (_, back) = decode_block_entity(&tag).expect("crafter");
+        let (_, back) = decode_block_entity(&tag, &Default::default()).expect("crafter");
         let crate::containers::BlockEntity::Crafter(back) = back else {
             panic!("not a crafter");
         };
@@ -1585,7 +1585,7 @@ fn campfire_block_entity_round_trips() {
     );
     // One block entity type for both campfires.
     assert_eq!(text(tag.get("id")).as_deref(), Some("minecraft:campfire"));
-    let (pos, back) = decode_block_entity(&tag).expect("campfire");
+    let (pos, back) = decode_block_entity(&tag, &Default::default()).expect("campfire");
     assert_eq!(pos, (3, 64, -2));
     let crate::containers::BlockEntity::Campfire(back) = back else {
         panic!("not a campfire");
@@ -1605,7 +1605,7 @@ fn campfire_block_entity_round_trips() {
 fn a_lecterns_page_loads_within_its_book() {
     let page_of = |tag: &str| {
         let tag = sunrise_core::nbt::parse_snbt(tag).unwrap().0;
-        let (_, entity) = decode_block_entity(&tag).expect("lectern");
+        let (_, entity) = decode_block_entity(&tag, &Default::default()).expect("lectern");
         let crate::containers::BlockEntity::Lectern(l) = entity else {
             panic!("not a lectern");
         };
@@ -1644,7 +1644,7 @@ fn a_lecterns_page_loads_within_its_book() {
         book(r#""one","two","three""#)
     );
     let tag = sunrise_core::nbt::parse_snbt(&tag).unwrap().0;
-    let (pos, entity) = decode_block_entity(&tag).expect("lectern");
+    let (pos, entity) = decode_block_entity(&tag, &Default::default()).expect("lectern");
     let crate::containers::BlockEntity::Lectern(l) = entity else {
         panic!("not a lectern");
     };
@@ -1663,7 +1663,7 @@ fn a_lecterns_page_loads_within_its_book() {
     );
     let disk = sunrise_core::nbt::parse_snbt(&disk).unwrap().0;
     let save = |original: &Tag| {
-        let (pos, entity) = decode_block_entity(original).expect("lectern");
+        let (pos, entity) = decode_block_entity(original, &Default::default()).expect("lectern");
         let current =
             block_entity_encode::encode(pos, &entity, "minecraft:lectern", &Default::default());
         overlay_block_entity_source(
@@ -1687,7 +1687,7 @@ fn a_beacons_levels_are_never_loaded() {
         let current = block_entity_encode::encode((1, 64, 2), entity, "minecraft:beacon", &items);
         overlay_block_entity_source(original, entity, "minecraft:beacon", &current, &items)
     };
-    let load = |tag: &Tag| match decode_block_entity(tag).expect("beacon") {
+    let load = |tag: &Tag| match decode_block_entity(tag, &Default::default()).expect("beacon") {
         (_, BlockEntity::Beacon(beacon)) => beacon,
         _ => panic!("not a beacon"),
     };
@@ -1767,7 +1767,7 @@ fn a_chest_loot_table_takes_precedence_over_saved_items() {
     )
     .unwrap()
     .0;
-    let (_, chest) = decode_block_entity(&saved).expect("chest");
+    let (_, chest) = decode_block_entity(&saved, &Default::default()).expect("chest");
     assert!(
         chest.slots().iter().all(Option::is_none),
         "ChestBlockEntity.loadAdditional ignores Items when a loot table loads"
@@ -1792,7 +1792,7 @@ fn a_chest_loot_table_takes_precedence_over_saved_items() {
         panic!("compound");
     };
     fields.remove_str("LootTable");
-    let (_, chest) = decode_block_entity(&saved).expect("chest without table");
+    let (_, chest) = decode_block_entity(&saved, &Default::default()).expect("chest without table");
     let item = chest.slots()[3].as_ref().expect("saved item");
     assert_eq!(item.item.as_ref(), "minecraft:diamond");
     assert_eq!(item.count, 7);
@@ -1816,7 +1816,7 @@ fn every_randomizable_container_lets_its_loot_table_win_over_saved_items() {
         ))
         .unwrap()
         .0;
-        let (_, container) = decode_block_entity(&saved).expect(id);
+        let (_, container) = decode_block_entity(&saved, &Default::default()).expect(id);
         assert_eq!(container.slots().len(), size, "{id}");
         assert!(
             container.slots().iter().all(Option::is_none),
@@ -1844,7 +1844,7 @@ fn every_randomizable_container_lets_its_loot_table_win_over_saved_items() {
             panic!("compound");
         };
         fields.remove_str("LootTable");
-        let (_, container) = decode_block_entity(&saved).expect(id);
+        let (_, container) = decode_block_entity(&saved, &Default::default()).expect(id);
         let item = container.slots()[3].as_ref().expect("saved item");
         assert_eq!(item.item.as_ref(), "minecraft:diamond", "{id}");
         assert_eq!(item.count, 7, "{id}");
@@ -1868,7 +1868,7 @@ fn invalid_container_loot_tables_leave_saved_items_intact() {
             ))
             .unwrap()
             .0;
-            let (_, container) = decode_block_entity(&saved).expect(id);
+            let (_, container) = decode_block_entity(&saved, &Default::default()).expect(id);
             let item = container.slots()[0]
                 .as_ref()
                 .expect("saved item with invalid table");
@@ -1887,7 +1887,7 @@ fn a_locked_chest_keeps_its_lock_through_decode_and_encode() {
     )
     .unwrap()
     .0;
-    let (pos, chest) = decode_block_entity(&saved).expect("chest");
+    let (pos, chest) = decode_block_entity(&saved, &Default::default()).expect("chest");
     assert_eq!(chest.slots().len(), 27);
     assert_eq!(pos, (1, 2, 3));
     // The encoded entity has no field to carry the lock...
@@ -1917,7 +1917,7 @@ fn spawner_block_entity_round_trips() {
     )
     .unwrap()
     .0;
-    let (pos, back) = decode_block_entity(&saved).expect("spawner");
+    let (pos, back) = decode_block_entity(&saved, &Default::default()).expect("spawner");
     assert_eq!(pos, (67, -52, -64));
     let crate::containers::BlockEntity::Spawner(spawner) = &back else {
         panic!("not a spawner");
@@ -1925,7 +1925,7 @@ fn spawner_block_entity_round_trips() {
     let next = spawner.next_data().and_then(|d| d.id());
     assert_eq!(next.as_deref(), Some("minecraft:zombie"));
     let tag = block_entity_encode::encode(pos, &back, "minecraft:spawner", &Default::default());
-    let (_, again) = decode_block_entity(&tag).expect("spawner again");
+    let (_, again) = decode_block_entity(&tag, &Default::default()).expect("spawner again");
     let crate::containers::BlockEntity::Spawner(again) = again else {
         panic!("not a spawner");
     };
@@ -2046,20 +2046,36 @@ fn native_saved_ids_must_match_the_declared_block_membership() {
             // Some vanilla types have no client representation yet. Membership
             // must not discard any entity that the decoder can represent.
             assert_eq!(
-                decode_block_entity_for_block(&saved, block).is_some(),
-                decode_block_entity(&saved).is_some(),
+                decode_block_entity_for_block(&saved, block, &Default::default()).is_some(),
+                decode_block_entity(&saved, &Default::default()).is_some(),
                 "{kind} on {block}"
             );
         }
     }
     assert_eq!(
-        decode_block_entity_for_block(&tag("minecraft:chest"), "minecraft:trapped_chest").is_some(),
+        decode_block_entity_for_block(
+            &tag("minecraft:chest"),
+            "minecraft:trapped_chest",
+            &Default::default()
+        )
+        .is_some(),
         accepted
     );
-    assert!(decode_block_entity_for_block(&tag("minecraft:banner"), "minecraft:stone").is_none());
     assert!(
-        decode_block_entity_for_block(&tag("minecraft:banner"), "minecraft:trapped_chest")
-            .is_none()
+        decode_block_entity_for_block(
+            &tag("minecraft:banner"),
+            "minecraft:stone",
+            &Default::default()
+        )
+        .is_none()
+    );
+    assert!(
+        decode_block_entity_for_block(
+            &tag("minecraft:banner"),
+            "minecraft:trapped_chest",
+            &Default::default()
+        )
+        .is_none()
     );
     for block in [
         "trapped_chest",
@@ -2073,12 +2089,14 @@ fn native_saved_ids_must_match_the_declared_block_membership() {
         let block = format!("minecraft:{block}");
         let kind = crate::lan::chunks::block_entity_type(&block).unwrap();
         assert!(
-            decode_block_entity_for_block(&tag(kind), &block).is_some(),
+            decode_block_entity_for_block(&tag(kind), &block, &Default::default()).is_some(),
             "{kind} on {block}"
         );
     }
     for block in ["test:press", "test:mill"] {
-        let (_, entity) = decode_block_entity_for_block(&tag("test:machine"), block).unwrap();
+        let (_, entity) =
+            decode_block_entity_for_block(&tag("test:machine"), block, &Default::default())
+                .unwrap();
         assert!(entity.fits(block));
         assert_eq!(entity.id(), "test:machine");
         let crate::containers::BlockEntity::Mod(m) = entity else {
@@ -2092,7 +2110,7 @@ fn native_saved_ids_must_match_the_declared_block_membership() {
             "minecraft:banner",
         ] {
             assert!(
-                decode_block_entity_for_block(&tag(id), block).is_none(),
+                decode_block_entity_for_block(&tag(id), block, &Default::default()).is_none(),
                 "{id}"
             );
         }
@@ -2103,10 +2121,18 @@ fn native_saved_ids_must_match_the_declared_block_membership() {
         "other:press",
         "minecraft:stone",
     ] {
-        assert!(decode_block_entity_for_block(&tag("test:machine"), block).is_none());
+        assert!(
+            decode_block_entity_for_block(&tag("test:machine"), block, &Default::default())
+                .is_none()
+        );
     }
     assert!(
-        decode_block_entity_for_block(&tag("minecraft:banner"), "minecraft:white_banner").is_some()
+        decode_block_entity_for_block(
+            &tag("minecraft:banner"),
+            "minecraft:white_banner",
+            &Default::default()
+        )
+        .is_some()
     );
 }
 
@@ -2117,7 +2143,7 @@ fn queued_client_update_fields_are_not_saved_or_taken_by_a_save() {
     )
     .unwrap()
     .0;
-    let (pos, entity) = decode_block_entity(&saved).unwrap();
+    let (pos, entity) = decode_block_entity(&saved, &Default::default()).unwrap();
     let crate::containers::BlockEntity::Mod(machine) = &entity else {
         panic!("not a mod's");
     };
@@ -2136,7 +2162,7 @@ fn published_shapes_are_saved_with_the_block_entity_and_come_back_on_load() {
     let saved = sunrise_core::nbt::parse_snbt(r#"{id:"test:bus",x:5,y:-60,z:12,progress:7}"#)
         .unwrap()
         .0;
-    let (pos, entity) = decode_block_entity(&saved).unwrap();
+    let (pos, entity) = decode_block_entity(&saved, &Default::default()).unwrap();
     let BlockEntity::Mod(mut bus) = entity else {
         panic!("not a mod's");
     };
@@ -2150,7 +2176,7 @@ fn published_shapes_are_saved_with_the_block_entity_and_come_back_on_load() {
     let saved =
         block_entity_encode::encode(pos, &BlockEntity::Mod(bus), "test:bus", &Default::default());
     // Kept apart from the mod's own fields.
-    let (_, back) = decode_block_entity(&saved).unwrap();
+    let (_, back) = decode_block_entity(&saved, &Default::default()).unwrap();
     let BlockEntity::Mod(back) = back else {
         panic!("not a mod's");
     };
@@ -2169,7 +2195,7 @@ fn published_shapes_are_saved_with_the_block_entity_and_come_back_on_load() {
             ("collision".into(), Tag::LongArray(vec![])),
         ])),
     );
-    let (_, bad) = decode_block_entity(&Tag::Compound(bad)).unwrap();
+    let (_, bad) = decode_block_entity(&Tag::Compound(bad), &Default::default()).unwrap();
     let BlockEntity::Mod(bad) = bad else {
         panic!("not a mod's");
     };
@@ -2186,7 +2212,9 @@ fn mod_block_entity_items_claim_only_the_slots_written() {
     let saved = parse(
         r#"{id:"test:machine",x:0,y:64,z:0,Items:[{Slot:0b,raw:"superseded"},{Slot:1b,raw:"retained"},{raw:"no slot"}]}"#,
     );
-    let (pos, BlockEntity::Mod(mut data)) = decode_block_entity(&saved).unwrap() else {
+    let (pos, BlockEntity::Mod(mut data)) =
+        decode_block_entity(&saved, &Default::default()).unwrap()
+    else {
         panic!("expected mod block entity")
     };
     let encode = |data: &ModBlockEntity| {
@@ -2206,7 +2234,9 @@ fn mod_block_entity_items_claim_only_the_slots_written() {
             r#"[{Slot:0b,id:"minecraft:stone",count:2},{Slot:1b,raw:"retained"},{raw:"no slot"}]"#
         ))
     );
-    let (_, BlockEntity::Mod(reloaded)) = decode_block_entity(&encoded).unwrap() else {
+    let (_, BlockEntity::Mod(reloaded)) =
+        decode_block_entity(&encoded, &Default::default()).unwrap()
+    else {
         panic!("expected mod block entity")
     };
     assert_eq!(reloaded.items[0], data.items[0]);
@@ -2230,7 +2260,7 @@ fn mod_block_entity_items_claim_only_the_slots_written() {
     );
     let (_, BlockEntity::Mod(mixed)) = decode_block_entity(&parse(
         r#"{id:"test:machine",x:0,y:64,z:0,Items:[{Slot:0b,raw:"opaque"},{Slot:1b,id:"minecraft:stone",count:2}]}"#,
-    ))
+    ), &Default::default())
     .unwrap() else {
         panic!("expected mod block entity")
     };
@@ -2269,7 +2299,8 @@ fn mod_block_entity_round_trips_the_first_and_last_byte_indexed_slots() {
     .unwrap()
     .0;
     assert_eq!(saved.get("Items"), Some(&expected_rows));
-    let (_, BlockEntity::Mod(reloaded)) = decode_block_entity(&saved).unwrap() else {
+    let (_, BlockEntity::Mod(reloaded)) = decode_block_entity(&saved, &Default::default()).unwrap()
+    else {
         panic!("expected mod block entity")
     };
     assert_eq!(reloaded.items, items);
@@ -2283,7 +2314,7 @@ fn a_slot_write_grows_a_mod_holder_only_to_that_slot() {
     let saved = sunrise_core::nbt::parse_snbt(r#"{id:"gtmod:vault",x:0,y:0,z:0}"#)
         .unwrap()
         .0;
-    let (_, mut back) = decode_block_entity(&saved).expect("mod block entity");
+    let (_, mut back) = decode_block_entity(&saved, &Default::default()).expect("mod block entity");
     let crate::containers::BlockEntity::Mod(m) = &mut back else {
         panic!("not a mod's");
     };
@@ -2302,7 +2333,7 @@ fn mod_block_entity_round_trips() {
     )
     .unwrap()
     .0;
-    let (pos, back) = decode_block_entity(&saved).expect("mod block entity");
+    let (pos, back) = decode_block_entity(&saved, &Default::default()).expect("mod block entity");
     assert_eq!(pos, (5, -60, 12));
     let crate::containers::BlockEntity::Mod(m) = &back else {
         panic!("not a mod's");
@@ -2333,7 +2364,8 @@ fn mod_block_entity_round_trips() {
         ))
         .unwrap()
         .0;
-        let (pos, back) = decode_block_entity(&saved).expect("mod block entity");
+        let (pos, back) =
+            decode_block_entity(&saved, &Default::default()).expect("mod block entity");
         let crate::containers::BlockEntity::Mod(m) = &back else {
             panic!("not a mod's");
         };
@@ -2350,7 +2382,7 @@ fn mod_block_entity_round_trips() {
     )
     .unwrap()
     .0;
-    let (pos, back) = decode_block_entity(&saved).expect("mod block entity");
+    let (pos, back) = decode_block_entity(&saved, &Default::default()).expect("mod block entity");
     let crate::containers::BlockEntity::Mod(m) = &back else {
         panic!("not a mod's");
     };
@@ -2395,7 +2427,8 @@ fn mod_block_entity_round_trips() {
         ),
         (duplicate, duplicate, &[]),
     ] {
-        let (pos, back) = decode_block_entity(&parse(input)).expect("mod block entity");
+        let (pos, back) =
+            decode_block_entity(&parse(input), &Default::default()).expect("mod block entity");
         let crate::containers::BlockEntity::Mod(m) = &back else {
             panic!("not a mod's");
         };
@@ -2411,7 +2444,7 @@ fn mod_block_entity_round_trips() {
         .unwrap()
         .0;
     assert!(!matches!(
-        decode_block_entity(&ender),
+        decode_block_entity(&ender, &Default::default()),
         Some((_, crate::containers::BlockEntity::Mod(_)))
     ));
 }
@@ -2454,8 +2487,9 @@ fn mod_block_entity_item_slots_round_trip_as_unsigned_bytes() {
     );
 
     // Reloading with the declared shape restores slots 0 and 255.
-    let reloaded = decode_mod_block_entity("test:vault".into(), &encoded, 256, &[])
-        .expect("declared mod vault");
+    let reloaded =
+        decode_mod_block_entity("test:vault".into(), &encoded, 256, &[], &Default::default())
+            .expect("declared mod vault");
     assert_eq!(reloaded.items.len(), 256);
     assert_eq!(reloaded.items[0].as_ref(), Some(&stone));
     assert_eq!(reloaded.items[255].as_ref(), Some(&iron));
@@ -2475,8 +2509,8 @@ fn mod_block_entity_item_slots_round_trip_as_unsigned_bytes() {
     let mixed = parse(
         r#"{id:"test:vault",x:4,y:64,z:-2,Items:[{Slot:0b,id:"minecraft:stone",count:3},{Slot:256,id:"minecraft:dirt",count:7},{Slot:-1,id:"minecraft:coal",count:1},{Slot:1,id:"minecraft:sand",count:1},{Slot:5b,id:"minecraft:dirt",count:1},{Slot:5b,id:"minecraft:dirt",count:2},{Slot:9b,id:"minecraft:dirt",count:1},{raw:"no slot"}]}"#,
     );
-    let bounded =
-        decode_mod_block_entity("test:vault".into(), &mixed, 9, &[]).expect("bounded vault");
+    let bounded = decode_mod_block_entity("test:vault".into(), &mixed, 9, &[], &Default::default())
+        .expect("bounded vault");
     assert_eq!(bounded.items[0].as_ref(), Some(&stone));
     assert!(bounded.items.iter().skip(1).all(Option::is_none));
     assert_eq!(
@@ -2488,7 +2522,8 @@ fn mod_block_entity_item_slots_round_trip_as_unsigned_bytes() {
 
     // Slotless declared shape keeps Items verbatim in nbt.
     let slotless =
-        decode_mod_block_entity("test:vault".into(), &encoded, 0, &[]).expect("slotless");
+        decode_mod_block_entity("test:vault".into(), &encoded, 0, &[], &Default::default())
+            .expect("slotless");
     assert!(slotless.items.is_empty());
     assert_eq!(slotless.nbt.get_str("Items"), encoded.get("Items"));
 
@@ -2497,7 +2532,8 @@ fn mod_block_entity_item_slots_round_trip_as_unsigned_bytes() {
         r#"{id:"test:vault",x:4,y:64,z:-2,Items:[{Slot:0b,raw:"low"},{Slot:256,raw:"high"}]}"#,
     );
     let mut claimed =
-        decode_mod_block_entity("test:vault".into(), &opaque, 256, &[]).expect("opaque rows");
+        decode_mod_block_entity("test:vault".into(), &opaque, 256, &[], &Default::default())
+            .expect("opaque rows");
     assert!(claimed.has_opaque_item_slot(0));
     claimed.items.resize(256, None);
     *claimed.item_slot_mut(0) = Some(dirt.clone());
@@ -2546,7 +2582,10 @@ fn a_new_brewing_stand_saves_zero_totals() {
     );
     assert_eq!(tag.get("total_brew_time"), Some(&Tag::Int(0)));
     assert_eq!(tag.get("total_fuel"), Some(&Tag::Int(0)));
-    let totals = |tag: &Tag| match decode_block_entity(tag).expect("stand").1 {
+    let totals = |tag: &Tag| match decode_block_entity(tag, &Default::default())
+        .expect("stand")
+        .1
+    {
         BlockEntity::Brewing(b) => (b.total_brew_time, b.total_fuel),
         _ => panic!("not a stand"),
     };
@@ -2596,7 +2635,7 @@ fn copper_golem_statue_keeps_the_golem_name() {
         tag.get("id"),
         Some(&string("minecraft:copper_golem_statue"))
     );
-    let (pos, back) = decode_block_entity(&tag).expect("statue");
+    let (pos, back) = decode_block_entity(&tag, &Default::default()).expect("statue");
     assert_eq!(pos, (1, 2, 3));
     let BlockEntity::CopperGolemStatue(back) = back else {
         panic!("not a statue");
@@ -2615,7 +2654,7 @@ fn copper_golem_statue_keeps_the_golem_name() {
     ))
     .expect("canonical statue");
     let placed = crate::block_entity_item::place(&fresh, &patch, false);
-    let (_, placed) = decode_block_entity(&placed).expect("placed statue");
+    let (_, placed) = decode_block_entity(&placed, &Default::default()).expect("placed statue");
     assert!(matches!(placed, BlockEntity::CopperGolemStatue(c) if c == components));
 }
 #[test]
@@ -2631,7 +2670,7 @@ fn banner_block_entity_round_trips() {
         "minecraft:red_banner",
         &Default::default(),
     );
-    let (pos, back) = decode_block_entity(&tag).expect("banner");
+    let (pos, back) = decode_block_entity(&tag, &Default::default()).expect("banner");
     assert_eq!(pos, (1, 2, 3));
     let crate::containers::BlockEntity::Banner(back) = back else {
         panic!("not a banner");
@@ -2737,7 +2776,7 @@ fn end_gateway_block_entity_round_trips() {
                 tag.get("ExactTeleport"),
                 exact.then_some(Tag::Byte(1)).as_ref()
             );
-            let (pos, back) = decode_block_entity(&tag).expect("gateway");
+            let (pos, back) = decode_block_entity(&tag, &Default::default()).expect("gateway");
             assert_eq!(pos, (702, 100, 0));
             assert!(matches!(back, BlockEntity::EndGateway(g) if g == gateway));
         }
@@ -2765,7 +2804,8 @@ fn end_gateway_exit_requires_spawnable_bounds() {
             ("z", Tag::Int(0)),
             ("exit_portal", Tag::IntArray(exit)),
         ]);
-        let (_, crate::containers::BlockEntity::EndGateway(g)) = decode_block_entity(&tag).unwrap()
+        let (_, crate::containers::BlockEntity::EndGateway(g)) =
+            decode_block_entity(&tag, &Default::default()).unwrap()
         else {
             panic!("gateway");
         };
@@ -2812,7 +2852,7 @@ fn skull_block_entity_keeps_its_profile() {
     )
     .unwrap()
     .0;
-    let (pos, back) = decode_block_entity(&saved).expect("skull");
+    let (pos, back) = decode_block_entity(&saved, &Default::default()).expect("skull");
     assert_eq!(pos, (10, 64, 20));
     let crate::containers::BlockEntity::Skull(skull) = &back else {
         panic!("not a skull");
@@ -2829,7 +2869,7 @@ fn skull_block_entity_keeps_its_profile() {
         Some("minecraft:skull")
     );
     assert_eq!(tag.get("profile"), saved.get("profile"));
-    let (_, again) = decode_block_entity(&tag).expect("skull again");
+    let (_, again) = decode_block_entity(&tag, &Default::default()).expect("skull again");
     let crate::containers::BlockEntity::Skull(again) = again else {
         panic!("not a skull");
     };
@@ -2841,7 +2881,7 @@ fn skull_block_entity_keeps_its_profile() {
         "minecraft:creeper_head",
         &Default::default(),
     );
-    let (_, decoded) = decode_block_entity(&plain).expect("plain skull");
+    let (_, decoded) = decode_block_entity(&plain, &Default::default()).expect("plain skull");
     assert!(matches!(decoded, crate::containers::BlockEntity::Skull(_)));
     // The heads and skulls have one; the piston's head is no skull.
     use crate::containers::BlockEntity;
@@ -2886,7 +2926,7 @@ fn creaking_heart_keeps_its_protector_uuid() {
         Some(&Tag::IntArray(vec![1, 2, 3, 4])),
         "vanilla stores the protector's UUID under `creaking`"
     );
-    let (pos, entity) = decode_block_entity(&tag).expect("heart decodes");
+    let (pos, entity) = decode_block_entity(&tag, &Default::default()).expect("heart decodes");
     assert_eq!(pos, (3, 70, -5));
     let BlockEntity::CreakingHeart(h) = entity else {
         panic!("a creaking heart");
@@ -3842,7 +3882,8 @@ fn a_furnaces_recipes_used_survive_a_save() {
         "minecraft:furnace",
         &Default::default(),
     );
-    let Some((_, BlockEntity::Furnace(back))) = decode_block_entity(&tag) else {
+    let Some((_, BlockEntity::Furnace(back))) = decode_block_entity(&tag, &Default::default())
+    else {
         panic!("a furnace back");
     };
     assert_eq!(back.recipes_used.get("minecraft:cooked_porkchop"), Some(&3));
@@ -4037,7 +4078,8 @@ fn a_furnaces_recipes_used_merges_bare_and_full_ids() {
         "minecraft:furnace",
         &Default::default(),
     );
-    let Some((_, BlockEntity::Furnace(back))) = decode_block_entity(&tag) else {
+    let Some((_, BlockEntity::Furnace(back))) = decode_block_entity(&tag, &Default::default())
+    else {
         panic!("a furnace back");
     };
     assert_eq!(back.recipes_used.len(), 1);
@@ -5339,7 +5381,8 @@ fn mod_block_entity_save_writes_components_and_keep_packed_and_reloads_unchanged
         r#"{id:"test:machine",x:5,y:64,z:7,progress:3}"#,
         r#"{id:"test:machine",x:5,y:64,z:7,progress:3,components:{"minecraft:custom_name":"Mill"}}"#,
     ] {
-        let (pos, entity) = decode_block_entity(&parse(source)).expect("mod block entity");
+        let (pos, entity) =
+            decode_block_entity(&parse(source), &Default::default()).expect("mod block entity");
         assert!(matches!(entity, BlockEntity::Mod(_)));
         let saved = block_entity_encode::encode(pos, &entity, "test:machine", &Default::default());
         assert_eq!(saved.get("keepPacked"), Some(&Tag::Byte(0)), "{source}");
@@ -5359,7 +5402,7 @@ fn mod_block_entity_save_writes_components_and_keep_packed_and_reloads_unchanged
         assert!(shown.get("keepPacked").is_none());
         assert_eq!(shown.get("components"), saved.get("components"));
         // A restart reads the saved entity and writes the same bytes.
-        let (_, reloaded) = decode_block_entity(&saved).expect("reloaded");
+        let (_, reloaded) = decode_block_entity(&saved, &Default::default()).expect("reloaded");
         assert_eq!(
             block_entity_encode::encode(pos, &reloaded, "test:machine", &Default::default()),
             saved
@@ -5376,7 +5419,8 @@ fn a_chunk_save_writes_components_and_keep_packed_for_a_mod_block_entity() {
     let entity = sunrise_core::nbt::parse_snbt(r#"{id:"test:machine",x:1,y:64,z:2,progress:3}"#)
         .unwrap()
         .0;
-    let (pos, entity) = decode_block_entity(&entity).expect("mod block entity");
+    let (pos, entity) =
+        decode_block_entity(&entity, &Default::default()).expect("mod block entity");
     chunk.block_entities.push((pos, entity));
     let saved = encode_with(
         &chunk,
@@ -5404,7 +5448,14 @@ fn a_nested_items_path_loads_into_the_slots_and_a_default_path_is_unchanged() {
     let filled = parse(
         r#"{id:"test:vault",x:1,y:2,z:3,Inventory:{Items:[{Slot:1b,id:"minecraft:stone",count:4}],Extra:1b}}"#,
     );
-    let vault = decode_mod_block_entity("test:vault".into(), &filled, 9, &nested).unwrap();
+    let vault = decode_mod_block_entity(
+        "test:vault".into(),
+        &filled,
+        9,
+        &nested,
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(
         vault.items[1],
         Some(crate::items::ItemStack::new("minecraft:stone", 4))
@@ -5412,11 +5463,14 @@ fn a_nested_items_path_loads_into_the_slots_and_a_default_path_is_unchanged() {
     assert!(vault.nbt.get_str("Items").is_none());
     assert_eq!(vault.nbt.get_str("Inventory"), Some(&parse("{Extra:1b}")));
     let empty = parse(r#"{id:"test:vault",x:1,y:2,z:3,Inventory:{Items:[]}}"#);
-    let vault = decode_mod_block_entity("test:vault".into(), &empty, 9, &nested).unwrap();
+    let vault =
+        decode_mod_block_entity("test:vault".into(), &empty, 9, &nested, &Default::default())
+            .unwrap();
     assert!(vault.items.iter().all(Option::is_none));
     assert!(vault.nbt.get_str("Inventory").is_none());
     // The default path leaves a nested compound the mod's own.
-    let vault = decode_mod_block_entity("test:vault".into(), &filled, 9, &[]).unwrap();
+    let vault =
+        decode_mod_block_entity("test:vault".into(), &filled, 9, &[], &Default::default()).unwrap();
     assert!(vault.items.iter().all(Option::is_none));
     assert!(vault.nbt.get_str("Inventory").is_some());
 }
@@ -5467,8 +5521,10 @@ fn an_empty_or_emptied_mod_container_saves_an_empty_item_list() {
     ] {
         let _declared = DeclaredContainer::new(9, path);
         let path: Vec<String> = path.iter().map(|key| key.to_string()).collect();
-        let decode =
-            |tag: &Tag| decode_mod_block_entity("test:vault".into(), tag, 9, &path).unwrap();
+        let decode = |tag: &Tag| {
+            decode_mod_block_entity("test:vault".into(), tag, 9, &path, &Default::default())
+                .unwrap()
+        };
         let fresh = decode(&parse(r#"{id:"test:vault",x:1,y:2,z:3}"#));
         let mut emptied = fresh.clone();
         *emptied.item_slot_mut(0) = Some(ItemStack::new("minecraft:stone", 2));
@@ -5492,7 +5548,9 @@ fn picking_an_empty_mod_container_keeps_no_item_list() {
         let _declared = DeclaredContainer::new(9, path);
         let path: Vec<String> = path.iter().map(|key| key.to_string()).collect();
         let source = parse(r#"{id:"test:vault",x:1,y:2,z:3}"#);
-        let vault = decode_mod_block_entity("test:vault".into(), &source, 9, &path).unwrap();
+        let vault =
+            decode_mod_block_entity("test:vault".into(), &source, 9, &path, &Default::default())
+                .unwrap();
         let [saved, _] = saved_and_shown(&BlockEntity::Mod(Box::new(vault)), None);
         assert_eq!(
             pick_block(&saved, "test:vault"),
@@ -5529,7 +5587,9 @@ fn a_blocked_items_path_gains_no_empty_list() {
         let source = parse(&format!(
             r#"{{id:"test:vault",x:1,y:2,z:3,Inventory:{blocked}}}"#
         ));
-        let vault = decode_mod_block_entity("test:vault".into(), &source, 9, &path).unwrap();
+        let vault =
+            decode_mod_block_entity("test:vault".into(), &source, 9, &path, &Default::default())
+                .unwrap();
         for tag in saved_and_shown(&BlockEntity::Mod(Box::new(vault)), None) {
             assert!(tag.get("Items").is_none(), "{tag:?}");
             assert_eq!(tag.get("Inventory"), Some(&parse(blocked)));
@@ -5579,7 +5639,9 @@ fn a_legacy_top_level_inventory_migrates_to_the_declared_path_through_a_chunk_sa
     let legacy = parse(
         r#"{id:"test:vault",x:1,y:64,z:2,Items:[{Slot:0b,id:"minecraft:stone",count:2},{Slot:1b,id:"minecraft:dirt",count:3}]}"#,
     );
-    let mut vault = decode_mod_block_entity("test:vault".into(), &legacy, 9, &path).unwrap();
+    let mut vault =
+        decode_mod_block_entity("test:vault".into(), &legacy, 9, &path, &Default::default())
+            .unwrap();
     // The legacy list is still the top-level `Items` until saved.
     assert_eq!(vault.items[0], Some(ItemStack::new("minecraft:stone", 2)));
     *vault.item_slot_mut(0) = None;
@@ -5615,7 +5677,9 @@ fn a_legacy_top_level_inventory_migrates_to_the_declared_path_through_a_chunk_sa
             r#"{Items:[{Slot:1b,id:"minecraft:gold_ingot",count:5}]}"#
         ))
     );
-    let reloaded = decode_mod_block_entity("test:vault".into(), record, 9, &path).unwrap();
+    let reloaded =
+        decode_mod_block_entity("test:vault".into(), record, 9, &path, &Default::default())
+            .unwrap();
     assert_eq!(reloaded.items[0], None);
     assert_eq!(
         reloaded.items[1],
@@ -5632,7 +5696,8 @@ fn a_nested_list_wins_over_a_stale_top_level_list_on_load() {
     )
     .unwrap()
     .0;
-    let vault = decode_mod_block_entity("test:vault".into(), &tag, 9, &path).unwrap();
+    let vault =
+        decode_mod_block_entity("test:vault".into(), &tag, 9, &path, &Default::default()).unwrap();
     assert_eq!(vault.items[0], None);
     assert_eq!(vault.items[1], Some(ItemStack::new("minecraft:dirt", 3)));
 }
@@ -5644,7 +5709,8 @@ fn malformed_components_and_an_explicitly_empty_nested_list_round_trip() {
     let _declared = DeclaredContainer::new(9, &["Inventory", "Items"]);
     let parse = |s: &str| sunrise_core::nbt::parse_snbt(s).unwrap().0;
     let java = parse(r#"{id:"test:vault",x:1,y:2,z:3,components:5,Inventory:{Items:[],Extra:1b}}"#);
-    let vault = decode_mod_block_entity("test:vault".into(), &java, 9, &path).unwrap();
+    let vault =
+        decode_mod_block_entity("test:vault".into(), &java, 9, &path, &Default::default()).unwrap();
     let entity = BlockEntity::Mod(Box::new(vault));
     for tag in [
         block_entity_encode::encode((1, 2, 3), &entity, "test:vault", &Default::default()),
@@ -5671,7 +5737,8 @@ fn a_malformed_nested_leaf_keeps_the_legacy_inventory_on_load_and_save() {
     let tag = parse(
         r#"{id:"test:vault",x:1,y:2,z:3,Items:[{Slot:0b,id:"minecraft:stone",count:2}],Inventory:{Items:5}}"#,
     );
-    let vault = decode_mod_block_entity("test:vault".into(), &tag, 9, &path).unwrap();
+    let vault =
+        decode_mod_block_entity("test:vault".into(), &tag, 9, &path, &Default::default()).unwrap();
     assert_eq!(vault.items[0], Some(ItemStack::new("minecraft:stone", 2)));
     assert_eq!(vault.nbt.get_str("Inventory"), Some(&parse("{Items:5}")));
     let saved = block_entity_encode::encode(
@@ -5694,7 +5761,9 @@ fn the_data_view_of_a_live_entity_normalizes_components_and_keep_packed() {
     let path = ["Inventory".to_string(), "Items".to_string()];
     let parse = |s: &str| sunrise_core::nbt::parse_snbt(s).unwrap().0;
     let source = parse(r#"{id:"test:vault",x:1,y:2,z:3,components:5,keepPacked:1b}"#);
-    let vault = decode_mod_block_entity("test:vault".into(), &source, 9, &path).unwrap();
+    let vault =
+        decode_mod_block_entity("test:vault".into(), &source, 9, &path, &Default::default())
+            .unwrap();
     let entity = BlockEntity::Mod(Box::new(vault));
     let overlay = |current: &Tag| {
         overlay_block_entity_source(
@@ -5733,7 +5802,8 @@ fn a_slotless_mods_scalar_items_field_stays_top_level_across_a_save_and_reload()
     let path = ["Inventory".to_string(), "Items".to_string()];
     let parse = |s: &str| sunrise_core::nbt::parse_snbt(s).unwrap().0;
     let tag = parse(r#"{id:"test:cable",x:1,y:2,z:3,Items:5,Inventory:{Items:[]}}"#);
-    let cable = decode_mod_block_entity("test:cable".into(), &tag, 0, &path).unwrap();
+    let cable =
+        decode_mod_block_entity("test:cable".into(), &tag, 0, &path, &Default::default()).unwrap();
     assert_eq!(cable.nbt.get_str("Items"), Some(&Tag::Int(5)));
     assert_eq!(cable.nbt.get_str("Inventory"), Some(&parse("{Items:[]}")));
     let saved = block_entity_encode::encode(
@@ -5744,7 +5814,9 @@ fn a_slotless_mods_scalar_items_field_stays_top_level_across_a_save_and_reload()
     );
     assert_eq!(saved.get("Items"), Some(&Tag::Int(5)));
     assert_eq!(saved.get("Inventory"), Some(&parse("{Items:[]}")));
-    let reloaded = decode_mod_block_entity("test:cable".into(), &saved, 0, &path).unwrap();
+    let reloaded =
+        decode_mod_block_entity("test:cable".into(), &saved, 0, &path, &Default::default())
+            .unwrap();
     assert_eq!(reloaded.nbt.get_str("Items"), Some(&Tag::Int(5)));
     assert_eq!(
         reloaded.nbt.get_str("Inventory"),
@@ -5782,7 +5854,9 @@ fn placing_a_legacy_item_onto_an_empty_nested_container_keeps_its_items() {
         unreachable!()
     };
     let placed = block_entity_item::place(&saved, &components, false);
-    let vault = decode_mod_block_entity("test:vault".into(), &placed, 9, &path).unwrap();
+    let vault =
+        decode_mod_block_entity("test:vault".into(), &placed, 9, &path, &Default::default())
+            .unwrap();
     assert_eq!(vault.items[0], Some(ItemStack::new("minecraft:stone", 2)));
     assert!(vault.nbt.get_str("Inventory").is_none());
 

@@ -19,6 +19,7 @@ use super::{
 };
 use crate::{buf::Reader, hash_ops::HashCode};
 use ops::{Ops, Record};
+use sunrise_world::item_defaults::{VANILLA_STACK_CEILING, stack_ceiling};
 
 /// Registry names for the ids a component holds.
 pub trait Names {
@@ -195,12 +196,16 @@ fn enchantments_with<O: Ops>(list: &[(i32, i32)], names: &dyn Names) -> Option<O
 }
 impl Component {
     pub fn code(&self, id: i32, names: &dyn Names) -> Option<HashCode> {
+        self.code_within(id, names, VANILLA_STACK_CEILING)
+    }
+    /// [`Self::code`] on an item whose `max_stack_size` goes up to `stack_ceiling`.
+    fn code_within(&self, id: i32, names: &dyn Names, stack_ceiling: i32) -> Option<HashCode> {
         let name = persistent::component_name(id)?;
         if !sunrise_world::component_value::is_persistent(name) {
             return None;
         }
         let value = persistent::component_value_named(id, name, self, names).ok()?;
-        ops::Values::hash_component(name, &value)
+        ops::Values::hash_component(name, &value, stack_ceiling)
     }
     /// Decode the retained stream value, preserving native-only state.
     pub(crate) fn code_with<O: Ops>(&self, id: i32, names: &dyn Names) -> Option<O::Value> {
@@ -587,8 +592,16 @@ impl Hashed {
         let (sets, removed) = super::effective_wire_patch(sets, removals);
         let mut added: Vec<_> = sets
             .map(|(id, component)| {
+                let ceiling = if *id == kind::MAX_STACK_SIZE {
+                    names
+                        .name("minecraft:item", stack.item)
+                        .map_or(VANILLA_STACK_CEILING, |item| stack_ceiling(&item))
+                } else {
+                    VANILLA_STACK_CEILING
+                };
                 let hash = component
-                    .hash(*id, names)
+                    .code_within(*id, names, ceiling)
+                    .map(HashCode::as_int)
                     .ok_or(StackHashError::Component(*id))?;
                 Ok((*id, hash))
             })

@@ -31,6 +31,7 @@ impl ClientGame<'_> {
         if !self.admit_toast(
             lp,
             mod_api::ToastKind::System,
+            mod_api::ToastSource::Engine(mod_api::ToastKind::System),
             &mut toast.title,
             &mut toast.message,
         ) {

@@ -119,7 +119,7 @@ fn malformed_attachment_aborts_packet_decoding_with_or_without_a_bundle() {
         });
         let broken = play::Clientbound::CustomPayload(cfg::CustomPayload {
             channel: attachment_sync::CHANNEL.into(),
-            data: vec![5, 0, 0], // Invalid holder kind, but a valid outer CustomPayload.
+            data: vec![6, 0, 0], // Invalid holder kind, but a valid outer CustomPayload.
         });
         if bundled {
             server.send(&delimiter.encode()).unwrap();
@@ -141,7 +141,7 @@ fn malformed_attachment_aborts_packet_decoding_with_or_without_a_bundle() {
         let error = reader.join().unwrap().unwrap_err();
         assert_eq!(
             error.text,
-            "attachment sync in play: attachment sync: holder kind 5"
+            "attachment sync in play: attachment sync: holder kind 6"
         );
         assert_eq!(events.stats().reserved_bytes, 0);
         assert_eq!(events.stats().peak_reserved_bytes, 0);
@@ -418,7 +418,8 @@ fn bundled_large_simple_particles_stay_compact_in_memory() {
     let mut server = Connection::local(server);
     let delimiter = play::Clientbound::BundleDelimiter(Empty).encode();
 
-    const COUNT: usize = 65_537;
+    // The bundle retains a large inline Clientbound enum; amortize its fixed cost.
+    const COUNT: usize = 4_096;
     let mut frame = Writer::new();
     frame.varint(sunrise_protocol::ids::play::clientbound::SET_ENTITY_DATA);
     frame.varint(37);

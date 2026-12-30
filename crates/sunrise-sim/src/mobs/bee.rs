@@ -240,6 +240,9 @@ fn stop_being_angry_with_world(
     b.angry_at = None;
     b.anger_end = -1;
 }
+pub(super) fn angry_at_mut(m: &mut Mob) -> &mut Option<Who> {
+    &mut st(m).angry_at
+}
 /// `NeutralMob.playerDied`: the anger at the player who died ends.
 pub fn forgive_dead_player(m: &mut Mob, base: &EntityBase) {
     if get(m).and_then(|b| b.angry_at) == Some(Who::Player) {
@@ -278,7 +281,7 @@ fn update_persistent_anger(
         stop_being_angry_with_world(m, base.tick_count, Some((&mut *base, synced, w)));
         return;
     }
-    if let Some(target) = m.ai.target
+    if let Some(target) = m.hunted(w)
         && angry_at != Some(target)
     {
         st(m).angry_at = Some(target);

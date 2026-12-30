@@ -15,7 +15,6 @@ pub(super) struct MobHurt {
 pub(super) struct ReducedHurt {
     pub amount: f32,
     pub blocked: f32,
-    pub blocked_hit: bool,
     pub incoming: f32,
     pub cooldown: bool,
     pub absorbed: bool,
@@ -45,7 +44,7 @@ pub struct PausedMobHurt {
     pub attack: Attack,
     pub lent_attacker: Option<i32>,
     pub action: MobHurtAction,
-    pub(super) direct_tail: Option<(&'static str, bool)>,
+    pub(super) cloud_teleport: bool,
     aim: Option<Aim>,
     projectile_motion: Option<[f64; 2]>,
     creative_attacker: bool,
@@ -80,7 +79,7 @@ impl Mob {
             attack: level.attack().clone(),
             lent_attacker: level.lent_attacker(),
             action,
-            direct_tail: None,
+            cloud_teleport: false,
             aim: self.attacker_aim,
             projectile_motion: self.projectile_motion,
             creative_attacker: self.creative_attacker,
@@ -110,7 +109,7 @@ impl Mob {
             aim,
             projectile_motion,
             creative_attacker,
-            direct_tail,
+            cloud_teleport,
             ..
         } = paused;
         let (old_aim, old_motion, old_creative) = (
@@ -130,11 +129,11 @@ impl Mob {
             }
         };
         if self.hurt_paused {
-            level.paused_mob_hurt().direct_tail = direct_tail;
+            level.paused_mob_hurt().cloud_teleport = cloud_teleport;
         } else {
             self.finish_species_hurt(base, synced.read(), level, &source, true);
-            if let Some((direct, cloud)) = direct_tail {
-                self.finish_damage_by(base, hurt, &source, direct, cloud);
+            if cloud_teleport {
+                super::enderman::teleport_chance(self, &source);
             }
         }
         self.attacker_aim = old_aim;

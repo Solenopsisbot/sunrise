@@ -64,8 +64,8 @@ FloatRangePredicate.Line.test	missing		minor: float range check with number-prov
 FloatRangePredicate.Line.validate	skip:data		validation at datapack load
 IntLimit.createLimiter	port	crates/sunrise-world/src/loot/functions/count.rs::apply	gap: minor: limit_count arm reads literal min and max only
 IntLimit.validate	skip:data		validation at datapack load
-IntRangePredicate.Line.createPredicate	inline	crates/sunrise-world/src/loot_item_predicates.rs::int_bounds	gap: minor: literal bounds only; number-provider bounds are not evaluated
-IntRangePredicate.Line.test	port	crates/sunrise-world/src/loot_item_predicates.rs::int_bounds	gap: minor: literal bounds only
+IntRangePredicate.Line.createPredicate	inline	crates/sunrise-world/src/loot/item_predicates.rs::bounds	gap: minor: literal bounds only; number-provider bounds are not evaluated
+IntRangePredicate.Line.test	port	crates/sunrise-world/src/loot/item_predicates.rs::Bounds::holds	gap: minor: literal bounds only
 IntRangePredicate.Line.validate	skip:data		validation at datapack load
 LootContextArg.ArgCodecBuilder	skip:java		codec builders for context arguments
 LootContextArg.Getter.get	skip:java		codec getter for a context argument
@@ -149,6 +149,6 @@ SetLoreFunction.updateLore	inline	crates/sunrise-world/src/loot/functions/compon
 SetLoreFunction.getReferencedContextParams	skip:data		validation of referenced context params
 SetLoreFunction.Builder	skip:java		builder
 SetOminousBottleAmplifierFunction.run	port	crates/sunrise-world/src/loot/functions/item.rs::apply	set_ominous_bottle_amplifier arm
-SetRandomDyesFunction.run	port	crates/sunrise-sim/src/merchant.rs::Trades::apply_modifier	set_random_dyes arm
-SetRandomPotionFunction.run	port	crates/sunrise-sim/src/merchant.rs::Trades::apply_modifier	set_random_potion arm
+SetRandomDyesFunction.run	port	crates/sunrise-world/src/loot/functions/display.rs::apply	set_random_dyes arm
+SetRandomPotionFunction.run	port	crates/sunrise-world/src/loot/functions/item.rs::apply	set_random_potion arm
 SetStewEffectFunction.run	port	crates/sunrise-world/src/loot/functions/item.rs::apply	set_stew_effect arm

@@ -275,10 +275,12 @@ mod item_use_slot_prediction_tests {
             );
             updated.apply_components(&patch).unwrap();
             assert!(host.predict_set_inventory_slot(slot, Some(updated)));
-            let progress = ItemStack::new("minecraft:lapis_lazuli", event.remaining as u32)
-                .try_into_api()
-                .unwrap();
-            assert!(host.predict_set_inventory_slot(4, Some(progress)));
+            if event.remaining > 0 {
+                let progress = ItemStack::new("minecraft:lapis_lazuli", event.remaining as u32)
+                    .try_into_api()
+                    .unwrap();
+                assert!(host.predict_set_inventory_slot(4, Some(progress)));
+            }
         }
 
         fn on_stop_using(&self, host: HostSide<'_>, event: &mut mod_api::OnStopUsingEvent<'_>) {
@@ -739,13 +741,19 @@ mod item_use_slot_prediction_tests {
                         "{hand:?} survives block ack"
                     );
 
-                    // Past-zero tick (ticks=20, remaining=0) does not re-fire on_use_tick.
+                    // Past-zero tick (ticks=20, remaining=0) still fires on_use_tick when no
+                    // use-item event overrode the duration, matching LivingEntity.updateUsingItem.
                     let before_zero = plugin.use_ticks.load(Ordering::SeqCst);
                     game.remote_tick_using(lp);
-                    assert_eq!(plugin.use_ticks.load(Ordering::SeqCst), before_zero);
+                    assert_eq!(plugin.use_ticks.load(Ordering::SeqCst), before_zero + 1);
+                    assert_eq!(
+                        custom_int(game.common.stack_in(&lp.common, slot), "tick_remaining"),
+                        Some(0),
+                        "{hand:?} past-zero tick"
+                    );
                 }
-                assert_eq!(plugin.use_ticks.load(Ordering::SeqCst), 40);
-                assert_eq!(plugin.saw_server_sync_in_tick.load(Ordering::SeqCst), 38);
+                assert_eq!(plugin.use_ticks.load(Ordering::SeqCst), 42);
+                assert_eq!(plugin.saw_server_sync_in_tick.load(Ordering::SeqCst), 40);
 
                 // 2. Consumable path (non-mod_use item): on_use_tick opens slot prediction too.
                 lp.common.pl.creative = false;

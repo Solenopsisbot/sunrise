@@ -406,16 +406,6 @@ fn admitted_minecraft_and_custom_blocks_share_stateful_tables_capabilities_and_m
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             game.ensure_stateful_entity_table(lp);
-            let containers = game.native_containers();
-            lp.common
-                .lv
-                .world
-                .block_entities
-                .set_mod_containers(containers);
-            let fluids = game.native_fluid_tables();
-            lp.common.lv.world.block_entities.set_mod_fluids(fluids);
-            let energy = game.native_energy_tables();
-            lp.common.lv.world.block_entities.set_mod_energy(energy);
             let level = game.level(lp, "minecraft:overworld").unwrap();
             let registry = game.pack.assets.registry;
             for (x, id) in [(1, MC_BLOCK), (2, ALT_BLOCK)] {

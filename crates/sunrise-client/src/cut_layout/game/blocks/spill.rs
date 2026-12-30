@@ -1246,9 +1246,9 @@ mod ominous_banner_tests {
             let fresh = BlockEntity::for_block(block).unwrap();
             let fresh = save::block_entity_encode::encode(pos, &fresh, block, &Default::default());
             let placed = block_entity_item::place(&fresh, &components, false);
-            let (_, placed) = save::decode_block_entity(&placed).unwrap();
+            let (_, placed) = save::decode_block_entity(&placed, &Default::default()).unwrap();
             let saved = save::block_entity_encode::encode(pos, &placed, block, &Default::default());
-            let (_, loaded) = save::decode_block_entity(&saved).unwrap();
+            let (_, loaded) = save::decode_block_entity(&saved, &Default::default()).unwrap();
             let BlockEntity::Banner(banner) = &loaded else {
                 panic!("placed banner");
             };
@@ -1261,7 +1261,7 @@ mod ominous_banner_tests {
                 game.with_turn(|game, lp| {
                     game.build_registries();
                     let state = game.pack.assets.registry.default_state(block).unwrap();
-                    pending.record_saved([pos.0, pos.1, pos.2], &saved, state);
+                    pending.record_saved([pos.0, pos.1, pos.2], &saved, state, &Default::default());
                     let source = pending.source([pos.0, pos.1, pos.2]);
                     rolled = game
                         .with_level(lp, |_, level, _| {

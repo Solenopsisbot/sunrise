@@ -1,0 +1,3 @@
+ids = ["handle:MenuScreen::without_background_dim"]
+why = "A menu can omit the fullscreen in-game background for one opening, as a Java container screen can by overriding extractBackground. The panel and slot frames remain independently controlled by MenuScreenLayout::own_background."
+migrate = "No changes required. Call MenuScreen::new(layout).without_background_dim() to skip the fullscreen dim and its transparent background hook."

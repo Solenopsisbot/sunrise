@@ -1,0 +1,21 @@
+version = 1
+doc = """\
+A content mod's entity type with the template `minecraft:hopper_minecart` is that minecart under its own entity type: \
+it rolls, moves items, saves, summons and tracks as vanilla's `MinecartHopper`, with the answers a Java subclass \
+overrides taken from its declaration. `item` is what it drops (`getDropItem`), `pick_item` what a pick gives \
+(`getPickResult`, the template's own item when omitted), `display_block`, `display_block_fixed` and `display_offset` \
+the block it shows, `title` its menu's title and `menu` the menu it opens.
+
+`placement` says what using `item` on a rail does: `vanilla` (the default) places the cart as `MinecartItem.useOn`, \
+with the stack's custom name and entity data, `bare` places it without them, and `none` leaves the item to the mod. \
+As in vanilla, a click on a block with an item that places a cart ends there on the client and the server, on a rail \
+or not, so the off hand is not used. Only a `dispensable` cart is placed by a dispenser; any other is thrown out as an \
+item."""
+tests = [
+  "crates/sunrise-mod-package/src/content.rs::minecart_types_name_their_drop_and_their_own_keys",
+  "crates/sunrise-client/src/cut_layout/game/entities/minecarts/mod_minecart_tests.rs::an_item_places_its_cart_as_the_type_says",
+  "crates/sunrise-client/src/cut_layout/game/entities/minecarts/mod_minecart_tests.rs::a_click_with_a_cart_never_reaches_the_off_hand",
+  "crates/sunrise-client/src/cut_layout/game/entities/minecarts/mod_minecart_tests.rs::a_dispenser_places_only_a_dispensable_cart",
+  "crates/sunrise-client/src/cut_layout/game/entities/minecarts/mod_minecart_tests.rs::a_broken_or_picked_cart_answers_its_own_items",
+  "crates/sunrise-client/src/cut_layout/game/entities/minecarts/mod_minecart_tests.rs::a_mod_cart_keeps_its_type_and_display_through_commands_and_a_save",
+]

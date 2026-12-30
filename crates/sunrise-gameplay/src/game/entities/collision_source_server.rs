@@ -3,11 +3,16 @@ use super::{
     collision_source::{Mover, boat, cart, player},
     commands_common::Target,
 };
+use sunrise_core::geometry::Aabb;
 use sunrise_gameplay_common::game::transactions::entities::EntityRemovalGameExt as _;
 use sunrise_sim::{
     entity_solids::{Candidate, Mover as Rule, Side, SolidKind, Solids},
     lan::player_record::PlayerBody,
-    store::key::EntityKey,
+    store::{
+        key::EntityKey,
+        occupant::ServerOccupant,
+        query::{QueryControl, QueryHit, QueryRoute},
+    },
 };
 
 impl crate::game::ServerGame<'_> {
@@ -47,6 +52,55 @@ impl crate::game::ServerGame<'_> {
                 b,
             ))
         }));
+    }
+
+    /// `EntityGetter.getEntityCollisions` for a passive mover (item, orb, falling block, TNT)
+    /// within `area`, querying only the entity sections overlapping `area` instead of scanning
+    /// every mob and boat in the level.
+    pub(in crate::game) fn passive_entity_collisions_in(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        area: Aabb,
+        out: &mut Vec<Aabb>,
+    ) {
+        out.clear();
+        let bodies = &lp.common.lv.bodies;
+        if bodies.mobs.is_empty() && bodies.boats.is_empty() {
+            return;
+        }
+        let solids = Solids::new(Rule::Passive, Some(area));
+        let store = &lp.common.lv.store;
+        let rides = self.mob_rides(lp);
+        store.visit(area, QueryRoute::Untyped { except: None }, |hit| {
+            let QueryHit::Occupant(ServerOccupant::Entity(key)) = hit else {
+                return QueryControl::Continue;
+            };
+            let Some(base) = store.base(key) else {
+                return QueryControl::Continue;
+            };
+            if let Some(m) = bodies.mobs.get(key) {
+                if !solids.takes(m.solid_kind()) {
+                    return QueryControl::Continue;
+                }
+                let Some(synced) = sunrise_sim::mobs::mob_synced_ref(store, key) else {
+                    return QueryControl::Continue;
+                };
+                let c = m.solid_candidate(base, synced, &rides);
+                if solids.accepts(&c, || None) {
+                    out.push(c.bounds);
+                }
+            } else if let Some(b) = bodies.boats.get(key) {
+                let c = boat(
+                    |id, p, bounds| self.client_copy_box(lp, id, p, bounds),
+                    base,
+                    b,
+                );
+                if solids.accepts(&c, || None) {
+                    out.push(c.bounds);
+                }
+            }
+            QueryControl::Continue
+        });
     }
 
     /// [`Self::entity_collisions`] for an armor stand: each mob's box comes with its root vehicle, so the stand leaves its own riders out.

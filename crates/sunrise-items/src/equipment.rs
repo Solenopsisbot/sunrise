@@ -68,14 +68,18 @@ impl Equipment {
         self.writes = self.writes.wrapping_add(1);
         self.slots.iter_mut().filter_map(Option::take)
     }
+    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Option<ItemStack>> {
+        self.writes = self.writes.wrapping_add(1);
+        self.slots.iter_mut()
+    }
     pub fn iter(&self) -> std::slice::Iter<'_, Option<ItemStack>> {
         self.slots.iter()
     }
     /// `EntityEquipment.CODEC` read: the slots of an `equipment` compound.
-    pub fn read(tag: &Tag) -> Self {
+    pub fn read(tag: &Tag, items: &crate::items::Items) -> Self {
         let mut out = Self::default();
         for (cell, name) in out.slots.iter_mut().zip(SLOT_NAMES) {
-            *cell = tag.get(name).and_then(item_from_nbt);
+            *cell = tag.get(name).and_then(|tag| item_from_nbt(tag, items));
         }
         out
     }
@@ -160,7 +164,7 @@ mod tests {
         assert!(!e.set(8, None));
         let tag = e.write(&crate::items::Items::empty()).unwrap();
         assert!(tag.get("head").is_none() && tag.get("saddle").is_some());
-        assert_eq!(Equipment::read(&tag), e);
+        assert_eq!(Equipment::read(&tag, &Default::default()), e);
         assert_eq!(e.take_all().count(), 2);
         assert!(e.is_empty());
     }

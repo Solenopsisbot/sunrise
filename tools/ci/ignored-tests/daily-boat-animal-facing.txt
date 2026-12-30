@@ -1,0 +1,7 @@
+# AbstractBoat.positionRider's turn of a boat's mobs: an animal sits sideways in a full boat and gets out to its side.
+sunrise-client cut_layout::game::server_side::mounts::boat_animal_facing_tests::a_mob_a_hook_takes_off_the_boat_before_its_tick_keeps_its_own_facing lib daily resources
+sunrise-client cut_layout::game::server_side::mounts::boat_animal_facing_tests::a_mob_that_can_turn_in_boats_keeps_its_own_facing lib daily resources
+sunrise-client cut_layout::game::server_side::mounts::boat_animal_facing_tests::an_animal_alone_in_a_boat_and_a_monster_beside_one_face_as_the_boat_does lib daily resources
+sunrise-client cut_layout::game::server_side::mounts::boat_animal_facing_tests::an_animal_gets_out_of_a_full_boat_to_the_side_and_of_a_boat_with_room_to_the_front lib daily resources
+sunrise-client cut_layout::game::server_side::mounts::boat_animal_facing_tests::an_animal_sits_sideways_alone_in_a_chest_boat lib daily resources
+sunrise-client cut_layout::game::server_side::mounts::boat_animal_facing_tests::two_animals_sit_sideways_in_a_boat lib daily resources

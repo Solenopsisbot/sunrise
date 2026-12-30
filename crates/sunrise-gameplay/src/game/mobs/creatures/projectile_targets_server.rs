@@ -22,6 +22,7 @@ use sunrise_sim::store::{
     key::EntityKey,
     occupant::ServerOccupant,
 };
+use sunrise_world::entity_obstruction::EntityIdentity;
 
 /// The store key of the body with wire id `id` in `column`, removed or not.
 fn body_key<T>(
@@ -96,6 +97,7 @@ pub(in crate::game) struct LiveProjWorld<'a, 'r> {
     pub game: &'a crate::game::ServerGame<'r>,
     pub w: MobWorld<'a>,
     pub border: Option<[f64; 4]>,
+    pub projectile: EntityIdentity,
     pub query: TargetQuery,
     pub extra_projectiles: &'a [TargetCandidate],
     pub lp: &'a crate::game::server_side::ServerTurn,
@@ -107,6 +109,7 @@ impl<'a, 'r> LiveProjWorld<'a, 'r> {
             w: &self.w,
             targets: &[],
             border: self.border,
+            projectile: self.projectile,
         }
     }
 }
@@ -178,12 +181,14 @@ impl<'x, 'r> crate::game::server_side::ServerAtRef<'x, 'r> {
         &'a self,
         query: TargetQuery,
         extra_projectiles: &'a [TargetCandidate],
+        projectile_id: u32,
     ) -> LiveProjWorld<'a, 'r>
     where
         'x: 'a,
     {
         LiveProjWorld {
             game: self.g,
+            projectile: EntityIdentity(u64::from(projectile_id)),
             w: self.mob_world_base(&[]),
             border: Some(self.lp.common.lv.border.bounds()),
             query,
@@ -529,7 +534,7 @@ impl<'r> crate::game::ServerGame<'r> {
                     return Some(b.entity_type());
                 }
                 if let Some(c) = body_of(lp, id, |b| &b.carts) {
-                    return Some(c.kind.id().to_owned());
+                    return Some(c.id().to_owned());
                 }
                 if let Some(f) = body_of(lp, id, |b| &b.item_frames) {
                     return Some(f.kind().to_owned());
@@ -866,7 +871,7 @@ impl<'r> crate::game::ServerGame<'r> {
 
         // Minecart (`VehicleEntity.hurtServer`).
         if let Some(cart) = body_of(lp, id, |b| &b.carts) {
-            let kind = cart.kind.id();
+            let kind = cart.id();
             if self.object_refuses_projectile(lp, info, id, kind, causing_id, creative) {
                 return NonMobHit::Refused;
             }

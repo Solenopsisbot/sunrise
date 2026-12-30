@@ -75,7 +75,7 @@ impl crate::game::ClientGame<'_> {
             Target::Cart(id) => {
                 let ty = key(id)
                     .and_then(|key| level.bodies.carts.get(key))
-                    .map_or("minecraft:minecart", |c| c.kind.id());
+                    .map_or("minecraft:minecart", |c| c.id());
                 self.common.type_eye_height(ty)
             }
             Target::Item(_) => self.common.type_eye_height("minecraft:item"),

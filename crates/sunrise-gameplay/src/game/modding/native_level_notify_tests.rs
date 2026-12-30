@@ -1,8 +1,230 @@
 //! #968/#3720: crack effects wait for commit; explicit block-update requests survive abort.
+use crate::game::journal_level_write::JournalLevelWrite;
 use crate::game::native_entity_refs::tests::with_game;
-use mod_api::{HostTransaction, TransactionError};
+use mod_api::{HostTransaction, LevelTicksHost, TransactionError};
 use std::sync::Arc;
+use sunrise_core::{
+    position::ChunkPos,
+    ticks::{ScheduleResult, TickPriority, TickTypeId},
+};
+use sunrise_gameplay_common::game::{GameGameExt1 as _, transactions::TransactionsGameExt as _};
 use sunrise_level::chunk::Chunk;
+
+#[test]
+#[ignore = "daily"]
+fn block_tick_cancellation_commits_only_with_the_level_write() {
+    with_game(|game| {
+        game.with_turn(|game, lp| {
+            game.options.dedicated = Some(Vec::new());
+            lp.common
+                .lv
+                .world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            lp.common
+                .lv
+                .block_ticks
+                .add_empty_chunk(ChunkPos::new(0, 0))
+                .unwrap();
+            let pos = sunrise_core::position::BlockPos::new(0, 64, 0);
+            let block_key =
+                mod_api::__private::block_key("minecraft:stone").expect("stone has a block key");
+            let block = sunrise_gameplay_common::game::api_values::behavior_block(
+                block_key,
+                game.res.behaviours(),
+            )
+            .expect("stone has a world block");
+            let level = game
+                .level(lp, lp.common.lv.dim().id())
+                .expect("the active level");
+            let has_tick = |lp: &crate::game::server_side::ServerTurn| {
+                lp.common
+                    .lv
+                    .block_ticks
+                    .blocks
+                    .has_scheduled(pos, TickTypeId(u32::from(block.0)))
+            };
+
+            // No-op cancellation on a clean chunk commits without marking the chunk dirty.
+            lp.common.lv.world.modified.clear();
+            game.storage_transaction(lp, |game, lp, _| {
+                let mut writer =
+                    JournalLevelWrite::new(lp, game, level).expect("open level transaction");
+                assert!(writer.cancel_block_tick([0, 64, 0], block_key));
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+            assert!(
+                !lp.common.lv.world.modified.contains(&(0, 0)),
+                "cancelling a missing tick must not spuriously dirty a clean chunk"
+            );
+
+            assert_eq!(
+                lp.common.lv.block_ticks.schedule_block(
+                    game.common.level_data.game_time,
+                    pos,
+                    block,
+                    100,
+                    TickPriority::Normal,
+                ),
+                ScheduleResult::Added
+            );
+            lp.common.lv.world.modified.clear();
+
+            let aborted = game.storage_transaction(lp, |game, lp, _| {
+                {
+                    let mut writer =
+                        JournalLevelWrite::new(lp, game, level).expect("open level transaction");
+                    assert!(writer.cancel_block_tick([0, 64, 0], block_key));
+                }
+                assert!(has_tick(lp), "cancellation remains deferred until commit");
+                assert!(!lp.common.lv.world.modified.contains(&(0, 0)));
+                Err::<(), ()>(())
+            });
+            assert!(aborted.is_err());
+            assert!(has_tick(lp), "aborting the transaction keeps the tick");
+            assert!(!lp.common.lv.world.modified.contains(&(0, 0)));
+
+            game.storage_transaction(lp, |game, lp, _| {
+                let mut writer =
+                    JournalLevelWrite::new(lp, game, level).expect("open level transaction");
+                assert!(writer.cancel_block_tick([0, 64, 0], block_key));
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+            assert!(!has_tick(lp), "root commit removes the tick");
+            assert!(
+                lp.common.lv.world.modified.contains(&(0, 0)),
+                "root commit removing a waiting tick must mark the chunk dirty"
+            );
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn inline_level_ticks_cancellation_and_replacement_follow_transactions_and_mark_dirty() {
+    use sunrise_gameplay_common::game::mod_api_host::LevelTicks;
+
+    with_game(|game| {
+        game.with_turn(|game, lp| {
+            game.options.dedicated = Some(Vec::new());
+            lp.common
+                .lv
+                .world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            lp.common
+                .lv
+                .block_ticks
+                .add_empty_chunk(ChunkPos::new(0, 0))
+                .unwrap();
+            let pos = sunrise_core::position::BlockPos::new(2, 64, 2);
+            let block_key =
+                mod_api::__private::block_key("minecraft:stone").expect("stone has a block key");
+            let block = sunrise_gameplay_common::game::api_values::behavior_block(
+                block_key,
+                game.res.behaviours(),
+            )
+            .expect("stone has a world block");
+            let peek_tick = |lp: &crate::game::server_side::ServerTurn| {
+                lp.common.lv.block_ticks.blocks.chunk(pos.chunk())?.peek()
+            };
+
+            let game_time = game.common.level_data.game_time;
+            assert_eq!(
+                lp.common.lv.block_ticks.schedule_block(
+                    game_time,
+                    pos,
+                    block,
+                    100,
+                    TickPriority::Normal,
+                ),
+                ScheduleResult::Added
+            );
+            let original = peek_tick(lp).expect("original tick is queued");
+            lp.common.lv.world.modified.clear();
+
+            // 1. Inline `&mut GameLevel` (`LevelWriteHost`: `neighbor_changed`, `tick_block`)
+            //    inside an aborted transaction leaves live `Ticks` and `world.modified` untouched.
+            let aborted = game.storage_transaction(lp, |game, lp, _| {
+                game.with_level(lp, |_, level, ticks| {
+                    let mut writer = LevelTicks::new(&mut *level, ticks);
+                    assert!(writer.cancel_block_tick([2, 64, 2], block_key));
+                    assert!(writer.schedule_block_tick_with_priority(
+                        [2, 64, 2],
+                        block_key,
+                        5,
+                        mod_api::TickPriority::High,
+                    ));
+                });
+                assert_eq!(
+                    peek_tick(lp),
+                    Some(original),
+                    "inline cancel+replace must stay deferred while the transaction is open"
+                );
+                assert!(!lp.common.lv.world.modified.contains(&(0, 0)));
+                Err::<(), ()>(())
+            });
+            assert!(aborted.is_err());
+            assert_eq!(
+                peek_tick(lp),
+                Some(original),
+                "aborting the inline transaction must preserve the original waiting tick"
+            );
+            assert!(!lp.common.lv.world.modified.contains(&(0, 0)));
+
+            // 2. Committing the same inline cancel+replace removes the old tick, marks the chunk
+            //    dirty, and schedules the replacement in order.
+            game.storage_transaction(lp, |game, lp, _| {
+                game.with_level(lp, |_, level, ticks| {
+                    let mut writer = LevelTicks::new(&mut *level, ticks);
+                    assert!(writer.cancel_block_tick([2, 64, 2], block_key));
+                    assert!(writer.schedule_block_tick_with_priority(
+                        [2, 64, 2],
+                        block_key,
+                        5,
+                        mod_api::TickPriority::High,
+                    ));
+                });
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+            let replaced = peek_tick(lp).expect("replacement tick is queued after commit");
+            assert_eq!(replaced.trigger_tick, game_time.wrapping_add(5));
+            assert_eq!(replaced.priority, TickPriority::High);
+            assert!(
+                lp.common.lv.world.modified.contains(&(0, 0)),
+                "committed cancellation must mark the chunk dirty"
+            );
+
+            // 3. Direct (non-transactional) inline cancellation marks a clean chunk dirty on
+            //    actual removal, and does not dirty it on a no-op cancellation.
+            lp.common.lv.world.modified.clear();
+            let removed = game.with_level(lp, |_, level, ticks| {
+                let mut writer = LevelTicks::new(&mut *level, ticks);
+                writer.cancel_block_tick([2, 64, 2], block_key)
+            });
+            assert!(removed);
+            assert_eq!(peek_tick(lp), None);
+            assert!(
+                lp.common.lv.world.modified.contains(&(0, 0)),
+                "direct inline cancellation removing a tick must mark the chunk dirty"
+            );
+
+            lp.common.lv.world.modified.clear();
+            let noop = game.with_level(lp, |_, level, ticks| {
+                let mut writer = LevelTicks::new(&mut *level, ticks);
+                writer.cancel_block_tick([2, 64, 2], block_key)
+            });
+            assert!(!noop);
+            assert!(
+                !lp.common.lv.world.modified.contains(&(0, 0)),
+                "direct no-op cancellation must not dirty a clean chunk"
+            );
+        });
+    });
+}
 
 #[test]
 #[ignore = "daily"]

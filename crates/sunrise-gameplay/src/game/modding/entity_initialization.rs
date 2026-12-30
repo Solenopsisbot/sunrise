@@ -92,6 +92,7 @@ impl ServerGame<'_> {
 pub struct TransferredEntityState {
     pub(in crate::game) attachments: Option<sunrise_mod_runtime::attachments::Attachments>,
     pub(in crate::game) initialized: bool,
+    last_damage: Option<sunrise_sim::health::CommittedBlow>,
     pub(in crate::game) accepted_hit: Option<std::sync::Arc<sunrise_sim::health::AcceptedHit>>,
     pub(in crate::game) died: bool,
     pub(in crate::game) transient: bool,
@@ -117,10 +118,8 @@ impl TransferredEntityState {
         if synced.health() > 0.0 {
             self.died = false;
         }
-        if let Some(hit) = self.accepted_hit.take() {
-            mob.last_damage = hit.committed;
-            mob.accepted_hit = Some(hit);
-        }
+        mob.last_damage = self.last_damage.take();
+        mob.accepted_hit = self.accepted_hit.take();
     }
 }
 
@@ -146,9 +145,10 @@ impl ServerGame<'_> {
         } else if let Some(map) = &mut attachments {
             map.unbind_index();
         }
-        let accepted_hit = self
+        let (last_damage, accepted_hit) = self
             .mob_object_mut(lp, id)
-            .and_then(|mob| mob.accepted_hit.take());
+            .map(|mob| (mob.last_damage, mob.accepted_hit.take()))
+            .unwrap_or_default();
         let key = sunrise_gameplay_common::game::resident_memory::resolve_entity_key(
             &lp.common.lv.store,
             id,
@@ -185,6 +185,7 @@ impl ServerGame<'_> {
         }
         TransferredEntityState {
             attachments,
+            last_damage,
             accepted_hit,
             died,
             transient,

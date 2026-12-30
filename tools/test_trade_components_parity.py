@@ -20,8 +20,8 @@ def corpus():
                 yield {'seed': seed, 'trade': {
                     'gives': {'id': 'minecraft:book', 'count': 2},
                     'given_item_modifier': [
-                        {'function': 'minecraft:set_enchantments', 'enchantments': {'minecraft:sharpness': 3}},
-                        {'function': 'minecraft:set_enchantments', 'enchantments': {'minecraft:sharpness': level}, 'add': add}],
+                        {'type': 'minecraft:set_enchantments', 'enchantments': {'minecraft:sharpness': 3}},
+                        {'type': 'minecraft:set_enchantments', 'enchantments': {'minecraft:sharpness': level}, 'add': add}],
                     'wants': {'id': 'minecraft:emerald', 'count': {'type': 'minecraft:uniform', 'min': 2, 'max': 7}},
                     'additional_wants': {'id': 'minecraft:book', 'count': {'type': 'minecraft:constant', 'value': 2}}}}
         for count in (0, 1, 2, 64, 100):
@@ -34,7 +34,7 @@ def corpus():
                 wants['count'] = count
             yield {'seed': seed, 'trade': {'gives': {'id': 'minecraft:emerald'}, 'wants': wants}}
         yield {'seed': seed, 'trade': {'gives': {'id': 'minecraft:book'},
-            'given_item_modifier': {'function': 'minecraft:set_enchantments', 'enchantments': {
+            'given_item_modifier': {'type': 'minecraft:set_enchantments', 'enchantments': {
                 'minecraft:sharpness': {'type': 'minecraft:uniform', 'min': 1, 'max': 5}}},
             'wants': {'id': 'minecraft:emerald', 'count': {'type': 'minecraft:uniform', 'min': 1, 'max': 12}}}}
 

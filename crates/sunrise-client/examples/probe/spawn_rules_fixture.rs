@@ -18,7 +18,7 @@ use sunrise_client::{
         data::MobData,
         spawn_rules::{self, Reason, SpawnLevel},
         spawn_selection::{
-            self, Heightmap, NaturalLevel, SpawnCost, StructureAt, StructureSpawns, spawn_aabb,
+            self, Heightmap, NaturalLevel, SpawnCost, StructureSpawns, StructuresAt, spawn_aabb,
         },
     },
 };
@@ -154,8 +154,8 @@ impl NaturalLevel for Column<'_> {
         _y: i32,
         _z: i32,
         _wanted: &dyn Fn(&str) -> bool,
-    ) -> Vec<StructureAt> {
-        Vec::new()
+    ) -> StructuresAt {
+        StructuresAt::new()
     }
     fn structure_spawns(&self) -> &StructureSpawns {
         &self.structure_spawns

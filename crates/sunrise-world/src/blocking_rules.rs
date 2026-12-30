@@ -61,6 +61,23 @@ impl ItemDamageFunction {
         }
     }
 }
+pub fn resolve_reductions<S, W, I>(
+    reductions: I,
+    world: &mut W,
+    damage: f32,
+    angle: f64,
+) -> Result<f32, W::Error>
+where
+    S: Copy,
+    W: TypeMatchWorld<Set = S>,
+    I: IntoIterator<Item = DamageReduction<S>>,
+{
+    let mut blocked = 0.0;
+    for reduction in reductions {
+        blocked += reduction.resolve(world, damage, angle)?;
+    }
+    Ok(clamp(blocked, damage))
+}
 #[derive(Clone, Debug)]
 pub struct BlockingRules<S> {
     pub delay_seconds: f32,
@@ -86,10 +103,72 @@ impl<S: Copy> BlockingRules<S> {
         damage: f32,
         angle: f64,
     ) -> Result<f32, W::Error> {
-        let mut blocked = 0.0;
-        for reduction in &self.reductions {
-            blocked += reduction.resolve(world, damage, angle)?;
+        resolve_reductions(self.reductions.iter().copied(), world, damage, angle)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::convert::Infallible;
+
+    struct BoolWorld;
+    impl TypeMatchWorld for BoolWorld {
+        type Error = Infallible;
+        type Set = bool;
+        fn source_in_set(&mut self, set: bool) -> Result<bool, Infallible> {
+            Ok(set)
         }
-        Ok(clamp(blocked, damage))
+    }
+
+    #[test]
+    fn reductions_apply_angle_and_type_filters_before_clamping_the_sum() {
+        let reductions = [
+            DamageReduction {
+                horizontal_angle: 90.0,
+                types: Some(true),
+                base: 1.0,
+                factor: 0.5,
+            },
+            DamageReduction {
+                horizontal_angle: 90.0,
+                types: Some(false),
+                base: 5.0,
+                factor: 1.0,
+            },
+            DamageReduction {
+                horizontal_angle: 45.0,
+                types: None,
+                base: 2.0,
+                factor: 0.25,
+            },
+        ];
+        let rules = BlockingRules {
+            delay_seconds: 0.25,
+            disable_scale: 1.0,
+            reductions: reductions.to_vec(),
+            item_damage: ItemDamageFunction {
+                threshold: 3.0,
+                base: 1.0,
+                factor: 1.0,
+            },
+        };
+        // Only the first and third reductions match the type. The third stops applying outside 45 degrees.
+        for (angle, expected) in [
+            (0.0, [0.0_f32, 2.0, 10.0, 18.0]),
+            (0.5, [0.0, 2.0, 10.0, 18.0]),
+            (1.0, [0.0, 2.0, 6.0, 11.0]),
+            (std::f64::consts::FRAC_PI_2, [0.0, 2.0, 6.0, 11.0]),
+            (2.0, [0.0, 0.0, 0.0, 0.0]),
+        ] {
+            for (damage, expected) in [0.0, 2.0, 10.0, 20.0].into_iter().zip(expected) {
+                let via_iter =
+                    resolve_reductions(reductions.iter().copied(), &mut BoolWorld, damage, angle)
+                        .unwrap();
+                let via_rules = rules.resolve(&mut BoolWorld, damage, angle).unwrap();
+                assert_eq!(via_iter.to_bits(), expected.to_bits());
+                assert_eq!(via_rules.to_bits(), expected.to_bits());
+            }
+        }
     }
 }

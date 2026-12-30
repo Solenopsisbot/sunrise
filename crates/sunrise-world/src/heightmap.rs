@@ -4,7 +4,7 @@
 //! Heightmaps do not infer those facts from collision shapes or block names.
 use sunrise_core::storage::{PackedStorage, StorageError};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum HeightmapType {
     WorldSurfaceWg,

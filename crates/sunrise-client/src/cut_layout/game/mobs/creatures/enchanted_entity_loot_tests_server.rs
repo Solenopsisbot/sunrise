@@ -398,7 +398,7 @@ pub(crate) fn zombie(
         .unwrap()
         .clone();
     let mut mob = Mob::new(kind, 0.0);
-    mob.last_damage = Some((damage, 0));
+    mob.last_damage = Some(sunrise_sim::health::CommittedBlow::synthetic(damage, 0));
     let mut synced = MobSyncedWork::for_mob(&mob, None);
     synced.set_health(0.0);
     let base = EntityBase::new(

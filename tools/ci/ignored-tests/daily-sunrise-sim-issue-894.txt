@@ -1,0 +1,1 @@
+sunrise-sim mobs::ravager::tests::template_blocks_are_trampled_by_class lib daily resources

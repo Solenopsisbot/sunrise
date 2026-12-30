@@ -1,0 +1,2 @@
+# Live level randoms are unseeded while terrain keeps the world seed; reads the prepared 26.3 data.
+sunrise-gameplay game::server_side::levels::level_open_tests::openings_of_one_world_seed_share_terrain_but_not_level_randoms lib daily resources

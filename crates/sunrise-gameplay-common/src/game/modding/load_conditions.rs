@@ -81,9 +81,7 @@ impl crate::game::CommonGame<'_> {
             .iter()
             .map(|declaration| declaration.key.as_str())
             .collect();
-        let packs: Vec<_> = std::iter::once(&stack.content)
-            .chain(stack.enabled_packs())
-            .collect();
+        let packs = stack.ordered_layers([&stack.content], |pack| pack);
         let files = sunrise_level::datapack::registry_files(&packs, &keys)
             .map_err(|error| format_datapack_error(&error))?;
         if !mod_api::__private::declarations_use_vanilla_values(declarations) {

@@ -19,6 +19,7 @@ import net.minecraft.util.debug.ServerDebugSubscribers;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.monster.Shulker;
 import net.minecraft.world.entity.monster.breeze.Breeze;
 import net.minecraft.world.entity.projectile.ShulkerBullet;
@@ -56,6 +57,7 @@ public final class VanillaShulkerBulletOracle {
                     case "origin" -> origin(world, input);
                     case "stand" -> stand(world, input);
                     case "turn" -> turn(world, input);
+                    case "hit_block", "hit_entity" -> hit(world, input);
                     default -> throw new IllegalArgumentException("Unknown mode: " + input.get("mode"));
                 });
             }
@@ -91,8 +93,10 @@ public final class VanillaShulkerBulletOracle {
     // Tick a ShulkerBullet in open air (or into a Breeze) and record exact yRot/xRot/yRotO/xRotO bits.
     static String turn(VanillaBlockUpdateOracle.World world, JsonObject input) throws Exception {
         VanillaBlockUpdateOracle.set(ChunkAccess.class, world.chunk, "levelHeightAccessor", world);
-        VanillaBlockUpdateOracle.set(ChunkAccess.class, world.chunk, "sections", new LevelChunkSection[0]);
-        VanillaBlockUpdateOracle.set(MinecraftServer.class, world.server, "debugSubscribers", new ServerDebugSubscribers(world.server));
+        VanillaBlockUpdateOracle.set(
+            ChunkAccess.class, world.chunk, "sections", new LevelChunkSection[0]);
+        VanillaBlockUpdateOracle.set(
+            MinecraftServer.class, world.server, "debugSubscribers", new ServerDebugSubscribers(world.server));
         var bullet = new ShulkerBullet(EntityTypes.SHULKER_BULLET, world);
         bullet.setPos(0.5, 110.0, 0.5);
         bullet.setNoGravity(input.get("no_gravity").getAsBoolean());
@@ -128,5 +132,38 @@ public final class VanillaShulkerBulletOracle {
                 Float.floatToRawIntBits(bullet.xRotO)));
         }
         return steps.toString();
+    }
+
+    // A hit still leaves ShulkerBullet at the end of its complete motion step.
+    static String hit(VanillaBlockUpdateOracle.World world, JsonObject input) throws Exception {
+        VanillaBlockUpdateOracle.set(
+            ChunkAccess.class, world.chunk, "levelHeightAccessor", world);
+        VanillaBlockUpdateOracle.set(
+            ChunkAccess.class, world.chunk, "sections", new LevelChunkSection[0]);
+        VanillaBlockUpdateOracle.set(
+            MinecraftServer.class, world.server, "debugSubscribers", new ServerDebugSubscribers(world.server));
+        var bullet = new ShulkerBullet(EntityTypes.SHULKER_BULLET, world);
+        bullet.setPos(0.5, 110.5, 0.5);
+        bullet.setNoGravity(true);
+        var vel = input.getAsJsonArray("velocity");
+        bullet.setDeltaMovement(
+            Double.longBitsToDouble(Long.parseUnsignedLong(vel.get(0).getAsString(), 16)),
+            Double.longBitsToDouble(Long.parseUnsignedLong(vel.get(1).getAsString(), 16)),
+            Double.longBitsToDouble(Long.parseUnsignedLong(vel.get(2).getAsString(), 16)));
+        world.entities = new ArrayList<>();
+        if (input.get("mode").getAsString().equals("hit_block")) {
+            world.cells.put(new BlockPos(1, 110, 0), Blocks.STONE.defaultBlockState());
+        } else {
+            var target = new ArmorStand(EntityTypes.ARMOR_STAND, world);
+            target.setPos(1.0, 110.0, 0.5);
+            world.entities.add(target);
+        }
+        bullet.commonTick();
+        bullet.tick();
+        return String.format("%016x %016x %016x %s",
+            Double.doubleToRawLongBits(bullet.getX()),
+            Double.doubleToRawLongBits(bullet.getY()),
+            Double.doubleToRawLongBits(bullet.getZ()),
+            bullet.isRemoved());
     }
 }

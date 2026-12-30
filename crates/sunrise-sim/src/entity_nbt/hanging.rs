@@ -267,7 +267,7 @@ pub fn item_frame_to_nbt(
     tag
 }
 /// `ItemFrame.readAdditionalSaveData`: an absent Facing defaults to Direction.DOWN.
-pub fn item_frame_from_nbt(tag: &Tag) -> Option<ItemFrame> {
+pub fn item_frame_from_nbt(tag: &Tag, items: &crate::items::Items) -> Option<ItemFrame> {
     let pos = hanging::attached_block_pos(tag)?;
     let Tag::Compound(map) = tag else {
         return None;
@@ -281,7 +281,10 @@ pub fn item_frame_from_nbt(tag: &Tag) -> Option<ItemFrame> {
         pos,
         facing: fields.facing,
         glow: kind(tag).as_deref() == Some("minecraft:glow_item_frame"),
-        item: fields.item.as_ref().and_then(item_from_nbt),
+        item: fields
+            .item
+            .as_ref()
+            .and_then(|tag| item_from_nbt(tag, items)),
         rotation: fields.rotation,
         drop_chance: fields.drop_chance,
         fixed: fields.fixed,
@@ -305,7 +308,7 @@ mod tests {
             ("OnGround", Tag::Byte(1)),
             ("fall_distance", Tag::Double(3.5f64.to_bits())),
         ]);
-        let frame = item_frame_from_nbt(&tag).unwrap();
+        let frame = item_frame_from_nbt(&tag, &Default::default()).unwrap();
         let saved = item_frame_to_nbt(&frame, [1, 2, 3, 4], Some(&tag), &Default::default());
         // A component beyond 10 loads as 0, the others stay.
         assert_eq!(motion(&saved), Vec3::new(0.5, 0.0, -0.25));

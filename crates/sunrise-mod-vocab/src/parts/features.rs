@@ -15,6 +15,15 @@ pub(crate) fn installed_placement_modifier_type_list()
     })
 }
 
+/// The block state provider types registered at startup, for the executable to
+/// hand to the engine's block state provider decoding.
+pub(crate) fn installed_block_state_provider_type_list()
+-> &'static [crate::world::block_state_provider_type::BlockStateProviderTypeInfo] {
+    installed().map_or(&[], |installed| {
+        installed.block_state_provider_types.as_slice()
+    })
+}
+
 impl dyn Registrar + '_ {
     /// Register feature type `name` (`slime_tree` or `mymod:slime_tree`), the way NeoForge's
     /// registry `FEATURE_TYPE` registers once at startup: a configured feature with
@@ -43,14 +52,31 @@ impl dyn Registrar + '_ {
     /// `placement` entry with `"type": "modid:below_sea_level"` then decodes
     /// and runs by `ty`'s code in the placement chain beside vanilla's
     /// modifiers. A bare name uses this mod's namespace; an explicit valid
-    /// `namespace:path` keeps its namespace. A malformed name and an id
-    /// registered twice refuse the mods at startup, naming the mod.
+    /// `namespace:path` keeps its namespace. A malformed name, a duplicate
+    /// id, and any `minecraft:` id refuse registration at startup, naming the
+    /// mod.
     pub fn register_placement_modifier_type<T: crate::PlacementModifierType>(
         &mut self,
         name: &str,
         ty: T,
     ) {
         self.add_placement_modifier_type(name, Arc::new(ty));
+    }
+    /// Register block state provider type `name` (`altitude` or
+    /// `mymod:altitude`), the way NeoForge's registry
+    /// `BLOCK_STATE_PROVIDER_TYPE` registers once at startup: a provider JSON
+    /// with `"type": "modid:altitude"` then decodes through the mod wherever a
+    /// `BlockStateProvider` is accepted (feature configs, placed features, and
+    /// `worldgen/block_state_provider` entries). A bare name uses this mod's
+    /// namespace; an explicit valid `namespace:path` keeps its namespace. A
+    /// malformed name, a duplicate ID, or any `minecraft:` ID refuses
+    /// registration at startup and names the mod.
+    pub fn register_block_state_provider_type<T: crate::BlockStateProviderType>(
+        &mut self,
+        name: &str,
+        ty: T,
+    ) {
+        self.add_block_state_provider_type(name, Arc::new(ty));
     }
 }
 
@@ -70,5 +96,12 @@ pub trait FeaturesRegistrar {
         &mut self,
         name: &str,
         ty: Arc<dyn crate::PlacementModifierType>,
+    );
+    /// Register block state provider type `name` with `ty`; mods reach it
+    /// through `register_block_state_provider_type`.
+    fn add_block_state_provider_type(
+        &mut self,
+        name: &str,
+        ty: Arc<dyn crate::BlockStateProviderType>,
     );
 }

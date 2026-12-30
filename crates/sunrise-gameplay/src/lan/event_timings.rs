@@ -80,6 +80,43 @@ impl<W: PartialEq, D: PartialEq> EventTimings<W, D> {
         }
     }
 
+    /// Resets every group for the next tick while keeping the groups and per-player buffers allocated.
+    pub fn clear(&mut self) {
+        for g in &mut self.groups {
+            g.detail = None;
+            g.mixed = false;
+            g.count = 0;
+            g.ms = 0.0;
+            g.players.clear();
+        }
+    }
+
+    /// The groups whose short events add up to a slow step, resetting every visited group in place so its buffers can be reused on the next tick.
+    pub fn drain_bursts(&mut self) -> impl Iterator<Item = Burst<W, D>> + '_ {
+        let threshold = self.threshold;
+        self.groups.iter_mut().filter_map(move |g| {
+            let detail = g.detail.take();
+            let count = std::mem::take(&mut g.count);
+            let ms = std::mem::take(&mut g.ms);
+            g.mixed = false;
+            let top = if ms >= threshold {
+                g.players
+                    .drain(..)
+                    .reduce(|a, b| if b.2 > a.2 { b } else { a })
+            } else {
+                g.players.clear();
+                None
+            };
+            (ms >= threshold).then_some(Burst {
+                kind: g.kind,
+                detail,
+                count,
+                ms,
+                top,
+            })
+        })
+    }
+
     /// The groups whose short events add up to a slow step.
     pub fn bursts(self) -> impl Iterator<Item = Burst<W, D>> {
         let threshold = self.threshold;
@@ -121,7 +158,6 @@ pub fn event_kind(event: &HostEvent) -> EventKind {
         HostEvent::PlayerMove(c) => ("player move", Some(*c), None),
         HostEvent::PlayerLoaded(c) => ("loaded", Some(*c), None),
         HostEvent::RecipeBookSettings { conn, .. } => ("recipe book", Some(*conn), None),
-        HostEvent::Sneak { conn, .. } => ("sneak", Some(*conn), None),
         HostEvent::Input { conn, .. } => ("input", Some(*conn), None),
         HostEvent::Kicked { name, .. } => ("kick", None, Some(name.clone())),
         HostEvent::Flight { conn, .. } => ("flight", Some(*conn), None),
@@ -236,5 +272,37 @@ mod tests {
         let b = bursts(timings);
         assert_eq!(b[0].detail, None);
         assert_eq!(b[0].ms, 18.0);
+    }
+
+    #[test]
+    fn drain_bursts_resets_state_and_reuses_buffers_across_ticks() {
+        let mut timings = EventTimings::new(10.0);
+        timings.add("UseItemOn", "Steve", Some("chest"), 6.0);
+        timings.add("UseItemOn", "Alex", Some("sign"), 6.0);
+        timings.add("PlayerMove", "Steve", None, 2.0);
+        let first: Vec<_> = timings.drain_bursts().collect();
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            (first[0].kind, first[0].count, first[0].detail),
+            ("UseItemOn", 2, None)
+        );
+        assert!(timings.groups.capacity() >= 2);
+        assert!(timings.groups[0].players.capacity() >= 2);
+
+        // Next tick sees no leftover count, mixed flag, or players from the first tick.
+        timings.add("UseItemOn", "Alex", Some("barrel"), 12.0);
+        timings.add("UseItemOn", "Alex", Some("barrel"), 5.0);
+        timings.add("UseItemOn", "Alex", Some("barrel"), 6.0);
+        let second: Vec<_> = timings.drain_bursts().collect();
+        assert_eq!(second.len(), 1);
+        assert_eq!(
+            (
+                second[0].kind,
+                second[0].count,
+                second[0].detail,
+                second[0].top
+            ),
+            ("UseItemOn", 2, Some("barrel"), Some(("Alex", 2, 11.0)))
+        );
     }
 }

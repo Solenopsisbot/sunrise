@@ -15,7 +15,6 @@ use sunrise_gameplay_common::game::stations_common::Station;
 use sunrise_gameplay_common::game::transactions::{BodyGuard, LevelKey, WindowGuard};
 use sunrise_gameplay_common::stats::StatScoreChange;
 use sunrise_sim::lan::guest::Guest;
-use sunrise_sim::lan::track::ConnIncarnation;
 use sunrise_sim::lan::{BodyCarry, GuestRead, HealthApply, PlayerBodies as _, PlayerProgress as _};
 
 // Drop a lower-priority panic payload inside a fence so a panicking destructor cannot unwind or mask the primary fault.
@@ -105,14 +104,6 @@ pub(in crate::game) enum Inverse {
     DiscardActorOutput,
 }
 
-/// Work after the scope's boundary: owned ids and encoded packets, never borrows.
-#[allow(dead_code)]
-pub(in crate::game) enum PostExit {
-    Packet { conn: ConnIncarnation, packet: C },
-    Outbox { key: PlayerKey },
-    GuestExit(Box<GuestExit>),
-}
-
 /// Window opens the actor staged; every exit that does not publish them disposes them.
 #[derive(Default)]
 pub(in crate::game) struct PendingOpens {
@@ -144,7 +135,7 @@ pub(in crate::game) struct ActorScope<'s, 'g> {
     level: Option<LevelToken>,
     ticket: Option<ExitTicket>,
     undo: smallvec::SmallVec<[Inverse; 8]>,
-    post_exit: Vec<PostExit>,
+    guest_exit: Option<GuestExit>,
     pending_opens: PendingOpens,
     outer: OuterFrame,
     staging: Staging,
@@ -223,7 +214,7 @@ impl<'s, 'g> ActorScope<'s, 'g> {
             level,
             ticket: Some(ticket),
             undo: smallvec::SmallVec::new(),
-            post_exit: Vec::new(),
+            guest_exit: None,
             pending_opens: PendingOpens::default(),
             outer,
             staging: Staging::default(),
@@ -260,7 +251,7 @@ impl<'s, 'g> ActorScope<'s, 'g> {
             level: None,
             ticket: None,
             undo: smallvec::SmallVec::new(),
-            post_exit: Vec::new(),
+            guest_exit: None,
             pending_opens: PendingOpens::default(),
             outer: OuterFrame {
                 key: Some(entry.key),
@@ -309,7 +300,7 @@ impl<'s, 'g> ActorScope<'s, 'g> {
             Err(_) => None,
         };
         self.dispose_pending_opens();
-        self.post_exit.clear();
+        self.guest_exit = None;
         match drained {
             Err(payload) => {
                 if let Some(discard) = published {
@@ -398,15 +389,9 @@ impl<'s, 'g> ActorScope<'s, 'g> {
     }
 
     fn publish_post_exit(&mut self) -> Option<ExitFault> {
-        let mut fault = None;
-        for work in std::mem::take(&mut self.post_exit) {
-            let (game, lp) = (&mut *self.game, &mut *self.lp);
-            let published = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                game.publish_exit(lp, work)
-            }));
-            fault = keep_primary_fault(fault, published.err());
-        }
-        fault
+        let exit = self.guest_exit.take()?;
+        let (game, lp) = (&mut *self.game, &mut *self.lp);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| game.publish_exit(lp, exit))).err()
     }
 
     fn dispose_pending_opens(&mut self) {
@@ -422,7 +407,7 @@ impl Drop for ActorScope<'_, '_> {
         }
         self.restore();
         self.dispose_pending_opens();
-        self.post_exit.clear();
+        self.guest_exit = None;
     }
 }
 
@@ -893,6 +878,7 @@ impl crate::game::ServerGame<'_> {
                     lp.common.pl.craft_grid.clear();
                     lp.common.pl.craft_grid.resize(9, None);
                     lp.common.pl.container = None;
+                    lp.pl.open_container_slots = None;
                     sg.server_set_acting_input(
                         lp,
                         crate::game::server_side::acting_state::ServerActingInput {
@@ -1111,6 +1097,7 @@ impl crate::game::ServerGame<'_> {
 
         // What the action opened: handed to the guest instead of the host.
         let opened = lp.common.pl.container.take();
+        lp.pl.open_container_slots = None;
         let guest_table = lp.pl.craft_table.take();
         let opened_table = (lp.common.pl.craft_size == 3)
             .then_some(guest_table)
@@ -1221,25 +1208,23 @@ impl crate::game::ServerGame<'_> {
         turn_probe(sg, lp, TurnCut::BeforePop);
         // The scope puts the suspended actor's ender open and state back, then publishes with the turn restored.
         scope.faulted = action_faulted || panic.is_some();
-        scope
-            .post_exit
-            .push(PostExit::GuestExit(Box::new(GuestExit {
-                index: i,
-                conn,
-                key: player_key,
-                level: entry.level,
-                teleport,
-                from_mode: (baseline.mode, baseline.abilities),
-                to_mode: turn_mode,
-                digging: guest_digging,
-                events: turn_events,
-                stats: stat_events,
-                opened,
-                station: opened_station,
-                ui: guest_ui,
-                table: opened_table,
-                ender_menus,
-            })));
+        scope.guest_exit = Some(GuestExit {
+            index: i,
+            conn,
+            key: player_key,
+            level: entry.level,
+            teleport,
+            from_mode: (baseline.mode, baseline.abilities),
+            to_mode: turn_mode,
+            digging: guest_digging,
+            events: turn_events,
+            stats: stat_events,
+            opened,
+            station: opened_station,
+            ui: guest_ui,
+            table: opened_table,
+            ender_menus,
+        });
         let post_fault = scope.finish().err().map(|FinishFault(payload)| payload);
         let clean = panic.is_none() && post_fault.is_none() && region_fault.is_none();
         let exit_fault = keep_primary_fault(panic, post_fault);
@@ -1301,48 +1286,23 @@ impl crate::game::ServerGame<'_> {
         }
     }
 
-    /// One piece of work after a scope's boundary, with the scope's outer actor back in place.
-    fn publish_exit(&mut self, lp: &mut crate::game::server_side::ServerTurn, work: PostExit) {
-        match work {
-            PostExit::Packet { conn, packet } => {
-                if let Some(host) = self.server.lan.as_ref()
-                    && let Some(guest) = host.hub.guests.iter().find(|g| g.incarnation() == conn)
-                {
-                    host.hub.send_to(guest.conn, &packet);
-                }
+    /// Publishes a guest's turn exit after the scope's boundary, with the outer actor back in place.
+    fn publish_exit(&mut self, lp: &mut crate::game::server_side::ServerTurn, exit: GuestExit) {
+        let (key, level) = (exit.key, exit.level);
+        let published = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // The guest's own level, entered by exact key: the outer actor's level is the one back in place.
+            if let Err(why) =
+                self.in_level_key(lp, level, |game, lp| game.publish_guest_exit(lp, exit))
+            {
+                log::warn!(
+                    "a guest's turn exit was not published, its level cannot be entered: {why}"
+                );
             }
-            PostExit::Outbox { key } => {
-                let Some(conn) = self.server.players.identity(key).map(|id| id.conn) else {
-                    return;
-                };
-                let Some(record) = self.server.players.get_mut(key) else {
-                    return;
-                };
-                let packets = std::mem::take(&mut record.server.out.packets);
-                if let Some(host) = self.server.lan.as_ref() {
-                    for packet in &packets {
-                        host.hub.send_to(conn, packet);
-                    }
-                }
-            }
-            PostExit::GuestExit(exit) => {
-                let (key, level) = (exit.key, exit.level);
-                let published = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    // The guest's own level, entered by exact key: the outer actor's level is the one back in place.
-                    if let Err(why) =
-                        self.in_level_key(lp, level, |game, lp| game.publish_guest_exit(lp, *exit))
-                    {
-                        log::warn!(
-                            "a guest's turn exit was not published, its level cannot be entered: {why}"
-                        );
-                    }
-                }));
-                if let Err(payload) = published {
-                    // The guest has left the stack: a fault publishing its turn still has to mark it.
-                    self.server.players.mark_fault(key);
-                    std::panic::resume_unwind(payload);
-                }
-            }
+        }));
+        if let Err(payload) = published {
+            // The guest has left the stack: a fault publishing its turn still has to mark it.
+            self.server.players.mark_fault(key);
+            std::panic::resume_unwind(payload);
         }
     }
 
@@ -2288,7 +2248,7 @@ mod tests {
                 let mut seat = None;
                 game.as_player(lp, 12, |game, lp| {
                     let found = game.seat(lp, 850).expect("a stand is a seat");
-                    seat = Some(found.player_seat());
+                    seat = Some(found.player_seat(1.0));
                     game.board_seat(lp, 850, found);
                 })
                 .expect("guest 12 takes a turn");
@@ -2333,6 +2293,7 @@ mod tests {
                         None,
                         None,
                         None,
+                        true,
                     );
                     assert!(hurt);
                     let host = game.server.lan.as_ref().unwrap();

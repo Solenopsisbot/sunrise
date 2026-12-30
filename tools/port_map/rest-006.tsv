@@ -114,7 +114,7 @@ ItemPredicateArgument.Context.forTagType	port	crates/sunrise-gameplay/src/game/a
 ItemPredicateArgument.Context.lookupComponentType	port	crates/sunrise-command/src/item.rs::lookup	component id lookup and validation
 ItemPredicateArgument.Context.lookupPredicateType	port	crates/sunrise-command/src/item.rs::lookup	predicate id lookup and validation
 ItemPredicateArgument.Context.listComponentTypes	port	crates/sunrise-command/src/item.rs::ItemState::suggest_component	persistent (non-transient) component names
-ItemPredicateArgument.PredicateWrapper.decode	port	crates/sunrise-command/src/item.rs::decode_predicate
+ItemPredicateArgument.PredicateWrapper.decode	port	crates/sunrise-command/src/item_tests.rs::decode
 net/minecraft/commands/arguments/selector/EntitySelector#checkPermissions	inline	crates/sunrise-command/src/selector.rs::SelectorParser::parse	@ selectors refused without permission, checked at parse time
 net/minecraft/commands/arguments/selector/EntitySelector#findSingleEntity	port	crates/sunrise-gameplay/src/game/administration/commands/mod.rs::Game::entities	gap: minor: no single-entity check here; callers check argument.entity.toomany
 net/minecraft/commands/arguments/selector/EntitySelector#findEntities	port	crates/sunrise-gameplay/src/game/administration/commands/selectors_server.rs::Game::select

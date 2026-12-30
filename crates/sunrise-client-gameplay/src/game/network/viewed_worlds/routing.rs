@@ -471,12 +471,13 @@ impl crate::game::ClientGame<'_> {
                 .unwrap_or(sunrise_core::LevelKey::OVERWORLD);
             std::sync::Arc::new(DimensionFacts::of_builtin_level(key).clone())
         });
-        let mut world = World::new(air, spawn.seed);
+        let mut world = World::new(air, sunrise_level::random_source::unique_seed());
         world.chunks.track_connection_groups(r.group_count.clone());
         world.shape = format.shape;
         world.fast_lava = facts.fast_lava;
         world.infiniburn = Some(self.resolve_level_infiniburn(&facts));
         world.golem_heads = Some(self.resolve_golem_heads());
+        world.item_catalog = self.common.res.shared_items();
         let mut world = ViewedWorld::new(
             spawn.dimension.clone(),
             format.chunk_format,

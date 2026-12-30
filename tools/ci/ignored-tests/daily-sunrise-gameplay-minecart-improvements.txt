@@ -1,0 +1,8 @@
+# PACKAGE TEST TARGET daily REASON; exact logical libtest identities, sorted.
+sunrise-client cut_layout::game::server_side::remote_server::tests::click_ending_tests::a_minecart_click_on_another_cart_ends_there lib daily resources
+sunrise-gameplay game::minecart_improvements_tests::a_dispenser_stacks_minecarts_with_the_experiment_on lib daily resources
+sunrise-gameplay game::minecart_improvements_tests::a_hopper_minecart_sucks_in_at_each_track_step lib daily resources
+sunrise-gameplay game::minecart_improvements_tests::a_minecart_item_fails_on_a_rail_another_cart_is_on lib daily resources
+sunrise-gameplay game::minecart_improvements_tests::a_minecart_items_data_crosses_no_section_before_the_cart_joins lib daily resources
+sunrise-gameplay game::minecart_improvements_tests::a_minecart_items_entity_data_decides_what_the_new_cart_overlaps lib daily resources
+sunrise-gameplay game::minecart_improvements_tests::a_new_minecart_starts_on_its_rail_with_the_experiment_on lib daily resources

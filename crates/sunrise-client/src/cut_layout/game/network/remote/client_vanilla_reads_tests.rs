@@ -4,6 +4,7 @@ use crate::game::server_side::native_entity_refs::tests::with_client_game;
 use mod_api::ClientHost;
 use sunrise_protocol::{
     connection::{ConnReader, ConnWriter},
+    entity_data::{Value, serializer},
     packets::play::{self, Clientbound as C},
 };
 
@@ -1133,3 +1134,62 @@ fn a_client_reads_hardcore_from_the_login_for_the_level_it_is_in() {
 }
 
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+
+/// A client mod reads a nearby villager's synced profession and level (#8352).
+#[test]
+#[ignore = "daily"]
+fn a_client_reads_a_villagers_profession_and_level() {
+    sunrise_gameplay_common::game::in_own_process(
+        "cut_layout::game::remote::tests::client_vanilla_reads_tests::a_client_reads_a_villagers_profession_and_level",
+        || {
+            with_client_game(|game| {
+                game.with_here(|game, lp| {
+                    let _connection = join(game, lp);
+                    add(game, lp, 30, "minecraft:villager");
+                    add(game, lp, 31, "minecraft:villager");
+                    add(game, lp, 32, "minecraft:wandering_trader");
+                    game.handle_packet(
+                        lp,
+                        C::SetEntityData(play::SetEntityData {
+                            id: 30,
+                            values: vec![(
+                                19,
+                                serializer::VILLAGER_DATA,
+                                Value::Ids(vec![0, 9, 3]),
+                            )],
+                        }),
+                    )
+                    .unwrap();
+                    let entity = game.entity(lp, 30).unwrap();
+                    {
+                        let host = &sunrise_client_gameplay::game::client_side::ClientAtRef {
+                            g: game,
+                            lp: &*lp,
+                        } as &dyn ClientHost;
+                        let read = |id: u32| {
+                            let entity = game.entity(lp, id).unwrap();
+                            (
+                                entity.villager_profession(host),
+                                entity.villager_level(host),
+                            )
+                        };
+                        assert_eq!(read(30), (Some("minecraft:librarian".to_string()), Some(3)));
+                        assert_eq!(read(31), (None, Some(1)));
+                        assert_eq!(read(32), (None, None));
+                    }
+                    game.handle_packet(
+                        lp,
+                        C::RemoveEntities(play::RemoveEntities { ids: vec![30] }),
+                    )
+                    .unwrap();
+                    let host = &sunrise_client_gameplay::game::client_side::ClientAtRef {
+                        g: game,
+                        lp: &*lp,
+                    } as &dyn ClientHost;
+                    assert_eq!(entity.villager_profession(host), None);
+                    assert_eq!(entity.villager_level(host), None);
+                });
+            });
+        },
+    );
+}

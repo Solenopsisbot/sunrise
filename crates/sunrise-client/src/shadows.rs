@@ -8,7 +8,8 @@ use crate::{
 use glam::DVec3;
 use mod_api::__private::entity_types as t;
 use mod_api::EntityTypeKey;
-use sunrise_sim::store::classes_generated::{KINDS, kind_spec};
+use sunrise_sim::minecart_types::behavior_spec;
+use sunrise_sim::store::classes_generated::KINDS;
 use sunrise_sim::store::family::Family;
 
 /// Resolve renderer metadata once while loading a registered content mob type.
@@ -111,7 +112,7 @@ pub fn renderer_shadow(kind: EntityTypeKey) -> Option<(f32, f32)> {
         t::HAPPY_GHAST => 2.0,
         // GiantMobRenderer: 0.5 times its scale of 6.
         t::GIANT => 3.0,
-        _ => match kind_spec(kind)?.family {
+        _ => match behavior_spec(kind)?.family {
             Family::Boat => 0.8,
             Family::Cart => 0.7,
             _ => return None,

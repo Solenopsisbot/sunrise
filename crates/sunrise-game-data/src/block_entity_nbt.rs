@@ -378,7 +378,7 @@ pub fn component(tag: &Tag) -> Option<Tag> {
     }
 }
 
-/// `ItemStack.CODEC`: `id`, `count` (1..=99, default 1) and a non-empty `components`
+/// `ItemStack.CODEC`: `id`, `count` (1..=99 or up to a mod's raised default, default 1) and a non-empty `components`
 /// patch kept as loaded. None for the empty stack and for invalid stacks.
 pub fn stack(tag: &Tag) -> Option<Tag> {
     let id = text(tag.get("id"))?;
@@ -386,7 +386,8 @@ pub fn stack(tag: &Tag) -> Option<Tag> {
         return None;
     }
     let count = int(tag.get("count")).unwrap_or(1);
-    if !(1..=99).contains(&count) {
+    let item = sunrise_world::datafix::dynamic::namespaced(&id);
+    if !sunrise_world::item_defaults::stack_count_in_range(&item, count.into()) {
         return None;
     }
     let mut out = vec![("id", string(&id)), ("count", Tag::Int(count))];
@@ -571,6 +572,51 @@ pub const NEWEST: [&str; 2] = ["minecraft:copper_golem_statue", "minecraft:poten
 /// vanilla's, or one a mod declared.
 pub fn is_known_type(id: &str) -> bool {
     TYPES.iter().chain(&NEWEST).any(|k| *k == id) || crate::block_entity_types::declared(id)
+}
+
+/// Whether block entity type `id` reads and writes a `lock`: the `BaseContainerBlockEntity`
+/// types and the beacon. A type that isn't vanilla's owns its data, so it keeps any.
+pub fn keeps_lock(id: &str) -> bool {
+    matches!(
+        id,
+        "minecraft:furnace"
+            | "minecraft:smoker"
+            | "minecraft:blast_furnace"
+            | "minecraft:chest"
+            | "minecraft:trapped_chest"
+            | "minecraft:barrel"
+            | "minecraft:dispenser"
+            | "minecraft:dropper"
+            | "minecraft:hopper"
+            | "minecraft:shulker_box"
+            | "minecraft:crafter"
+            | "minecraft:brewing_stand"
+            | "minecraft:beacon"
+    ) || !TYPES.iter().chain(&NEWEST).any(|k| *k == id)
+}
+
+/// Whether block entity type `id` reads and writes a `CustomName`: every type with a `lock`,
+/// and the three nameable ones without.
+pub fn keeps_custom_name(id: &str) -> bool {
+    keeps_lock(id)
+        || matches!(
+            id,
+            "minecraft:banner" | "minecraft:command_block" | "minecraft:enchanting_table"
+        )
+}
+
+/// The `lock` a block entity loads from its full saved `tag` (`LockCode.fromTag`).
+pub fn lock(tag: &Tag) -> Option<&Tag> {
+    tag.get("lock")
+        .filter(|lock| matches!(lock, Tag::Compound(_)) && id(tag).is_none_or(|id| keeps_lock(&id)))
+}
+
+/// The `CustomName` a block entity loads from its full saved `tag`.
+pub fn custom_name(tag: &Tag) -> Option<Tag> {
+    let name = tag.get("CustomName").and_then(component)?;
+    id(tag)
+        .is_none_or(|id| keeps_custom_name(&id))
+        .then_some(name)
 }
 
 /// `tag`, a live block entity's save with `id`, `x`, `y`, `z`, as vanilla writes it; else None.
@@ -959,6 +1005,8 @@ fn saved_fields(
             // added: an absent one loads as Optional.empty and is not stored, and
             // an empty entity would keep the spawner from ever picking a mob.
             f.custom(tag);
+            f.out.remove_str("CustomName");
+            f.out.remove_str("lock");
         }
         "minecraft:vault" => {
             // `VaultConfig.DEFAULT` (when the config is absent): the trial key and the
@@ -1257,6 +1305,51 @@ mod tests {
             );
         }
         assert!(canonical(&snbt("{id:\"minecraft:nope\",x:1,y:2,z:3}")).is_none());
+    }
+
+    #[test]
+    fn only_the_types_that_read_a_name_or_a_lock_keep_them() {
+        let (mut named, mut locked) = (Vec::new(), Vec::new());
+        for id in TYPES.iter().chain(&NEWEST) {
+            let tag = snbt(&format!(
+                "{{id:\"{id}\",x:1,y:2,z:3,CustomName:\"Larder\",lock:{{items:\"minecraft:stick\"}}}}"
+            ));
+            let saved = canonical(&tag).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(custom_name(&tag).as_ref(), saved.get("CustomName"), "{id}");
+            assert_eq!(lock(&tag), saved.get("lock"), "{id}");
+            if keeps_custom_name(id) {
+                named.push(*id);
+            }
+            if keeps_lock(id) {
+                locked.push(*id);
+            }
+        }
+        let containers = [
+            "minecraft:furnace",
+            "minecraft:chest",
+            "minecraft:trapped_chest",
+            "minecraft:dispenser",
+            "minecraft:dropper",
+            "minecraft:brewing_stand",
+            "minecraft:beacon",
+            "minecraft:hopper",
+            "minecraft:shulker_box",
+            "minecraft:barrel",
+            "minecraft:smoker",
+            "minecraft:blast_furnace",
+            "minecraft:crafter",
+        ];
+        assert_eq!(locked, containers);
+        named.retain(|id| !containers.contains(id));
+        assert_eq!(
+            named,
+            [
+                "minecraft:enchanting_table",
+                "minecraft:banner",
+                "minecraft:command_block"
+            ]
+        );
+        assert!(keeps_custom_name("example:crate") && keeps_lock("example:crate"));
     }
 
     #[test]

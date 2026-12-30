@@ -28,7 +28,8 @@ impl PartRegistrar {
     ///
     /// Used by registrars whose output assigns client-required registry entries or
     /// network-synced schemas (`declare_general_entity`, `declare_attribute`,
-    /// `widen_attribute_bounds`, `declare_datapack_registry`).
+    /// `widen_attribute_bounds`, `declare_datapack_registry`,
+    /// `declare_creative_tab`).
     pub(crate) fn declaration_side_not_both(&self, id: &str) -> bool {
         let loaded = mod_vocab::__private::parts_installation::loaded_mods();
         if loaded

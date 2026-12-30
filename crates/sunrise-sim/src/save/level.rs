@@ -466,6 +466,9 @@ impl Level {
         level.player_extra = player;
         Some(level)
     }
+
+    /// The item catalog is not loaded yet when a world is opened: the stacks keep their patches as written, and
+    /// who gives them to a player settles them (`PlayerParts::settle_stacks`).
     pub fn read_player(&mut self, p: &Tag) {
         let n = |k: &str| number(p.get(k));
         let f = |k: &str| float(p.get(k));
@@ -551,10 +554,10 @@ impl Level {
         }
         let mut inventory = Vec::new();
         let mut inventory_components = HashMap::new();
-        if let Some(Tag::List(items)) = p.get("Inventory") {
-            for it in items {
+        if let Some(Tag::List(saved)) = p.get("Inventory") {
+            for it in saved {
                 let slot = number(it.get("Slot")).unwrap_or(0) as i8 as u8;
-                if let Some(stack) = item_from_nbt(it) {
+                if let Some(stack) = item_from_nbt_as_written(it) {
                     let slot = if slot as i8 == -106 { 150 } else { slot };
                     if let Some(extra) = &stack.extra {
                         inventory_components.insert(slot, extra.clone());
@@ -566,7 +569,7 @@ impl Level {
             }
         }
         if let Some(eq) = p.get("equipment") {
-            let eq = sunrise_items::equipment::Equipment::read(eq);
+            let eq = sunrise_items::equipment::Equipment::read(eq, &crate::items::Items::default());
             for (ordinal, slot) in PLAYER_EQUIPMENT_SLOTS {
                 if let Some(stack) = eq.get(ordinal) {
                     inventory.retain(|(s, ..)| *s != slot);
@@ -578,7 +581,7 @@ impl Level {
             }
         }
         self.inventory = inventory;
-        self.ender_items = decode_items(p.get("EnderItems"), 27);
+        self.ender_items = decode_items(p.get("EnderItems"), 27, &crate::items::Items::default());
         self.recipe_book = crate::recipe_book::Settings::read(p.get("recipeBook"));
         self.inventory_components = inventory_components;
         self.xp_seed = n("XpSeed").unwrap_or(0) as i32;

@@ -192,7 +192,15 @@ fn loaded_into(
     let snbt = format!(r#"{{id:"{id}",Pos:[0.5d,200d,0.5d],Health:31f{extra}}}"#);
     let input = parse_snbt(&snbt).unwrap().0;
     let types = types(id, species, defaults);
-    let (_, mob, synced) = mob_from_nbt_into(&input, &types, 1, None, Some(&live.mob)).unwrap();
+    let (_, mob, synced) = mob_from_nbt_into(
+        &input,
+        &types,
+        1,
+        None,
+        &Default::default(),
+        Some(&live.mob),
+    )
+    .unwrap();
     (mob.attrs.max_health, synced.health())
 }
 

@@ -135,11 +135,72 @@ fn loot_give_resolves_its_players_even_with_no_drops() {
 
 #[test]
 #[ignore = "daily"]
+fn loot_mine_names_a_table_the_data_does_not_have() {
+    with_full_players(|game, lp| {
+        let mut items = game.common.res.items().clone();
+        items.set_loot_generation(sunrise_world::loot::default_generation());
+        game.common.server_items = Some(std::sync::Arc::new(items));
+        assert!(game.run_command(lp, "setblock 8 70 8 dirt"));
+        let (said, result) = run(game, lp, "loot give @s mine 8 70 8");
+        let none = "Dropped 0 items from loot table minecraft:blocks/dirt";
+        assert_eq!((said.as_deref(), result), (Some(none), 0));
+        assert!(game.run_command(lp, "setblock 8 70 8 bedrock"));
+        let (said, _) = run(game, lp, "loot give @s mine 8 70 8");
+        assert!(said.is_some_and(|said| said.ends_with("has no loot table")));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn give_still_drops_what_does_not_fit() {
     with_full_players(|game, lp| {
         let (_, result) = run(game, lp, "give @s minecraft:diamond 10");
         assert_eq!(result, 1);
         assert_eq!(diamonds(lp), 0);
         assert_eq!(item_entities(lp), 1, "/give drops its overflow");
+    });
+}
+
+/// `LootCommand.setSlots` on players: `hotbar.8` is slot 8, and the main inventory comes after it.
+#[test]
+#[ignore = "daily"]
+fn loot_replace_entity_runs_from_the_hotbar_into_the_inventory() {
+    with_full_players(|game, lp| {
+        let command = format!("loot replace entity @a hotbar.8 3 loot {TEN_DIAMONDS}");
+        let (said, result) = run(game, lp, &command);
+        assert_eq!((said.as_deref(), result), (Some("Dropped 9 items"), 9));
+        let slots = |lp: &Turn| {
+            [7, 8, 9, 10, 11].map(|i| {
+                lp.common.pl.inventory[i]
+                    .as_ref()
+                    .map(|s| (s.item.to_string(), s.count))
+            })
+        };
+        let stone = Some(("minecraft:cobblestone".to_owned(), 64));
+        let diamonds = Some(("minecraft:diamond".to_owned(), 10));
+        let expected = [stone.clone(), diamonds, None, None, stone];
+        assert_eq!(slots(lp), expected);
+        for conn in [12, 13] {
+            let guest = game.as_player(lp, conn, |_, lp| slots(lp)).unwrap();
+            assert_eq!(guest, expected, "guest {conn}");
+        }
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn loot_mine_missing_table_uses_block_display_name() {
+    with_full_players(|game, lp| {
+        assert!(game.run_command(lp, "setblock 4 64 4 minecraft:bedrock"));
+        let (air_msg, air_res) = run(game, lp, "loot give @s mine 4 65 4");
+        assert_eq!(
+            (air_msg.as_deref(), air_res),
+            (Some("Block Air has no loot table"), 0)
+        );
+        let (bedrock_msg, bedrock_res) = run(game, lp, "loot give @s mine 4 64 4");
+        assert_eq!(
+            (bedrock_msg.as_deref(), bedrock_res),
+            (Some("Block Bedrock has no loot table"), 0)
+        );
     });
 }

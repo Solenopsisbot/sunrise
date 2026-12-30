@@ -387,18 +387,35 @@ fn copy_components<I: LootItems>(
     Ok(())
 }
 
+/// Whether `entry` modifies `attribute` under `id`, which one entry of an item may.
+fn is_modifier(entry: &Tag, attribute: &Identifier, id: &Identifier) -> bool {
+    let Tag::Compound(entry) = entry else {
+        return false;
+    };
+    let names = |key: &str, name: &Identifier| {
+        matches!(entry.get_str(key), Some(Tag::String(own))
+            if Identifier::parse(&own.to_string_lossy()).is_ok_and(|own| own == *name))
+    };
+    names("type", attribute) && names("id", id)
+}
+
 /// `ItemAttributeModifiers` entries from either of the component's two encodings.
-fn attribute_entries(view: &dyn LootStackAccess) -> Vec<Tag> {
-    match patched(view, ATTRIBUTE_MODIFIERS) {
-        Patched::Set(Tag::List(list)) => list.clone(),
-        Patched::Set(Tag::Compound(compound)) => {
+fn attribute_entries(view: &dyn LootStackAccess, prototype: Option<&Compound>) -> Vec<Tag> {
+    let current = match patched(view, ATTRIBUTE_MODIFIERS) {
+        Patched::Set(tag) => Some(tag),
+        Patched::Removed => None,
+        Patched::Untouched => prototype.and_then(|own| own.get_str(ATTRIBUTE_MODIFIERS)),
+    };
+    match current {
+        Some(Tag::List(list)) => list.clone(),
+        Some(Tag::Compound(compound)) => {
             if let Some(Tag::List(list)) = compound.get_str("modifiers") {
                 list.clone()
             } else {
                 Vec::new()
             }
         }
-        Patched::Set(_) | Patched::Removed | Patched::Untouched => Vec::new(),
+        Some(_) | None => Vec::new(),
     }
 }
 
@@ -459,33 +476,51 @@ pub(super) fn apply<I: LootItems>(
     let facts = cx.ops.facts;
     match body {
         FunctionBody::SetComponents { components } => {
-            let edit = items.edit(&mut stack);
-            for (id, change) in components.iter() {
-                let id = id.as_str();
-                let tag = match change {
-                    ComponentEdit::Remove => {
-                        remove_component(edit, id);
-                        continue;
-                    }
-                    ComponentEdit::Mod(tag) => Some(tag.clone()),
-                    ComponentEdit::Vanilla(Value::Null) => None,
-                    ComponentEdit::Vanilla(value) => {
-                        let decoded = if id == CUSTOM_DATA && value.is_string() {
-                            nbt_predicate_tag(value).ok_or_else(|| {
-                                LootError::Effect("set_components: custom_data is not SNBT".into())
-                            })?
-                        } else {
-                            json_tag("set_components", value)?
-                        };
-                        if !edit.accepts_component(id, &decoded) {
-                            return Err(LootError::Effect(format!(
-                                "set_components: {id} refuses this value shape"
-                            )));
+            let refused = items.edit_whole(&mut stack, &mut |edit| {
+                for (id, change) in components.iter() {
+                    let id = id.as_str();
+                    let mut decoded = match change {
+                        ComponentEdit::Remove => {
+                            remove_component(edit, id);
+                            continue;
                         }
-                        Some(decoded)
+                        ComponentEdit::Mod(tag) => {
+                            put_component(edit, id, Some(tag.clone()));
+                            continue;
+                        }
+                        ComponentEdit::Vanilla(Value::Null) => {
+                            put_component(edit, id, None);
+                            continue;
+                        }
+                        ComponentEdit::Typed(tag) => tag.clone(),
+                        ComponentEdit::Vanilla(value) => json_tag("set_components", value)?,
+                    };
+                    if crate::custom_data::reads_text(id) {
+                        decoded = crate::custom_data::decode(decoded).map_err(|error| {
+                            LootError::Effect(format!("set_components: {id}: {error}"))
+                        })?;
                     }
-                };
-                put_component(edit, id, tag);
+                    if !edit.accepts_component(id, &decoded) {
+                        return Err(LootError::Effect(format!(
+                            "set_components: {id} refuses this value shape"
+                        )));
+                    }
+                    put_component(edit, id, Some(decoded));
+                }
+                Ok(())
+            })?;
+            if let Some(error) = refused {
+                let patch = components.iter().map(|(id, change)| match change {
+                    ComponentEdit::Remove => format!("!{}", id.as_str()),
+                    ComponentEdit::Mod(tag) | ComponentEdit::Typed(tag) => {
+                        format!("{}=>{tag:?}", id.as_str())
+                    }
+                    ComponentEdit::Vanilla(value) => format!("{}=>{value}", id.as_str()),
+                });
+                log::error!(
+                    "Failed to apply component patch '{{{}}}' to item: '{error}'",
+                    patch.collect::<Vec<_>>().join(", ")
+                );
             }
         }
         FunctionBody::SetCustomData { tag } => {
@@ -538,7 +573,8 @@ pub(super) fn apply<I: LootItems>(
             let mut entries = if *replace {
                 Vec::new()
             } else {
-                attribute_entries(items.edit(&mut stack).as_view())
+                let view = items.edit(&mut stack).as_view();
+                attribute_entries(view, items.item_prototype(view.item_id()))
             };
             for modifier in modifiers.iter() {
                 let slots = slot_names(&modifier.slot)?;
@@ -550,6 +586,7 @@ pub(super) fn apply<I: LootItems>(
                     LootError::Effect("set_attributes: slot pick out of range".into())
                 })?;
                 let amount = eval_float(gen_, modifier.amount, cx, visit)?;
+                entries.retain(|entry| !is_modifier(entry, &modifier.attribute, &modifier.id));
                 let mut entry = Compound::new();
                 entry.insert(
                     "type".into(),
@@ -564,12 +601,10 @@ pub(super) fn apply<I: LootItems>(
                 entry.insert("slot".into(), Tag::String(slot.into()));
                 entries.push(Tag::Compound(entry));
             }
-            let mut content = Compound::new();
-            content.insert("modifiers".into(), Tag::List(entries));
             put_component(
                 items.edit(&mut stack),
                 ATTRIBUTE_MODIFIERS,
-                Some(Tag::Compound(content)),
+                Some(Tag::List(entries)),
             );
         }
         FunctionBody::SetInstrument { options } => {

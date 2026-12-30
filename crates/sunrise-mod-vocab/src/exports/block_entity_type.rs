@@ -4,3 +4,4 @@ pub use block::block_entity_type::{
     CollectImplicitComponentsEvent, ImplicitComponentInput, ImplicitComponentOutput,
     StructureTransform, TransformRefusal,
 };
+pub use block::block_entity_type::{BlockEntityMenuTitle, BlockEntityMenuTitleEvent};

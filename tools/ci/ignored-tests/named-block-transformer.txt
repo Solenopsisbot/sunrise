@@ -1,0 +1,5 @@
+sunrise-client cut_layout::game::block_transform_order_tests::a_hoe_on_rooted_dirt_drops_and_wears_before_the_write_and_sounds_after_it lib daily resources
+sunrise-client cut_layout::game::block_transform_order_tests::a_transform_to_the_state_already_there_still_acts_and_wears_the_tool lib daily resources
+sunrise-client cut_layout::game::block_transform_order_tests::an_axe_grants_wax_off_and_lighten_up_by_the_block_it_scraped lib daily resources
+sunrise-client cut_layout::game::server_side::native_entity_refs::tests::a_named_transformer_runs_a_pass_the_stack_does_not_carry lib daily resources
+sunrise-client cut_layout::game::server_side::native_entity_refs::tests::named_block_transformer_scopes_player_hand_blocking_and_transactions lib daily resources

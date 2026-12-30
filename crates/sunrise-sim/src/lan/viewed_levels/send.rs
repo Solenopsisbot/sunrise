@@ -184,7 +184,7 @@ impl Hub {
         if !self.viewed_broadcast_in(ctx.level, ctx.world, true) {
             return false;
         }
-        self.send_viewed(ctx, &*players);
+        self.update_viewed_chunks(ctx, &*players);
         match store {
             Some(pass) => {
                 self.track_store_level(ctx.level, pass, phase, &ctx.world.chunks, None, players)
@@ -231,23 +231,45 @@ impl Hub {
         true
     }
 
-    /// Each player's view of the tick's level (`Guest::views_level`).
-    pub(in crate::lan) fn send_viewed(&mut self, ctx: &TickCtx, players: &impl PlayerProgress) {
+    /// Update each remote view in the level pass, including forgets and closes.
+    pub(in crate::lan) fn update_viewed_chunks(
+        &mut self,
+        ctx: &TickCtx,
+        players: &impl PlayerProgress,
+    ) {
         if !self.viewed.active() {
             return;
         }
         let level = ctx.level;
         let dimension = self.row(level).key.id();
-        let active = self.viewed.active.clone();
+        for i in 0..self.guests.len() {
+            if self.guests[i].views_level(dimension)
+                && self.open_view(i, ctx, players)
+                && self.update_viewed(level, i)
+            {
+                self.send_view_state(level, i, ctx.game_time, ctx.world);
+            }
+        }
+    }
+
+    /// Send remote view batches once the player's own level has had its batch quota.
+    pub(in crate::lan) fn send_viewed_chunk_batches(
+        &mut self,
+        level: HubLevelId,
+        world: &World,
+        streaming: Option<&ChunkState>,
+    ) {
+        if !self.viewed.active() {
+            return;
+        }
+        let dimension = self.row(level).key.id();
         for i in 0..self.guests.len() {
             if !self.guests[i].views_level(dimension) {
                 continue;
             }
-            if self.open_view(i, ctx, players) && self.update_viewed(level, i) {
-                self.send_view_batch(level, i, ctx.world, ctx.streaming);
-                self.send_view_state(level, i, ctx.game_time, ctx.world);
+            if self.guests[i].viewed.views.contains_key(dimension) {
+                self.send_view_batch(level, i, world, streaming);
             }
-            self.guests.update(i, |g| g.viewed.recount(&active));
         }
     }
 
@@ -257,6 +279,7 @@ impl Hub {
     fn update_viewed(&mut self, level: HubLevelId, i: usize) -> bool {
         let ticks = self.ticks;
         let dimension = self.row(level).key.id();
+        let active = &self.viewed.active;
         self.guests.update(i, |g| {
             let v = &mut g.viewed;
             let areas: Vec<_> = v.areas_in(dimension).cloned().collect();
@@ -274,6 +297,7 @@ impl Hub {
             if areas.is_empty() && view.is_empty() {
                 let level = view.level;
                 v.views.remove(dimension);
+                v.recount(active);
                 g.sender.send(viewed_levels::close(level));
                 return false;
             }
@@ -344,10 +368,7 @@ impl Hub {
         let dimension = self.row(level).key.id();
         let shape = self.row(level).shape();
         let g = &self.guests[i];
-        if self.ticks <= g.placed_at + 1
-            || g.unacknowledged >= g.max_unacknowledged
-            || g.batch_quota < 1.0
-        {
+        if g.unacknowledged >= g.max_unacknowledged || g.batch_quota < 1.0 {
             return;
         }
         let Some(view) = g.viewed.views.get(dimension) else {

@@ -62,3 +62,14 @@ state, durability cost, sound, optional loot-table ID and particle or level-even
   not change the level during a simulation.
 - A stale or unavailable player or level, a player in another dimension, an inactive level, an unloaded position, an
   invalid face, or a tool with no transformation returns `None`.
+
+An item that is more than one tool asks for the pass it does not carry by name.
+`LevelRef::block_transform_preview_with` previews `block_transform`'s work for a named transformer
+(`minecraft:shovel` for vanilla's `BlockTransformers.SHOVEL` dirt-path pass, `minecraft:axe`, `minecraft:hoe`, or a
+pack's own), and `LevelRef::block_transform_with` applies it through the same `(player, hand)`-parameterized,
+transaction-journaled path as a held-tool click, read from the level's `minecraft:block_transformer` registry rather
+than restated. Campfire dousing is separate from `minecraft:shovel` (handled via `SHOVEL_DOUSE`). A paxel (an axe and a
+shovel in one) runs its axe click, then the shovel pass when the axe declined. Both calls refuse an unregistered id with
+`TransformError::UnknownTransformer`, stale handles with `TransformError::Stale`, and unavailable sites (or a mismatched
+live hand slot on apply) with `TransformError::Unavailable`, while answering `Ok(None)` when no rule matches or a write
+is refused.

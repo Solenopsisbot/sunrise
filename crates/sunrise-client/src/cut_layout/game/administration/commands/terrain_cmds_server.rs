@@ -8,11 +8,8 @@ pub(crate) mod loot_mine_component_tests {
     use std::sync::Arc;
     use sunrise_core::nbt::Tag;
     use sunrise_gameplay::game::server_side::commands::terrain_cmds::loot_mine_component_tests::slot;
+    use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
     use sunrise_level::chunk::Chunk;
-    use {
-        crate::game::load_resources, crate::settings::Settings,
-        sunrise_gameplay_common::game::Options, sunrise_gameplay_common::game::Progress,
-    };
 
     #[test]
     #[ignore = "daily"]
@@ -20,34 +17,10 @@ pub(crate) mod loot_mine_component_tests {
         let root = std::path::PathBuf::from(
             std::env::var_os("SUNRISE_TEST_RESOURCES").expect("prepared resources required"),
         );
-        let settings = Settings::default();
-        let loaded = load_resources(
-            sunrise_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
-            sunrise_gameplay_common::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.execution_role =
-            sunrise_gameplay_common::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = sunrise_gameplay::game::ServerGame::new(
-            &loaded.resources,
-            loaded.pack,
-            options,
-            settings.sim_settings(),
-            None,
-            crate::game::profile_resolver,
-        )
-        .unwrap();
-        game.with_turn(|game, lp| {game.build_registries();
+        sunrise_gameplay::game::native_entity_refs::tests::with_game_at(root, |game| {
+            game.with_turn(|game, lp| {
+        game.build_registries();
+        game.install_test_loot_overlay(&[]).unwrap();
         game.set_allow_commands(true);
         lp.common.lv
             .world
@@ -58,7 +31,10 @@ pub(crate) mod loot_mine_component_tests {
             .add_empty_chunk(ChunkPos::new(0, 0))
             .unwrap();
         assert!(game.run_command(lp, "forceload add 0 0"));
-        assert!(game.run_command(lp, "fill 0 199 0 15 199 15 stone"));
+        game.server.chat_capture = Some(Vec::new());
+        let fill_succeeded = game.run_command(lp, "fill 0 199 0 15 199 15 stone");
+        let fill_messages = game.server.chat_capture.take().unwrap_or_default();
+        assert!(fill_succeeded, "fill command failed: {fill_messages:?}");
 
         game.server.command_source = Some(sunrise_gameplay::game::commands::execute::Source {
             silent: false,
@@ -134,10 +110,198 @@ pub(crate) mod loot_mine_component_tests {
                 before_stand
             );
             assert_eq!(game.level_data.game_time, clock);
-        }})
+        }
+
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn loot_mine_and_fish_read_hands_only_when_named() {
+        let root = crate::prepared_test_root::prepared_root(&[
+            sunrise_core::prepared_test_support::SERVER_INPUTS,
+            sunrise_core::prepared_test_support::WORLDGEN_INPUTS,
+        ]);
+        sunrise_gameplay::game::native_entity_refs::tests::with_game_at(root, |game| {
+            game.with_turn(|game, lp| {
+                game.build_registries();
+                game.install_test_loot_overlay(&[(
+                    "loot_table/minecraft:gameplay/fishing".to_owned(),
+                    vec![br#"{"type":"minecraft:fishing","pools":[{"rolls":1,"entries":[{"type":"minecraft:alternatives","children":[{"type":"minecraft:item","condition":{"type":"minecraft:match_tool","predicate":{"items":"minecraft:diamond_shovel"}},"name":"minecraft:snow"},{"type":"minecraft:item","name":"minecraft:snowball"}]}]}]}"#.to_vec()],
+                )])
+                .unwrap();
+            game.set_allow_commands(true);
+            lp.common
+                .lv
+                .world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            lp.common
+                .lv
+                .block_ticks
+                .add_empty_chunk(ChunkPos::new(0, 0))
+                .unwrap();
+            assert!(game.run_command(lp, "forceload add 0 0"));
+            game.server.chat_capture = Some(Vec::new());
+            let fill_succeeded = game.run_command(lp, "fill 0 199 0 15 199 15 stone");
+            let fill_messages = game.server.chat_capture.take().unwrap_or_default();
+            assert!(fill_succeeded, "fill command failed: {fill_messages:?}");
+            game.server.command_source = Some(sunrise_gameplay::game::commands::execute::Source {
+                silent: false,
+                ..game.server_source(lp)
+            });
+            assert!(game.run_command(lp, "setblock 12 200 4 chest strict"));
+            assert!(game.run_command(lp, "setblock 2 200 4 snow[layers=1] strict"));
+            let stand = "0000003c-0000-0000-0000-000000000001";
+            assert!(game.run_command(
+                lp,
+                "summon armor_stand 8.5 200 8.5 {UUID:[I;60,0,0,1],Health:20f,NoGravity:1b}"
+            ));
+            assert!(game.run_command(lp, &format!(
+                "item replace entity {stand} weapon.mainhand with minecraft:diamond_shovel[minecraft:enchantments={{\"minecraft:silk_touch\":1}}]"
+            )));
+            assert!(game.run_command(
+                lp,
+                &format!("item replace entity {stand} weapon.offhand with minecraft:stone")
+            ));
+            assert!(game.run_command(
+                lp,
+                &format!("execute if items entity {stand} weapon.mainhand minecraft:diamond_shovel")
+            ));
+            let stand_target = game
+                .target_by_uuid(lp, 0x0000_003c_0000_0000_0000_0000_0000_0001)
+                .unwrap();
+            game.server.command_source.as_mut().unwrap().entity = Some(stand_target);
+
+            assert!(game.run_command(
+                lp,
+                "item replace block 12 200 4 container.0 with minecraft:emerald"
+            ));
+            assert!(game.run_command(
+                lp,
+                "loot replace block 12 200 4 container.0 mine 2 200 4"
+            ));
+            assert_eq!(
+                &*slot(game, lp, 0).item,
+                "minecraft:snowball",
+                "omitted mine tool must not read the source's Silk Touch hand"
+            );
+            assert!(game.run_command(
+                lp,
+                "item replace block 12 200 4 container.1 with minecraft:emerald"
+            ));
+            assert!(game.run_command(
+                lp,
+                "loot replace block 12 200 4 container.1 mine 2 200 4 mainhand"
+            ));
+            assert_eq!(
+                &*slot(game, lp, 1).item,
+                "minecraft:snow",
+                "explicit mainhand mine tool"
+            );
+            assert!(game.run_command(
+                lp,
+                "item replace block 12 200 4 container.2 with minecraft:emerald"
+            ));
+            assert!(game.run_command(
+                lp,
+                "loot replace block 12 200 4 container.2 mine 2 200 4 offhand"
+            ));
+            assert_eq!(
+                &*slot(game, lp, 2).item,
+                "minecraft:snowball",
+                "explicit offhand must use the offhand rather than the Silk Touch main hand"
+            );
+
+            assert!(game.run_command(
+                lp,
+                "item replace block 12 200 4 container.3 with minecraft:emerald"
+            ));
+            assert!(game.run_command(
+                lp,
+                "loot replace block 12 200 4 container.3 fish minecraft:gameplay/fishing 2 200 4"
+            ));
+            assert_eq!(
+                &*slot(game, lp, 3).item,
+                "minecraft:snowball",
+                "omitted fish tool"
+            );
+            assert!(game.run_command(
+                lp,
+                "item replace block 12 200 4 container.4 with minecraft:emerald"
+            ));
+            assert!(game.run_command(
+                lp,
+                "loot replace block 12 200 4 container.4 fish minecraft:gameplay/fishing 2 200 4 mainhand"
+            ));
+            assert_eq!(&*slot(game, lp, 4).item, "minecraft:snow", "explicit mainhand fish tool");
+            assert!(game.run_command(
+                lp,
+                "item replace block 12 200 4 container.5 with minecraft:emerald"
+            ));
+            assert!(game.run_command(
+                lp,
+                "loot replace block 12 200 4 container.5 fish minecraft:gameplay/fishing 2 200 4 offhand"
+            ));
+            assert_eq!(&*slot(game, lp, 5).item, "minecraft:snowball", "explicit offhand fish tool");
+
+            assert!(game.run_command(
+                lp,
+                "summon marker 8.5 200 8.5 {UUID:[I;60,0,0,2]}"
+            ));
+            let marker_id = lp
+                .common
+                .lv
+                .bodies
+                .others
+                .iter()
+                .map(|(_, other)| other)
+                .find(|other| {
+                    sunrise_gameplay_common::game::commands_common::entity_uuid_of(
+                        &lp.common.lv.store,
+                        other.id,
+                    ) == Some([60, 0, 0, 2])
+                })
+                .map(|other| other.id)
+                .unwrap();
+            let marker = Target::Other(marker_id);
+            game.server.command_source.as_mut().unwrap().entity = Some(marker);
+            game.server.chat_capture = Some(Vec::new());
+            assert!(!game.run_command(
+                lp,
+                "loot replace block 12 200 4 container.6 mine 2 200 4 mainhand"
+            ));
+            let error = game
+                .server
+                .chat_capture
+                .take()
+                .unwrap_or_default()
+                .first()
+                .map(|message| message.plain());
+            assert_eq!(error.as_deref(), Some("Entity can't hold any items"));
+
+            game.server.command_source.as_mut().unwrap().entity = None;
+            game.server.chat_capture = Some(Vec::new());
+            assert!(!game.run_command(
+                lp,
+                "loot replace block 12 200 4 container.6 mine 2 200 4 mainhand"
+            ));
+            let error = game
+                .server
+                .chat_capture
+                .take()
+                .unwrap_or_default()
+                .first()
+                .map(|message| message.plain());
+            assert_eq!(
+                error.as_deref(),
+                Some("An entity is required to run this command here")
+            );
+            });
+        });
     }
 }
-
 #[cfg(test)]
 pub(crate) mod loot_mine_location_tests {
     use super::*;

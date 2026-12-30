@@ -4,7 +4,6 @@
 //! and lava falls, raises bubble columns over magma and soul sand and fixes
 //! block shapes against their neighbours.
 use crate::game::ServerGame;
-use std::sync::Arc;
 use sunrise_core::position::BlockPos;
 use sunrise_game_data::Result;
 use sunrise_items::blocks::Fluid;
@@ -17,20 +16,7 @@ impl ServerGame<'_> {
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
     ) -> Result<()> {
-        let ready: Vec<(i32, i32)> = lp
-            .common
-            .lv
-            .world
-            .chunks
-            .iter()
-            .filter(|(_, c)| c.lit && !c.postprocess.is_empty())
-            .map(|(k, _)| *k)
-            .filter(|&(x, z)| {
-                (-1..=1).all(|dz| {
-                    (-1..=1).all(|dx| lp.common.lv.world.chunks.contains_key(&(x + dx, z + dz)))
-                })
-            })
-            .collect();
+        let ready = lp.common.lv.world.chunks.marked_keys_ordered();
         if ready.is_empty() {
             return Ok(());
         }
@@ -40,10 +26,7 @@ impl ServerGame<'_> {
         // `postProcessGeneration`).
         self.sync_tick_chunks(lp);
         for key in ready {
-            let Some(chunk) = lp.common.lv.world.chunks.get_mut(&key) else {
-                continue;
-            };
-            let marks = std::mem::take(&mut Arc::make_mut(chunk).postprocess);
+            let marks = lp.common.lv.world.chunks.take_marks(&key);
             self.with_level(lp, |b, level, ticks| {
                 for [x, y, z] in marks {
                     let pos = BlockPos::new(x, y, z);

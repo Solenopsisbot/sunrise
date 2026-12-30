@@ -7,6 +7,7 @@ impl crate::game::ServerGame<'_> {
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
     ) {
+        self.flush_retired_block_entities(lp);
         self.fire_pending_block_entity_data_loads(lp);
         if !lp.common.lv.world.block_entities.has_pending_on_load() {
             return;

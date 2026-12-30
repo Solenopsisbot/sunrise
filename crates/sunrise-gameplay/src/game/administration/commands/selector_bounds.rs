@@ -21,19 +21,20 @@ pub(in crate::game) fn selector_box(origin: [f64; 3], delta: [f64; 3]) -> Aabb {
 
 impl crate::game::ServerGame<'_> {
     /// `Entity.getBoundingBox`: use each simulated kind's existing physical
-    /// box. None means no authoritative box is modeled here yet; the selector
-    /// retains its existing point fallback for those kinds.
+    /// box, for the kinds with no projection the one their store row holds.
     pub(in crate::game) fn selector_target_bounds(
         &self,
         lp: &crate::game::server_side::ServerTurn,
         target: Target,
     ) -> Option<Aabb> {
+        let store = &lp.common.lv.store;
+        let stored = |id| store.bounds(super::entity_key_of(store, id)?);
         match target {
-            Target::Other(_)
-            | Target::Fangs(_)
-            | Target::Dragon(_)
-            | Target::Spawner(_)
-            | Target::Cloud(_) => None,
+            Target::Other(id)
+            | Target::Fangs(id)
+            | Target::Dragon(id)
+            | Target::Spawner(id)
+            | Target::Cloud(id) => stored(id),
             Target::Frame(_) | Target::Painting(_) | Target::Cushion(_) => {
                 with_server_entity_projection(lp, self, target, |entity| {
                     entity.projected_raw_bounds()
@@ -45,6 +46,7 @@ impl crate::game::ServerGame<'_> {
             other => {
                 with_server_entity_projection(lp, self, other, |entity| entity.projected_bounds())
                     .flatten()
+                    .or_else(|| stored(super::target_id(other)?))
             }
         }
     }

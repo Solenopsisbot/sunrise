@@ -411,6 +411,7 @@ pub fn register_client_presentations(
     register_render_pipelines(role, vanilla_root)?;
     register_pipeline_modifiers(role)?;
     register_entity_renderers(role);
+    register_map_decoration_renderers(role);
     register_render_state_modifiers(role);
     Ok(())
 }
@@ -554,6 +555,21 @@ pub fn register_entity_renderers(role: ExecutionRole) {
     );
     #[cfg(feature = "client")]
     crate::game::client_side::native_entity_renderers::register(registry.into_renderers());
+}
+
+/// Collect client map decoration renderer registrations once at startup, after
+/// `map_decoration_types`.
+pub fn register_map_decoration_renderers(role: ExecutionRole) {
+    if !role.is_client() {
+        return;
+    }
+    let mut registry = mod_api::MapDecorationRendererRegistry::default();
+    sunrise_gameplay_common::game::native_hooks::native_register_map_decoration_renderers(
+        &RegistrationContext::new(),
+        &mut registry,
+    );
+    #[cfg(feature = "client")]
+    crate::game::client_side::native_map_decoration_renderers::register(registry.into_renderers());
 }
 
 /// The native mods' entity render-state modifiers (`native_register_render_state_modifiers`),

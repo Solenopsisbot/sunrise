@@ -15,7 +15,7 @@ use std::{
     io::Write,
     path::PathBuf,
     sync::{
-        Mutex, OnceLock,
+        Mutex, OnceLock, Weak,
         atomic::{AtomicU32, Ordering},
     },
     time::SystemTime,
@@ -41,6 +41,9 @@ pub(super) struct Cache {
     /// 70 MB again took a third of a second on a 4-thread laptop. A file whose
     /// length or modification time changed is read again.
     sources: Mutex<Vec<Sources>>,
+    /// The tables last loaded and their fingerprint: gameplay and the world
+    /// generator load the same ones, and the second takes the first's.
+    tables: Mutex<Option<([u8; 32], Weak<BlockTables>)>>,
 }
 
 impl Cache {
@@ -48,6 +51,7 @@ impl Cache {
         Self {
             dir,
             sources: Mutex::new(Vec::new()),
+            tables: Mutex::new(None),
         }
     }
 }
@@ -798,7 +802,9 @@ impl Snapshot {
             }
         }
         let potted_by_content = super::potted_by_content(&blocks, &table);
-        let behaviours = Behaviours {
+        let leaf_distances =
+            super::resolve_leaf_distances(&table, &props, &tags.prevents_nearby_leaf_decay);
+        Ok(Behaviours::from(BlockTables {
             table,
             props,
             named,
@@ -806,6 +812,7 @@ impl Snapshot {
             item_axes: Arc::new(self.item_axes.into_iter().collect()),
             all_tags,
             facts,
+            leaf_distances,
             shapes,
             shape_info,
             fluid_tags,
@@ -815,13 +822,7 @@ impl Snapshot {
             potted_by_content,
             liquid_blocks,
             dynamic,
-            occlusion_cache: Default::default(),
-            growth: Default::default(),
-            block_maps: Default::default(),
-            fluid_interactions: Default::default(),
-        };
-        behaviours.install_vanilla_fluid_interactions();
-        Ok(behaviours)
+        }))
     }
 }
 
@@ -899,6 +900,34 @@ fn write_snapshot(
 type RegistryLoad = (BlockRegistry, Vec<(bool, bool)>);
 
 impl Cache {
+    /// Held while the tables load, so a second loader waits and shares them.
+    pub(super) fn load_or_build(
+        &self,
+        registry: &BlockRegistry,
+        root: &Path,
+        build: impl FnOnce() -> io::Result<Behaviours>,
+    ) -> io::Result<Behaviours> {
+        let mut held = self.tables.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(fingerprint) = self.fingerprint(registry, root) else {
+            return build();
+        };
+        if let Some((_, tables)) = held.as_ref().filter(|(key, _)| *key == fingerprint)
+            && let Some(tables) = tables.upgrade()
+        {
+            return Ok(Behaviours::from(tables));
+        }
+        let behaviours = match self.load(registry, root) {
+            Some(behaviours) => behaviours,
+            None => {
+                let built = build()?;
+                let _ = self.write(registry, root, &built);
+                built
+            }
+        };
+        *held = Some((fingerprint, Arc::downgrade(&behaviours.tables)));
+        Ok(behaviours)
+    }
+
     pub(super) fn load(&self, registry: &BlockRegistry, root: &Path) -> Option<Behaviours> {
         let bytes = fs::read(self.dir.join(FILE_NAME)).ok()?;
         let fingerprint = self.fingerprint(registry, root).ok()?;
@@ -965,14 +994,8 @@ impl Cache {
     }
 }
 
-pub(super) fn load(registry: &BlockRegistry, root: &Path) -> Option<Behaviours> {
-    CACHE.get()?.load(registry, root)
-}
-
-pub(super) fn store(registry: &BlockRegistry, root: &Path, behaviours: &Behaviours) {
-    if let Some(cache) = CACHE.get() {
-        let _ = cache.write(registry, root, behaviours);
-    }
+pub(super) fn get() -> Option<&'static Cache> {
+    CACHE.get()
 }
 
 pub(super) fn load_registry(root: &Path) -> Option<RegistryLoad> {
@@ -1097,6 +1120,31 @@ mod tests {
         let warm = cache.load(&registry, &root.0).expect("cache hit");
         assert!(warm.data(vegetation).declared_vegetation);
         assert!(!warm.data(ordinary).declared_vegetation);
+    }
+
+    /// Two loads of one folder hold the same tables; a changed source loads new ones.
+    #[test]
+    fn loads_of_unchanged_sources_share_their_tables() {
+        let root = FixtureDir::new("shared-tables");
+        for file in RESOLVED_INPUT_FILES {
+            fs::write(root.0.join(file), b"[]").unwrap();
+        }
+        let cache = Cache::new(root.0.join("game/.sunrise-cache"));
+        let (registry, built) = super::super::can_place_fixture();
+        let first = cache
+            .load_or_build(&registry, &root.0, || Ok(built))
+            .unwrap();
+        let second = cache
+            .load_or_build(&registry, &root.0, || unreachable!("already loaded"))
+            .unwrap();
+        assert!(Arc::ptr_eq(&first.tables, &second.tables));
+        fs::write(root.0.join("block-tags.json"), b"[1]").unwrap();
+        let changed = cache
+            .load_or_build(&registry, &root.0, || {
+                Ok(super::super::can_place_fixture().1)
+            })
+            .unwrap();
+        assert!(!Arc::ptr_eq(&first.tables, &changed.tables));
     }
 
     /// A folder's sources are hashed once while they stay as they are; a

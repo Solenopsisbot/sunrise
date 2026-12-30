@@ -840,6 +840,57 @@ fn a_variant_of_the_mods_own_enum_is_not_a_literal_of_an_api_struct_of_the_same_
 }
 
 #[test]
+fn a_direct_local_enum_variant_import_does_not_hide_api_struct_builds() {
+    let direct = scan_on(
+        wider(),
+        "#[derive(Debug)] enum Shape { Settings { height: i32 } }\nuse self::Shape::Settings;\nfn f(s: Shape) { match s { Settings { height } => {} } }",
+    );
+    assert!(!ids(&direct).contains(&"type:Settings"));
+
+    let renamed = scan_on(
+        wider(),
+        "enum Shape { Settings { height: i32 } }\nuse self::Shape::Settings as LocalSettings;\nfn f() { let s = LocalSettings { height: 1 }; }",
+    );
+    assert!(!ids(&renamed).contains(&"type:Settings"));
+
+    let tuple = scan_on(
+        wider(),
+        "enum Shape { Pos(i32, i32) }\nuse self::Shape::Pos;\nfn f() { let p = Pos(1, 2); let x = Pos(1, 2).0; }",
+    );
+    assert!(!ids(&tuple).contains(&"type:Pos"));
+
+    let api_literal = scan_on(
+        wider(),
+        "enum Shape { Settings { height: i32 } }\nuse self::Shape::Settings as LocalSettings;\nfn f() { let local = LocalSettings { height: 1 }; let api = mod_api::Settings { height: 2 }; }",
+    );
+    assert_eq!(
+        entry(&api_literal, "type:Settings").built,
+        Some(Built::Full)
+    );
+
+    let ambiguous = scan_on(
+        wider(),
+        "enum Shape { Settings { height: i32 } }\nuse self::Shape::Settings as LocalSettings;\nuse mod_api::Settings as LocalSettings;\nfn f() { let s = LocalSettings { height: 1 }; }",
+    );
+    assert_eq!(entry(&ambiguous, "type:Settings").built, Some(Built::Full));
+
+    for uncertain in [
+        "enum Shape { Settings { height: i32 } }\nuse self::Shape::{Settings};\nfn f() { let s = Settings { height: 1 }; }",
+        "enum Shape { Settings { height: i32 } }\n#[cfg(any())] use self::Shape::Settings;\nfn f() { let s = Settings { height: 1 }; }",
+        "#[cfg(any())] enum Shape { Settings { height: i32 } }\nuse self::Shape::Settings;\nfn f() { let s = Settings { height: 1 }; }",
+        "macro_rules! extra { () => {} }\nextra!();\nenum Shape { Settings { height: i32 } }\nuse self::Shape::Settings;\nfn f() { let s = Settings { height: 1 }; }",
+        "enum Shape { Settings { height: i32 } }\nuse self::Shape::Settings as LocalSettings;\nfn f() { let LocalSettings = 0; let s = LocalSettings { height: 1 }; }",
+    ] {
+        let uses = scan_on(wider(), uncertain);
+        assert_eq!(
+            entry(&uses, "type:Settings").built,
+            Some(Built::Full),
+            "{uncertain}"
+        );
+    }
+}
+
+#[test]
 fn a_type_that_gains_an_impl_fits_and_one_that_loses_one_is_named() {
     let uses = scan_on(wider(), "fn f(s: &Settings) {}");
     assert_eq!(entry(&uses, "type:Settings").impls, ["Clone", "Default"]);

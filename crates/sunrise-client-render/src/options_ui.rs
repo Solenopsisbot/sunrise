@@ -6784,6 +6784,108 @@ mod tests {
     }
 
     #[test]
+    fn pointer_cursor_tracks_option_slider_and_language_scrollbar() {
+        use crate::widgets::{Cursor, take_cursor};
+        let atlas = atlas();
+        let s = Settings::default();
+        let mut ui = OptionsUi::default();
+        ui.show(Page::Video);
+        let size = (480.0, 480.0);
+        let (widgets, top, bottom, _) = ui.layout(&s, size.0, size.1);
+        let slider = widgets
+            .iter()
+            .find(|wd| {
+                matches!(&wd.kind, WKind::Slider { .. })
+                    && (!wd.list || wd.y >= top && wd.y + wd.h <= bottom)
+            })
+            .expect("visible option slider");
+        let (opt, over) = match &slider.kind {
+            WKind::Slider { opt, .. } => {
+                (*opt, (slider.x + slider.w / 2.0, slider.y + slider.h / 2.0))
+            }
+            _ => unreachable!(),
+        };
+        let _ = take_cursor();
+        ui.draw_test_frame(
+            &s,
+            NONE,
+            &mut HudBatch::new(
+                [480, 480],
+                crate::hud::GuiScale {
+                    requested: 0,
+                    unicode: false,
+                },
+            ),
+            &atlas,
+            over,
+            &mut |_, _| {},
+        );
+        assert_eq!(take_cursor(), Cursor::PointingHand);
+
+        ui.dragging = Some(opt);
+        let _ = take_cursor();
+        ui.draw_test_frame(
+            &s,
+            NONE,
+            &mut HudBatch::new(
+                [480, 480],
+                crate::hud::GuiScale {
+                    requested: 0,
+                    unicode: false,
+                },
+            ),
+            &atlas,
+            over,
+            &mut |_, _| {},
+        );
+        assert_eq!(take_cursor(), Cursor::ResizeEw);
+
+        let mut ui = OptionsUi {
+            languages: languages(),
+            ..Default::default()
+        };
+        ui.show(Page::Language);
+        let size = (480.0, 160.0);
+        let (_, top, bottom, content) = ui.layout(&s, size.0, size.1);
+        assert!(ui::scrollbar_thumb(top, bottom, content, ui.scroll).is_some());
+        let over = (ui.scrollbar_x(size.0) + 2.0, top + 2.0);
+        let _ = take_cursor();
+        ui.draw_test_frame(
+            &s,
+            NONE,
+            &mut HudBatch::new(
+                [480, 160],
+                crate::hud::GuiScale {
+                    requested: 0,
+                    unicode: false,
+                },
+            ),
+            &atlas,
+            over,
+            &mut |_, _| {},
+        );
+        assert_eq!(take_cursor(), Cursor::PointingHand);
+
+        ui.scrollbar_drag_y = Some(over.1);
+        let _ = take_cursor();
+        ui.draw_test_frame(
+            &s,
+            NONE,
+            &mut HudBatch::new(
+                [480, 160],
+                crate::hud::GuiScale {
+                    requested: 0,
+                    unicode: false,
+                },
+            ),
+            &atlas,
+            over,
+            &mut |_, _| {},
+        );
+        assert_eq!(take_cursor(), Cursor::ResizeNs);
+    }
+
+    #[test]
     fn pointer_cursor_leaves_a_disabled_option_without_focusing_it() {
         use crate::widgets::{Cursor, take_cursor};
         let atlas = atlas();

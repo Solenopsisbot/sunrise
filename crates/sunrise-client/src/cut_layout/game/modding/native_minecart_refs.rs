@@ -185,7 +185,7 @@ mod tests {
                 // Saved and loaded back as the same state and offset.
                 let saved = cart_body(lp, 60).to_nbt(pose(lp, 60), [0; 4], None, game.res.items());
                 let (mut loaded, position, velocity) =
-                    Minecart::from_nbt(&saved, CartKind::Chest).unwrap();
+                    Minecart::from_nbt(&saved, CartKind::Chest, &Default::default()).unwrap();
                 sunrise_gameplay_common::game::minecarts::forget_unreadable_display(
                     &mut loaded,
                     |t| game.state_from_nbt(t).is_some(),

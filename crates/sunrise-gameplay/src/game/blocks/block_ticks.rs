@@ -3,12 +3,14 @@ use super::*;
 use sunrise_gameplay_common::game::LevelEntities;
 use sunrise_gameplay_common::game::entity::Entity;
 use sunrise_gameplay_common::game::native_entity_refs_common::store_family;
-use sunrise_sim::store::{column::SlotColumn, family::Family};
+use sunrise_sim::store::{
+    column::SlotColumn, family::Family, key::EntityKey, occupant::ServerOccupant,
+};
 
 /// Touches the box of `entity` when it triggers blocks, sweeps them and ticks in a chunk `entity_ticking` accepts.
 fn touch_entity<E: Entity>(
     store: LevelEntities<'_>,
-    key: sunrise_sim::store::key::EntityKey,
+    key: EntityKey,
     entity: &E,
     entity_ticking: &impl Fn(i32, i32) -> bool,
     touch: &mut impl FnMut(Aabb),
@@ -37,6 +39,87 @@ fn touch_triggering<E: Entity>(
 }
 
 impl crate::game::ServerGame<'_> {
+    /// `Entity.checkInsideBlocks` for a move of `from` to `to` that ends in `bounds`: the blocks awaiting an entity within `steps` steps.
+    pub(in crate::game::server_side) fn awaiting_blocks(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        from: Vec3,
+        to: Vec3,
+        bounds: Aabb,
+        steps: i32,
+    ) -> Vec<BlockPos> {
+        let shrink = f64::from(1.0e-5f32);
+        let bounds = bounds.deflate(Vec3::new(shrink, shrink, shrink));
+        let behaviours = self.common.res.behaviours();
+        let world = &lp.common.lv.world;
+        let mut hits = Vec::new();
+        let _ = sunrise_core::geometry::sweep_intersected_blocks(
+            from,
+            to,
+            bounds,
+            1_000_000,
+            |p, step| {
+                if step >= steps {
+                    return false;
+                }
+                if behaviours.awaits_entities(world.block(p.x, p.y, p.z)) {
+                    hits.push(p);
+                }
+                true
+            },
+        );
+        hits
+    }
+
+    /// `entityInside` of the plates, tripwires, buttons and detector rails in `cells`, which an entity passed through in its tick.
+    pub(in crate::game::server_side) fn press_blocks_inside(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        mut cells: Vec<BlockPos>,
+    ) -> Result<()> {
+        let behaviours = self.common.res.behaviours();
+        let world = &lp.common.lv.world;
+        cells.retain(|p| behaviours.awaits_entities(world.block(p.x, p.y, p.z)));
+        if cells.is_empty() {
+            return Ok(());
+        }
+        self.with_level(lp, |b, level, ticks| {
+            for p in cells {
+                b.entity_passes(level, ticks, p);
+            }
+        });
+        self.server_process_level_events(lp)
+    }
+
+    /// [`Self::press_blocks_inside`] while the entity `key` stands at `at`, where plates and buttons look for it; its own position comes back after. False when a hook took it out, moved or turned it or changed its motion: its turn is over and what the hook left stands.
+    pub(in crate::game::server_side) fn press_blocks_from(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        key: EntityKey,
+        at: Vec3,
+        cells: Vec<BlockPos>,
+    ) -> Result<bool> {
+        type Pose = (Vec3, Vec3, [f32; 2]);
+        fn pose(lp: &crate::game::server_side::ServerTurn, key: EntityKey) -> Option<Pose> {
+            let base = lp.common.lv.store.base(key)?;
+            (!base.is_removed()).then(|| (base.position(), base.velocity, [base.yaw, base.pitch]))
+        }
+        let Some((own, ..)) = pose(lp, key) else {
+            return Ok(false);
+        };
+        let who = ServerOccupant::Entity(key);
+        if own != at {
+            let _ = self.edit_server(lp).set_position(who, at);
+        }
+        let before = pose(lp, key);
+        let pressed = self.press_blocks_inside(lp, cells);
+        let stays = before.is_some() && pose(lp, key) == before;
+        if stays && own != at {
+            let _ = self.edit_server(lp).set_position(who, own);
+        }
+        pressed.map(|()| stays)
+    }
+
     /// `ServerLevel.tick` up to `ServerChunkCache.tick`'s broadcast and save: scheduled ticks, random ticks in the chunks the tickets simulate.
     pub fn tick_blocks(&mut self, lp: &mut crate::game::server_side::ServerTurn) -> Result<()> {
         let mut scratch = std::mem::take(&mut self.server.tick_scratch);
@@ -59,7 +142,7 @@ impl crate::game::ServerGame<'_> {
         self.sync_tick_chunks(lp);
         self.start_ticking_chunks(lp);
         laps.lap("tb_tickets");
-        // Entity.checkInsideBlocks for the players, minecarts and arrows; `with_level` below adds the mobs and other entities.
+        // Entity.checkInsideBlocks for the players and minecarts; `with_level` below adds the mobs and other entities.
         scratch.inside.clear();
         scratch.guest_boxes.clear();
         self.lan_alive_block_contact_boxes_into(lp, &mut scratch.guest_boxes);
@@ -102,38 +185,6 @@ impl crate::game::ServerGame<'_> {
                     }
                 }
             }
-        }
-        // AbstractArrow.applyEffectsFromBlocks: the blocks every arrow passed through this tick, and the ones a trident is in.
-        for (key, base) in store
-            .iter_bases()
-            .filter(|(_, base)| is_family(base, Family::Projectile))
-        {
-            if let Some(p) = lp
-                .common
-                .lv
-                .bodies
-                .projectiles
-                .get(key)
-                .filter(|p| p.arrow.is_some())
-            {
-                scratch
-                    .inside
-                    .extend(sunrise_sim::entities::arrows::blocks_inside(
-                        p.previous,
-                        base.position(),
-                    ));
-            }
-        }
-        for (_, base) in store
-            .iter_bases()
-            .filter(|(_, base)| is_family(base, Family::Trident))
-        {
-            scratch
-                .inside
-                .extend(sunrise_sim::entities::arrows::blocks_inside(
-                    base.position(),
-                    base.position(),
-                ));
         }
         // BigDripleafBlock.entityInside also asks whether the player stands on
         // the ground and how high its feet are: the leaves its box's feet
@@ -191,7 +242,7 @@ impl crate::game::ServerGame<'_> {
             for pos in scratch.boat_cells.drain(..) {
                 b.boat_inside(level, ticks, pos);
             }
-            // The mobs and the other entities (items, orbs, projectiles...) too.
+            // The mobs and the other entities (stands, primed TNT, rockets...) too.
             scratch.touched.clear();
             let mut touch = |bounds: Aabb| {
                 let (lo, hi) = (bounds.min_position(), bounds.max_position());
@@ -211,16 +262,11 @@ impl crate::game::ServerGame<'_> {
                 let entity = sunrise_sim::mobs::MobEntityMut { mob, synced };
                 touch_entity(store, key, &entity, &entity_ticking, &mut touch);
             }
-            touch_triggering(store, &bodies.items, &entity_ticking, &mut touch);
-            touch_triggering(store, &bodies.boats, &entity_ticking, &mut touch);
             touch_triggering(store, &bodies.carts, &entity_ticking, &mut touch);
             touch_triggering(store, &bodies.armor_stands, &entity_ticking, &mut touch);
             touch_triggering(store, &bodies.tnts, &entity_ticking, &mut touch);
             touch_triggering(store, &bodies.falling, &entity_ticking, &mut touch);
-            touch_triggering(store, &bodies.orbs, &entity_ticking, &mut touch);
-            touch_triggering(store, &bodies.projectiles, &entity_ticking, &mut touch);
             touch_triggering(store, &bodies.rockets, &entity_ticking, &mut touch);
-            touch_triggering(store, &bodies.tridents, &entity_ticking, &mut touch);
             touch_triggering(store, &bodies.general, &entity_ticking, &mut touch);
             for (key, _) in bodies.crystals.iter() {
                 if let Some(bounds) = store.bounds(key) {

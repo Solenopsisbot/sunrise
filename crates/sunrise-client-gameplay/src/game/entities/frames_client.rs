@@ -166,34 +166,28 @@ impl ClientGame<'_> {
                     _ => (0.0, 0.0),
                 };
                 let facing = mod_api::Direction::ALL[usize::from(f.facing.min(5))];
-                let mut entity: mod_api::EntityRenderState =
-                    mod_api::__private::built::EntityRenderState {
-                        id,
-                        partial,
-                        age: f.ticks as f32 + partial,
-                        yaw,
-                        pitch,
-                        position: at.to_array(),
-                        // EntityTypes.ITEM_FRAME / GLOW_ITEM_FRAME: sized(0.5F, 0.5F).eyeHeight(0.0F).
-                        size: [0.5, 0.5],
-                        eye_height: 0.0,
-                        distance_to_camera_sq: (at - camera).length_squared(),
-                        living: None,
-                        tnt_fuse: None,
-                        orb_value: None,
-                        painting: None,
-                        item_frame: Some(mod_api::__private::built::ItemFrameRenderState {
-                            facing,
-                            glow: f.glow,
-                            invisible: f.invisible,
-                            rotation: f.rotation,
-                            has_item: f.item.is_some(),
-                            has_map: map.is_some(),
-                        }),
-                        attachments: None,
-                        equipment: None,
+                let mut entity = mod_api::EntityRenderStateBuilder::new(
+                    id,
+                    partial,
+                    at.to_array(),
+                    camera.to_array(),
+                )
+                .age(f.ticks as f32 + partial)
+                .rotation(yaw, pitch)
+                // EntityTypes.ITEM_FRAME / GLOW_ITEM_FRAME: sized(0.5F, 0.5F).eyeHeight(0.0F).
+                .size([0.5, 0.5], 0.0)
+                .payload(mod_api::EntityRenderPayload::ItemFrame(
+                    mod_api::__private::built::ItemFrameRenderState {
+                        facing,
+                        glow: f.glow,
+                        invisible: f.invisible,
+                        rotation: f.rotation,
+                        has_item: f.item.is_some(),
+                        has_map: map.is_some(),
                     }
-                    .into();
+                    .into(),
+                ))
+                .build();
                 self.apply_render_state_modifiers(
                     lp,
                     f.kind(),

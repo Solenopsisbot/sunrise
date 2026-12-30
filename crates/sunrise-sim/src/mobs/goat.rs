@@ -282,7 +282,7 @@ fn nearest_target(m: &mut Mob, base: &EntityBase, w: &MobWorld) -> Option<Who> {
     let id = base.id.get();
     let mobs: Vec<(u32, f64)> = w
         .nearby(base.position(), SENSE_RANGE, |s| {
-            s.id != id && s.species != super::Species::Goat && !s.playing_dead
+            s.id != id && s.species != super::Species::Goat && s.seen_as_enemy()
         })
         .map(|s| (s.id, m.distance_sqr(base, s.position)))
         .collect();
@@ -546,7 +546,7 @@ fn rammed(m: &Mob, base: &EntityBase, w: &MobWorld) -> Option<Who> {
             s.id != self_id
                 && s.alive
                 && s.species != super::Species::Goat
-                && !s.playing_dead
+                && s.seen_as_enemy()
                 && s.bounds.intersects(bounds)
         })
         .map(|s| Who::Mob(s.id))

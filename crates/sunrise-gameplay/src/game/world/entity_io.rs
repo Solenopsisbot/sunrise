@@ -1362,12 +1362,9 @@ impl ServerGame<'_> {
                 self.sync_cloud_particle(lp, key);
             }
             Family::Dragon => self.sync_dragon_pose(lp),
-            // Hooks never load; bolts, fangs and general rows hold no slots beyond the base codec's, and OminousSpawner writes its slot on admission.
-            Family::Hook
-            | Family::Bolt
-            | Family::Fangs
-            | Family::General
-            | Family::OminousSpawner => {}
+            Family::OminousSpawner => self.sync_ominous_spawner_slots(lp, key),
+            // Hooks never load; bolts, fangs and general rows hold no slots beyond the base codec's.
+            Family::Hook | Family::Bolt | Family::Fangs | Family::General => {}
         }
     }
 

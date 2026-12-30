@@ -288,6 +288,29 @@ fn a_comparator_compares_and_subtracts_by_vanillas_rules() {
             "{case}: powered"
         );
     }
+
+    // Java's subtraction wraps: 1 less the lowest signal on both sides.
+    let mut w = world!();
+    let (source, at) = (BlockPos::new(0, 1, 0), BlockPos::new(1, 1, 0));
+    w.set(BlockPos::new(1, 0, 0), w.id("stone", &[]));
+    for z in [-1, 1] {
+        w.set(BlockPos::new(1, 0, z), w.id("stone", &[]));
+        let side = BlockPos::new(1, 1, z);
+        w.level.signals.insert(side, (0, i32::MIN, None));
+        w.set(side, w.id("redstone_torch", &[]));
+    }
+    w.set(
+        at,
+        w.id("comparator", &[("facing", "west"), ("mode", "subtract")]),
+    );
+    let gold = w.id("gold_block", &[]);
+    w.level.analog_states.insert(gold);
+    w.level.analog.insert(source, 1);
+    w.set(source, gold);
+    for _ in 0..4 {
+        w.full_tick();
+    }
+    assert_eq!(w.ticks.comparator_outputs.get(&at), Some(&-2_147_483_647));
 }
 /// `CopperBulbBlock.checkAndFlip`: a bulb flips `LIT` only when it becomes powered,
 /// not when it loses power, and `POWERED` follows the signal either way. So the

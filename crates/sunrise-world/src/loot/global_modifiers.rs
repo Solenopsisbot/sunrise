@@ -48,6 +48,11 @@ pub trait ModifierApply: Send + Sync {
         context: &mut dyn ModifierRoll<'_>,
         generated: &mut dyn LootListAccess,
     ) -> Result<(), String>;
+
+    /// The table it always rolls, whose texts are resolved before the roll starts.
+    fn table(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// Metadata captured by the owning type decoder, before sorting the generation.
@@ -163,6 +168,13 @@ impl GlobalLootModifiers {
         self.instances.iter().map(|instance| instance.id.as_str())
     }
 
+    /// The tables the instances say they roll.
+    pub fn tables(&self) -> impl Iterator<Item = &str> {
+        self.instances
+            .iter()
+            .filter_map(|instance| instance.decoded.apply.table())
+    }
+
     /// The only check a root needs before constructing any callback capability.
     pub fn is_empty(&self) -> bool {
         self.instances.is_empty()
@@ -217,5 +229,9 @@ impl ModifierApply for AddTableModifier {
         generated: &mut dyn LootListAccess,
     ) -> Result<(), String> {
         context.append_raw(&self.table, generated)
+    }
+
+    fn table(&self) -> Option<&str> {
+        Some(&self.table)
     }
 }

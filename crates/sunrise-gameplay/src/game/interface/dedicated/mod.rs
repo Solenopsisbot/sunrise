@@ -6,7 +6,9 @@
 //! its simulation and the play-state hub that LAN hosting uses, configured
 //! from server.properties, with the operator, whitelist and ban lists and a
 //! console on standard input.
-use super::{Options, lan::LanSettings, world_loading::WorldRequest};
+use super::{
+    Options, function_pack_stack::PacksRefused, lan::LanSettings, world_loading::WorldRequest,
+};
 use mod_api::PermissionLevel;
 use std::{
     io::Write,
@@ -187,6 +189,13 @@ pub struct Setup {
     pub port: Option<u16>,
     /// `--allowMissingMods`: open a world whose saved mods are missing (`missing_mods`).
     pub allow_missing_mods: bool,
+    /// `--safeMode`: load the world with the vanilla data pack only.
+    pub safe_mode: bool,
+}
+/// The folder of the world the prepared server opens, for its preload.
+pub(in crate::game) fn launch_world() -> Option<PathBuf> {
+    let setup = SETUP.get()?.lock().unwrap();
+    setup.as_ref().map(|s| s.universe.join(&s.level_name))
 }
 static SETUP: OnceLock<Mutex<Option<Setup>>> = OnceLock::new();
 
@@ -307,6 +316,7 @@ pub fn preflight(options: &mut Options) -> Result<bool> {
     let mut port = None;
     let mut init_settings = false;
     let mut allow_missing_mods = false;
+    let mut safe_mode = false;
     for argument in sunrise_level::runtime_env::dedicated_arguments::parse(&args) {
         let (name, value) = argument?;
         match name {
@@ -316,17 +326,17 @@ pub fn preflight(options: &mut Options) -> Result<bool> {
             | "forceUpgrade"
             | "eraseCache"
             | "recreateRegionFiles"
-            | "safeMode"
             | "jfrProfile"
             | "game-tests" => {}
             "initSettings" => init_settings = true,
+            "safeMode" => safe_mode = true,
             name if name == sunrise_sim::save::level_mods::ALLOW_FLAG => allow_missing_mods = true,
             "help" => {
                 let allow = missing_mods::in_english(|| {
                     sunrise_game_data::lang::get("sunrise.missing_mods.server.help")
                 });
                 eprintln!(
-                    "Option                Description\n------                -----------\n--allowMissingMods    {allow}\n--help\n--game-tests          Enables test-only mod content (or SUNRISE_GAME_TESTS=1/true)\n--initSettings        Initializes 'server.properties' and 'eula.txt', then quits\n--nogui\n--port <Integer>      (default: -1)\n--universe <String>   (default: .)\n--world <String>"
+                    "Option                Description\n------                -----------\n--allowMissingMods    {allow}\n--help\n--game-tests          Enables test-only mod content (or SUNRISE_GAME_TESTS=1/true)\n--initSettings        Initializes 'server.properties' and 'eula.txt', then quits\n--nogui\n--port <Integer>      (default: -1)\n--safeMode            Loads level with vanilla datapack only\n--universe <String>   (default: .)\n--world <String>"
                 );
                 return Ok(false);
             }
@@ -414,6 +424,7 @@ pub fn preflight(options: &mut Options) -> Result<bool> {
             level_name,
             port,
             allow_missing_mods,
+            safe_mode,
         });
     Ok(true)
 }
@@ -603,6 +614,24 @@ impl std::fmt::Display for DatapacksRefused {
     }
 }
 impl std::error::Error for DatapacksRefused {}
+
+/// Whether the world's packs ended the start. The log says why already, and vanilla's `Main` then
+/// just returns: the process ends well, without a crash report.
+pub fn is_datapacks_refusal(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.is::<DatapacksRefused>()
+}
+
+/// Logs that the packs stopped the start, with `why` on the lines after it.
+fn datapacks_refused(why: &str) -> Box<DatapacksRefused> {
+    log(
+        "WARN",
+        "Failed to load datapacks, can't proceed with server load. You can either fix your datapacks or reset to vanilla with --safeMode",
+    );
+    for line in why.lines() {
+        log("WARN", line);
+    }
+    Box::new(DatapacksRefused)
+}
 
 impl crate::game::ServerGame<'_> {
     /// Add the adopted packs' English at the dedicated server-starting notice.
@@ -908,6 +937,7 @@ impl crate::game::ServerGame<'_> {
             level_name,
             port,
             allow_missing_mods,
+            safe_mode,
         } = setup;
         let services = self
             .server
@@ -1033,14 +1063,22 @@ impl crate::game::ServerGame<'_> {
         let folder = world_dir.to_string_lossy().into_owned();
         // The mods' common and server configs, read before the server starts.
         self.with_turn(|g, lp| g.native_configs_server_start(lp, &world_dir, true));
-        let prepared = self.prepare_world_and_rules(WorldRequest::new(
+        if safe_mode {
+            log(
+                "WARN",
+                "Safe mode active, only vanilla datapack will be loaded",
+            );
+        }
+        let mut request = WorldRequest::new(
             &folder,
             Some(&level_name),
             Some(props.seed),
             game_mode == 1,
             None,
             Arc::new(sunrise_gameplay_common::game::api_values::game_rule_registry()),
-        )?)?;
+        )?;
+        request.safe_mode = safe_mode;
+        let prepared = self.prepare_world_and_rules(request)?;
         self.with_turn(|g, lp| {
             g.native_server_about_to_start(lp, true);
             g.native_lifecycle_open_started(lp);
@@ -1059,7 +1097,13 @@ impl crate::game::ServerGame<'_> {
             items.loot_generation_arc(),
             crate::game::loot_facts::owned_generation_sources(Arc::new(tags), &items),
         );
-        let opened_packs = self.with_turn(|g, lp| g.finish_open_world(lp, prepared))?;
+        let opened_packs = match self.with_turn(|g, lp| g.finish_open_world(lp, prepared)) {
+            Ok(packs) => packs,
+            Err(error) if error.is::<PacksRefused>() => {
+                return Err(datapacks_refused(&error.to_string()));
+            }
+            Err(error) => return Err(error),
+        };
         // WorldLoader: the world's packs must load before the server starts. The data store is read
         // now rather than at the first tick (reading parses functions; it runs none), and a broken
         // predicate graph stops the start before anything listens (a partial check: predicate_graph.rs).
@@ -1080,11 +1124,7 @@ impl crate::game::ServerGame<'_> {
             for line in error.lines() {
                 log(level, &line);
             }
-            log(
-                "WARN",
-                "Failed to load datapacks, can't proceed with server load. You can either fix your datapacks or reset to vanilla with --safeMode",
-            );
-            return Err(Box::new(DatapacksRefused));
+            return Err(datapacks_refused(""));
         }
         if new_world {
             self.common.level.hardcore = props.hardcore;

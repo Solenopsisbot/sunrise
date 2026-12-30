@@ -41,6 +41,10 @@ impl AttachmentHost for DiskStore<'_> {
         Ok(self.store)
     }
 
+    fn lent_attachments(&self, _: Holder) -> Result<Option<&Attachments>, AttachmentError> {
+        Ok(Some(&*self.store))
+    }
+
     fn attachment_decode_context(&self) -> SharedCodecContext {
         self.codec_context.clone()
     }

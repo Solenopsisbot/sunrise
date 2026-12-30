@@ -526,6 +526,8 @@ impl LivingTypeKeys {
 #[derive(Clone, Copy)]
 pub struct HitReads<'a> {
     pub epoch: mod_api::WorldEpoch,
+    /// The level's resolved per-state facts for fluid reads during entity contact.
+    pub behaviours: &'a sunrise_world::level::Behaviours,
     /// The accepted resources' keys of the player, the armor stand and the dragon.
     pub living_types: LivingTypeKeys,
     pub attributes: &'a std::sync::Arc<sunrise_world::attributes::entity::Catalog>,
@@ -612,6 +614,7 @@ pub struct DamageLevel<'a> {
     hooks: &'a DamageHooks,
     /// Who attacks in this hit and what they hold: the facts of the site that built the level.
     attack: &'a Attack,
+    source_store: Option<DamageStore<'a>>,
     /// Whether this is a client's level, for a hook asked on both sides ([`Self::on_client`]).
     client_side: bool,
     /// Who a push credits: the site's per-victim loan, or [`KnockbackCredit`]'s memory
@@ -647,7 +650,24 @@ struct HeldLevel<'a> {
     attachments: &'a mut sunrise_mod_runtime::attachments::Attachments,
     attachment_syncs: &'a mut crate::fast_hash::FxHashSet<sunrise_mod_runtime::attachments::Holder>, // LOOKUP
 }
+type DamageStore<'a> =
+    crate::store::entity_store::StoreView<'a, crate::store::occupant::ServerOccupant>;
 impl<'a> DamageLevel<'a> {
+    pub fn with_source_store(self, store: DamageStore<'a>) -> Self {
+        Self {
+            source_store: Some(store),
+            ..self
+        }
+    }
+
+    pub(crate) fn committed_blow(&self, damage: Damage, tick: i64) -> CommittedBlow {
+        CommittedBlow::capture(damage, tick, self.attack, |wire| {
+            let store = self.source_store?;
+            let key = store.by_id(wire)?.entity_key()?;
+            store.base(key).map(DamageEntity::from)
+        })
+    }
+
     fn assemble(
         held: HeldLevel<'a>,
         game_time: i64,
@@ -673,6 +693,7 @@ impl<'a> DamageLevel<'a> {
             attachment_syncs: held.attachment_syncs,
             hooks,
             attack: &NO_ATTACK,
+            source_store: None,
             client_side: false,
             credit: Credit::Memory,
             players: None,
@@ -797,6 +818,7 @@ impl<'a> DamageLevel<'a> {
             attachment_syncs: self.attachment_syncs,
             hooks: self.hooks,
             attack: self.attack,
+            source_store: self.source_store,
             client_side: self.client_side,
             credit: self.credit.reborrow(),
             players: self
@@ -1147,11 +1169,18 @@ impl<'a> DamageLevel<'a> {
     }
     /// The block state at `pos`: air where no chunk is loaded, as `World::block`.
     pub fn block(&self, pos: [i32; 3]) -> sunrise_world::registry::BlockStateId {
-        self.chunks
-            .get(&(pos[0] >> 4, pos[2] >> 4))
-            .map_or(self.air, |chunk| {
-                chunk.block(pos[0] & 15, pos[1], pos[2] & 15)
-            })
+        self.resident_block(pos).unwrap_or(self.air)
+    }
+    fn resident_block(&self, [x, y, z]: [i32; 3]) -> Option<sunrise_world::registry::BlockStateId> {
+        Some(self.chunks.get(&(x >> 4, z >> 4))?.block(x & 15, y, z & 15))
+    }
+    /// Read a resident cell's fluid without treating a missing column as empty fluid.
+    pub fn fluid_state(&self, pos: [i32; 3]) -> Option<sunrise_world::fluid::FluidState> {
+        if !self.shape.contains_y(pos[1]) {
+            return None;
+        }
+        let state = self.resident_block(pos)?;
+        Some(self.reads.as_ref()?.behaviours.fluid(state))
     }
     /// The registry naming the level's block states.
     pub fn registry(&self) -> &'a sunrise_world::registry::BlockRegistry {

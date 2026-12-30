@@ -445,6 +445,18 @@ mod registered_game_test_tests {
                     let registered = game.test_def("example:passing").unwrap();
                     assert!(registered.callback.is_some());
                     assert_eq!(registered.max_ticks, 100);
+                    // Listed when a world opens, and still after a reload.
+                    game.sync_test_registry_ids();
+                    for reloaded in [false, true] {
+                        if reloaded {
+                            game.reload_datapacks(lp, false, &[]).unwrap();
+                        }
+                        let listed = game.ui.registries.ids("minecraft:test_instance");
+                        assert!(
+                            listed.iter().any(|id| id == "example:passing"),
+                            "{listed:?}"
+                        );
+                    }
                 });
                 assert!(functions.register("example:pass", Arc::new(Fail)).is_err());
                 assert!(

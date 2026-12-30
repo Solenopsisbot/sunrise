@@ -1,0 +1,16 @@
+ids = [
+    "type:Holder.Menu",
+    "type:AttachmentHolder.Menu",
+    "handle:MenuRef::holder",
+    "handle:MenuRef::attachment_holder",
+]
+why = """A menu opening can hold a mod's own state on both server and client. `MenuRef::holder` is
+the opening's `Holder::Menu` (window id plus non-reusable opening counter) and
+`MenuRef::attachment_holder` is the same identity as an `AttachmentHolder`, so an `AttachmentKey`
+reads and writes per-opening state the way NeoForge's `AbstractContainerMenu` fields hold it: the
+game keeps one map per open opening and drops it immediately when the opening closes, is replaced,
+or its player leaves, changes level or reconnects. Menu openings are never saved, and synced keys
+travel viewer-only on `sunrise:attachment_sync` with stale-opening refusal on the client."""
+migrate = """No change to existing code. To give a menu per-opening state, store it on
+`menu.holder()` instead of a map keyed by window id and player; keys with `.sync(codec)` reach
+only the viewing player while that opening stays open."""

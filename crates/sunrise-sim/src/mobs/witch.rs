@@ -341,7 +341,7 @@ fn drink(
     } else if m.random.next_float() < 0.15
         && (base.fire_ticks > 0
             || m.last_damage
-                .is_some_and(|(d, _)| d.has(DamageTypeTag::IsFire, tags)))
+                .is_some_and(|hit| hit.damage.has(DamageTypeTag::IsFire, tags)))
         && !m.has_effect("minecraft:fire_resistance")
     {
         Some("minecraft:fire_resistance")

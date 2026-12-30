@@ -1371,7 +1371,7 @@ pub(in crate::game) mod tests {
                         let mut cast =
                             sunrise_gameplay_common::game::fishing_common::Hook::remote(hook_at);
                         cast.owner_ref = Some(sunrise_sim::store::owner::EntityOwner::new(12));
-                        game.spawn_fishing_hook(
+                        game.admit_fishing_hook(
                             lp,
                             hook_base,
                             sunrise_core::random::LegacyRandom::new(0),

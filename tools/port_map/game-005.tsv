@@ -28,7 +28,7 @@ Entity.shouldPlayAmethystStepSound	port	crates/sunrise-sim/src/motion.rs::Motion
 Entity.isInClouds	missing		minor: a happy ghast above the cloud layer should heal a point a second like in rain; only rain and snow count
 Entity.updateSwimming	port	crates/sunrise-world/src/swimming.rs::update	the player goes through update_player; mobs never swim in the player sense
 Entity.doWaterSplashEffect	port	crates/sunrise-world/src/water_splash.rs::water_splash	sound, bubbles, splashes and the splash event; arrows, mobs and the player each supply a world
-Entity.spawnSprintParticle	port	crates/sunrise-client-gameplay/src/game/interface/client_ambient.rs::Game::sprint_dust	gap: minor: players only; sprinting cats and ocelots raise no block dust
+Entity.spawnSprintParticle	port	crates/sunrise-client-gameplay/src/game/interface/client_ambient.rs::Game::sprint_particle	the supporting block can replace the dust before a runner draws its offsets
 Entity.absSnapTo	skip:other		plain position setter; Sunrise writes position and previous position fields directly
 Entity.absSnapRotationTo	skip:other		plain rotation setter with the pitch clamp; teleports clamp pitch where they set it
 Entity.snapTo	skip:other		plain position and rotation setter; spawns and teleports write the fields (Mob::new, teleport_to_in_level)
@@ -81,7 +81,7 @@ Entity.isLocalInstanceAuthoritative	port	crates/sunrise-sim/src/motion/integrate
 Entity.isLocalClientAuthoritative	inline	crates/sunrise-sim/src/motion/integrate.rs::MotionWorld::locally_authoritative	a ridden vehicle's passenger check is not modelled; the player's own copy decides
 Entity.isClientAuthoritative	skip:other		the host trusts its own player and LAN guests send their moves; there is no per-vehicle authority switch
 Entity.canSimulateMovement	port	crates/sunrise-sim/src/motion/integrate.rs::MotionWorld::can_simulate	gap: minor: always true; the move simulation type of vehicles and remote entities is not consulted
-Entity.getCollisionHorizontalEscapeVector	inline	crates/sunrise-gameplay/src/game/entities/boats/mod.rs::Game::boat_dismount_target	gap: minor: only boats use the formula; horses and striders use a plain side offset in dismount_mount
+Entity.getCollisionHorizontalEscapeVector	inline	crates/sunrise-gameplay/src/game/entities/boats/mod.rs::Game::boat_dismount	gap: minor: only boats use the formula; horses and striders use a plain side offset in dismount_mount
 Entity.getControlledVehicle	skip:other		the player's vehicle is Game.riding and a mob's is extra.mount; the controlling passenger is the first rider
 Entity.createCommandSourceStackForNameResolution	inline	crates/sunrise-gameplay/src/game/interface/scoreboard/mod.rs::Game::resolve_component	gap: minor: selector and score parts resolve from the player's view, not from the entity's own position and no-permission source
 Entity.touchingUnloadedChunk	missing		minor: fall damage checks and spectator ticks are not skipped at the edge of the loaded area (a LAN guest there)

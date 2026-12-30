@@ -1189,6 +1189,122 @@ pub fn button_mounted(
     });
 }
 
+/// A Realms `FrameButton`: a framed 56-pixel picture with its label below. The full
+/// 60x69 rectangle is registered as one button so keyboard and controller focus use
+/// the same area as the pointer.
+pub fn frame_button(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    rect: [f32; 4],
+    label: &Text,
+    image: &str,
+    active: bool,
+    hovered: bool,
+    focused: bool,
+) {
+    let (
+        rect,
+        message,
+        active,
+        hovered,
+        alpha,
+        label_text_color,
+        tab_order_group,
+        sprites,
+        tooltip_hint,
+        highlighted_override,
+    ) = match crate::widgets::resolve_engine_widget(crate::widgets::EngineWidgetInput {
+        bucket: crate::widgets::WidgetBucket::Button,
+        rect,
+        label: Some(label),
+        explicit_key: None,
+        active,
+        hovered,
+        focused,
+        tab_order_group: 0,
+    }) {
+        crate::widgets::ResolvedEngineWidget::Skip => return,
+        crate::widgets::ResolvedEngineWidget::Unchanged => {
+            (rect, None, active, hovered, 1.0, None, 0, None, None, None)
+        }
+        crate::widgets::ResolvedEngineWidget::Draw(props) => (
+            props.rect,
+            props.message,
+            props.active,
+            props.hovered,
+            props.alpha,
+            props.label_text_color,
+            props.tab_order_group,
+            props.sprites,
+            props.tooltip_narration,
+            props.override_render_highlighted_sprite,
+        ),
+    };
+    let label = message.as_ref().unwrap_or(label);
+    let [x, y, _, _] = rect;
+    let plain = label.plain();
+    crate::widgets::record(&plain, rect, active);
+    crate::widgets::narratable(|| {
+        let mut narration = crate::widgets::Narratable::button(plain.clone(), rect, active)
+            .hovered(hovered)
+            .order(tab_order_group);
+        if let Some(hint) = tooltip_hint {
+            narration = narration.hint(hint);
+        }
+        narration
+    });
+    crate::widgets::widget_cursor(hovered, active);
+
+    let highlighted = highlighted_override
+        .map(|forced| active && forced)
+        .unwrap_or(active && (hovered || focused));
+    let frame =
+        crate::widgets::scale_abgr_alpha(if highlighted { 0xFF90_9090 } else { u32::MAX }, alpha);
+    let dark = crate::widgets::scale_abgr_alpha(0xFF20_2020, alpha);
+    batch.fill(atlas, x + 2.0, y + 2.0, 56.0, 56.0, dark);
+    nine_slice(batch, atlas, image, x + 2.0, y + 2.0, 56.0, 56.0, frame);
+    let frame_sprite = sprites.and_then(|sprites| {
+        let state = if !active {
+            sprites.disabled.as_deref()
+        } else if highlighted {
+            sprites.highlighted.as_deref()
+        } else {
+            None
+        };
+        [state, Some(sprites.normal.as_str())]
+            .into_iter()
+            .flatten()
+            .find(|id| matches!(atlas.gui_lookup(id), Some(GuiSprite::Present { .. })))
+            .map(str::to_owned)
+    });
+    nine_slice(
+        batch,
+        atlas,
+        frame_sprite.as_deref().unwrap_or("widget/slot_frame"),
+        x,
+        y,
+        60.0,
+        60.0,
+        frame,
+    );
+    let width = HudBatch::text_width(atlas, &plain);
+    let color = crate::widgets::label_abgr_color(active, label_text_color, alpha);
+    if (color >> 24) != 0 {
+        batch.text(
+            atlas,
+            &plain,
+            x + 28.0 - (width / 2.0).floor(),
+            y - 14.0,
+            if highlighted && label_text_color.is_none() {
+                crate::widgets::scale_abgr_alpha(0xFFA0_A0A0, alpha)
+            } else {
+                color
+            },
+            true,
+        );
+    }
+}
+
 /// A button with optional action declaration, icon decoration, custom art, and narration.
 /// Focus highlights its sprite while pointer hover alone drives cursor and hover narration.
 pub fn button_decorated(
@@ -3641,6 +3757,46 @@ mod tests {
         let narration = crate::widgets::take_last_narration();
         assert_eq!(narration.items.len(), 1);
         assert_eq!(narration.items[0].rect, moved_rect);
+        crate::widgets::put(saved);
+    }
+
+    #[test]
+    fn frame_button_registers_its_full_rectangle_for_focus() {
+        let atlas = atlas();
+        let saved = crate::widgets::take();
+        crate::widgets::set_narrating(false);
+        crate::widgets::end_frame(9_020);
+        let rect = [50.0, 80.0, 60.0, 69.0];
+        let mut batch = HudBatch::scratch([640, 480]);
+        frame_button(
+            &mut batch,
+            &atlas,
+            rect,
+            &Text::literal("Generate New World"),
+            "gui/realms/new_world",
+            true,
+            false,
+            false,
+        );
+        crate::widgets::end_frame(9_021);
+
+        let buttons = crate::widgets::last();
+        assert_eq!(buttons.len(), 1);
+        assert_eq!(buttons[0].label, "Generate New World");
+        assert_eq!(
+            [buttons[0].x, buttons[0].y, buttons[0].w, buttons[0].h],
+            rect
+        );
+        assert_eq!(
+            crate::widgets::last_drawn_targets()
+                .iter()
+                .map(|target| target.rect)
+                .collect::<Vec<_>>(),
+            [rect]
+        );
+
+        crate::widgets::set_narrating(false);
+        crate::widgets::take_cursor();
         crate::widgets::put(saved);
     }
 

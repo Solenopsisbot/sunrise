@@ -446,6 +446,7 @@ fn find_target(
         && let Some(who) = m.ai.last_hurt_by
         && let Some(t) = w.target_info(who)
         && t.alive
+        && t.can_be_seen_as_enemy
         && !(t.is_player && t.creative)
         && in_water_at(w, t.position)
     {
@@ -500,7 +501,7 @@ impl Charge {
         }
     }
     fn still_ok(&self, m: &Mob, base: &EntityBase, w: &MobWorld) -> bool {
-        let Some(t) = m.ai.target.and_then(|who| w.target_info(who)) else {
+        let Some(t) = m.target_info(w) else {
             return false;
         };
         if !t.alive || t.is_player && t.creative || m.extra.tame || m.extra.counter2 > 0 {

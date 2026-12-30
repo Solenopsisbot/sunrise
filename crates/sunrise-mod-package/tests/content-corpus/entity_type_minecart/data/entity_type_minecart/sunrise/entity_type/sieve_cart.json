@@ -1,0 +1,12 @@
+{
+  "template": "minecraft:hopper_minecart",
+  "item": "entity_type_minecart:sieve_cart",
+  "pick_item": "entity_type_minecart:sieve_cart",
+  "dispensable": true,
+  "placement": "vanilla",
+  "display_block": "entity_type_minecart:sieve",
+  "display_block_fixed": true,
+  "display_offset": 6,
+  "title": "container.entity_type_minecart.sieve",
+  "menu": "entity_type_minecart:sieve"
+}

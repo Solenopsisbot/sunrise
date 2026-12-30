@@ -1,0 +1,2 @@
+sunrise-gameplay game::server_side::commands_server::pregen::tests::pump_chunks_records_between_tick_span_only_when_capturing lib daily resources
+sunrise-gameplay game::server_side::dedicated::report::tests::wait_for_next_dedicated_tick_records_between_tick_streaming_only_while_capturing lib daily resources

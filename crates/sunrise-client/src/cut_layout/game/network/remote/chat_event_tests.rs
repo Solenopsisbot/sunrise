@@ -315,3 +315,136 @@ fn a_client_chat_listener_that_resends_is_not_reentered() {
         });
     });
 }
+
+/// `client_chat_error`: a validation error reaches it with the sender, the bound
+/// chat type's name and the line the chat shows, while `client_chat_received` is
+/// still told only for lines that pass validation.
+#[test]
+#[ignore = "daily"]
+fn validation_errors_are_told_by_client_chat_error_and_not_client_chat_received() {
+    use mod_api::text::TextContent;
+    use std::sync::{Arc, Mutex};
+
+    fn translatable_keys(text: &mod_api::Text, keys: &mut Vec<String>) {
+        if let TextContent::Translatable { key, arguments, .. } = &text.content {
+            keys.push(key.clone());
+            for argument in arguments {
+                translatable_keys(argument, keys);
+            }
+        }
+        for child in &text.children {
+            translatable_keys(child, keys);
+        }
+    }
+
+    struct Feed {
+        errors: Arc<Mutex<Vec<(u128, Option<String>, Vec<String>)>>>,
+        received: Arc<Mutex<usize>>,
+    }
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Feed {
+        fn client_chat_error(
+            &self,
+            _: &dyn mod_api::ClientHost,
+            event: &mut mod_api::ClientChatErrorEvent<'_>,
+        ) {
+            let mut keys = Vec::new();
+            translatable_keys(event.message, &mut keys);
+            self.errors.lock().unwrap().push((
+                event.sender,
+                event.chat_type.map(str::to_owned),
+                keys,
+            ));
+        }
+
+        fn client_chat_received(
+            &self,
+            _: &mut dyn mod_api::ClientHost,
+            _: &mut mod_api::ClientChatReceivedEvent<'_>,
+        ) -> mod_api::Flow {
+            *self.received.lock().unwrap() += 1;
+            mod_api::Flow::Continue
+        }
+    }
+
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::new(Mutex::new(0));
+    let mods = vec![mod_api::ModEntry::new(
+        "test-chat-error",
+        Box::new(Feed {
+            errors: errors.clone(),
+            received: received.clone(),
+        }),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_client_game(|game| {
+            game.with_here(|game, lp| {
+                let (client, _server) = Pipe::pair();
+                game.connect_local(lp, client, "ChatTest").unwrap();
+                let remote = game.client.remote.as_mut().unwrap();
+                remote.has_logical_player = true;
+                Arc::make_mut(&mut remote.registries).registries.insert(
+                    "minecraft:chat_type".to_owned(),
+                    vec![("minecraft:chat".to_owned(), None)],
+                );
+                let sender = 0x1234;
+                game.handle_packet(
+                    lp,
+                    C::PlayerChat(play::PlayerChat {
+                        global_index: 0,
+                        sender,
+                        index: 0,
+                        signature: None,
+                        content: "hello".to_owned(),
+                        timestamp: 0,
+                        salt: 0,
+                        last_seen: Vec::new(),
+                        unsigned_content: None,
+                        filter: (0, Vec::new()),
+                        chat_type: play::ChatTypeBound {
+                            chat_type: 0,
+                            name: Tag::String("Steve".into()),
+                            target: None,
+                        },
+                    }),
+                )
+                .unwrap();
+                assert!(
+                    !game
+                        .client
+                        .remote
+                        .as_ref()
+                        .unwrap()
+                        .tab_players
+                        .contains_key(&sender)
+                );
+                let heard = errors.lock().unwrap().clone();
+                assert_eq!(heard.len(), 1, "{heard:?}");
+                assert_eq!(heard[0].0, sender);
+                assert_eq!(heard[0].1.as_deref(), Some("minecraft:chat"));
+                assert!(
+                    heard[0].2.iter().any(|key| key == "chat.validation_error"),
+                    "{:?}",
+                    heard[0].2
+                );
+                assert_eq!(
+                    *received.lock().unwrap(),
+                    0,
+                    "a validation error is not ClientChatReceivedEvent"
+                );
+
+                game.handle_packet(
+                    lp,
+                    C::SystemChat(play::SystemChat {
+                        content: Tag::String("valid line".into()),
+                        overlay: false,
+                    }),
+                )
+                .unwrap();
+                assert_eq!(*received.lock().unwrap(), 1);
+                assert_eq!(errors.lock().unwrap().len(), 1);
+            });
+        });
+    });
+}

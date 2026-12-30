@@ -441,7 +441,7 @@ impl crate::game::ServerGame<'_> {
         let mut velocity = Vec3::ZERO;
         let mut fall = 0.0;
         if let Some((mut loaded, at, motion, _, loaded_fall)) =
-            sunrise_sim::entity_nbt::armor_stand_from_nbt(&raw)
+            sunrise_sim::entity_nbt::armor_stand_from_nbt(&raw, self.common.res.items())
         {
             loaded.first_tick = stand.first_tick;
             loaded.previous_yaw = stand.previous_yaw;

@@ -236,6 +236,9 @@ pub(crate) fn layers(
             }
         }
     }
+    for id in overlay.hidden_tags(kind) {
+        raw.remove(&id);
+    }
     for (id, files) in overlay.tag_kind(kind) {
         for bytes in files {
             let layer = serde_json::from_slice(bytes)

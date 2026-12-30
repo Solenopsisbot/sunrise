@@ -110,4 +110,26 @@ pub trait PlayerInventoryBackendMut {
         player: PlayerRef,
         stack: ItemStack,
     ) -> Result<Option<ItemStack>, PlayerDataRefusal>;
+    /// Side: server.
+    /// `Inventory.placeItemBackInInventory(stack, sendPacket)`, as a closing menu returns a
+    /// stack: matching stacks first (the selected slot, the offhand, then 0 to 35), then empty
+    /// slots from 0. What does not fit is thrown as `Player.drop(stack, false)`: with the
+    /// ordinary pickup delay, for anyone to pick up, and `item_toss` is asked first.
+    /// With `send_packet` the player's client is sent each filled slot at once
+    /// (`ClientboundSetPlayerInventoryPacket`), ahead of the open menu's sync; without it only
+    /// that sync tells the client.
+    /// Refuses, with nothing placed, with `Stale`, `Client`, `Dead` or `Stack`.
+    /// This happens in the player's own level, even when the hook runs in another one.
+    /// `Ok(None)` means every item was placed or thrown; a mod that cancels `item_toss` or the
+    /// entity join still discards the throw. If the player's level is unavailable, returns the
+    /// overflow as `Ok(Some(rest))` rather than throwing it elsewhere.
+    /// An open transaction journals this write; an abort restores the previous value and sends
+    /// and throws nothing. The slot packets and the throw wait for the outermost commit, and the
+    /// packets then carry what the slots hold.
+    fn player_place_item_back(
+        &mut self,
+        player: PlayerRef,
+        stack: ItemStack,
+        send_packet: bool,
+    ) -> Result<Option<ItemStack>, PlayerDataRefusal>;
 }

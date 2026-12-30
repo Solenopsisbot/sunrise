@@ -102,7 +102,9 @@ impl crate::game::ServerGame<'_> {
         let velocity = Vec3::new(spawn.velocity[0], spawn.velocity[1], spawn.velocity[2]);
         let id = match &spawn.body {
             SpawnBody::Thrown { item } => {
-                let stack = sunrise_gameplay_common::game::api_values::stack_value(item).ok()?;
+                let mut stack =
+                    sunrise_gameplay_common::game::api_values::stack_value(item).ok()?;
+                stack.settle(server_world_items!(self));
                 self.spawn_thrown_entity(lp, kind, pos, velocity, spawn.rotation, owner, &stack)?
             }
             SpawnBody::Living { reason } => {

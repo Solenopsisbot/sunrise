@@ -884,6 +884,7 @@ pub(crate) mod tests {
     }
 
     /// A handle to the local player from before a same-level respawn is stale, not the new body.
+    #[cfg(feature = "client")]
     #[test]
     #[ignore = "daily"]
     fn a_state_collision_refuses_the_local_player_handle_from_before_a_respawn() {
@@ -893,6 +894,7 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(feature = "client")]
     fn collision_respawned_player_isolated() {
         use mod_api::{CollisionContext, LevelReadError};
         use sunrise_client_gameplay::game::client_side::{
@@ -939,6 +941,7 @@ pub(crate) mod tests {
     }
 
     /// A handle to an entity whose wire id was reused is stale, not the entity now holding the id.
+    #[cfg(feature = "client")]
     #[test]
     #[ignore = "daily"]
     fn a_state_collision_refuses_a_handle_whose_wire_id_was_reused() {
@@ -948,6 +951,7 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(feature = "client")]
     fn collision_reused_wire_isolated() {
         use mod_api::{CollisionContext, LevelReadError};
         use sunrise_client_gameplay::game::client_side::{

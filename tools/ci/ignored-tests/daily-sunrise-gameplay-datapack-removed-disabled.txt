@@ -1,0 +1,6 @@
+sunrise-gameplay game::server_side::functions::tests::a_disabled_pack_with_malformed_metadata_stays_disabled_once_fixed lib daily game-boot
+sunrise-gameplay game::server_side::functions::tests::a_pack_change_beside_an_unreadable_pack_is_saved lib daily game-boot
+sunrise-gameplay game::server_side::functions::tests::reload_forgets_a_disabled_pack_whose_folder_is_gone lib daily game-boot
+sunrise-gameplay game::server_side::functions::tests::reload_keeps_the_selection_when_the_pack_folder_cannot_be_listed lib daily game-boot
+sunrise-gameplay game::server_side::functions::tests::world_open_and_reload_keep_a_malformed_selection lib daily game-boot
+sunrise-gameplay game::server_side::functions::tests::world_open_forgets_a_disabled_pack_whose_folder_is_gone lib daily game-boot

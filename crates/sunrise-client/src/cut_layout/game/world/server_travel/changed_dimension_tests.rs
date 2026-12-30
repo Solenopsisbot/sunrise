@@ -1375,6 +1375,60 @@ fn death_respawn_starts_a_new_player_tick_count() {
     });
 }
 
+/// `EndGatewayBlock.entityInside` closes the gateway in the player's own tick;
+/// `Entity.handlePortal` takes the player through it in the next one.
+#[test]
+#[ignore = "daily"]
+fn a_player_closes_an_end_gateway_a_tick_before_it_goes_through() {
+    let role = ExecutionRole::DedicatedServer;
+    with_prepared_server(role, |game| {
+        game.with_turn(|game, lp| {
+            game.build_registries();
+            prepare_end_exit(game, lp, true);
+            run_as_player(
+                game,
+                lp,
+                role,
+                "setblock 3 64 5 minecraft:end_gateway{Age:200L,exit_portal:[I;40,64,40],ExactTeleport:1b}",
+            );
+            assert!(game.gateway_available(lp, [3, 64, 5]));
+            game.guest_server_tick(lp, CONN, true);
+            assert!(!game.gateway_available(lp, [3, 64, 5]));
+            assert!(view(game, |body| body.body.position())[0] < 4.0);
+            game.handle_server_portal(lp, CONN);
+            assert_eq!(view(game, |body| body.body.position()), [40.5, 64.0, 40.5]);
+        });
+    });
+}
+
+/// `EndGatewayBlock.getPortalDestination` is null once the block entity is gone;
+/// `Entity.handlePortal` has set the cooldown by then.
+#[test]
+#[ignore = "daily"]
+fn an_end_gateway_removed_after_the_player_entered_takes_it_nowhere() {
+    let role = ExecutionRole::DedicatedServer;
+    with_prepared_server(role, |game| {
+        game.with_turn(|game, lp| {
+            game.build_registries();
+            prepare_end_exit(game, lp, true);
+            run_as_player(
+                game,
+                lp,
+                role,
+                "setblock 3 64 5 minecraft:end_gateway{Age:200L,exit_portal:[I;40,64,40],ExactTeleport:1b}",
+            );
+            game.guest_server_tick(lp, CONN, true);
+            run_as_player(game, lp, role, "setblock 3 64 5 minecraft:air");
+            let before = view(game, |body| body.body.position());
+            assert_eq!(game.guest_portal_cooldown(CONN), 0);
+            game.handle_server_portal(lp, CONN);
+            assert_eq!(view(game, |body| body.body.position()), before);
+            assert!(game.server.server_trips.is_empty());
+            assert!(game.guest_portal_cooldown(CONN) > 0);
+        });
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn an_end_gateway_jump_within_the_level_is_not_heard_on_any_server() {

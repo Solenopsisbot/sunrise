@@ -931,11 +931,15 @@ impl crate::game::ClientGame<'_> {
         let ultrawarm = self.dimension_type(lp).water_evaporates;
         // Whether the picks ask for the mod block parts' `animate_tick`.
         let parts = self.mod_animate_parts();
-        let block = self
-            .common
-            .eye_position(&lp.common)
-            .map(|e| e.map(|v| v.floor() as i32));
-        let mut sampling = block.map(AnimateSampling::new);
+        // Minecraft.tick: the player's own block position (its feet), not its eyes or the camera.
+        let feet = lp.common.pl.player.as_ref().map(|p| {
+            [
+                p.position.x.floor() as i32,
+                p.position.y.floor() as i32,
+                p.position.z.floor() as i32,
+            ]
+        });
+        let mut sampling = feet.map(AnimateSampling::new);
         let sea_level = self.weather_sea_level(lp);
         let biome_zoom = self.client.streaming.biome_zoom;
         loop {
@@ -1109,9 +1113,11 @@ impl crate::game::ClientGame<'_> {
                     self.block_provider_options(lp, *ty, state, at.map(|x| x.floor() as i32))
                 })
             }
-            PersistentOptions::Item(tag) => sunrise_items::item_nbt::item_from_nbt(tag)
-                .filter(|stack| self.items().get(&stack.item).is_some())
-                .map(|stack| self.item_particle(lp, &stack)),
+            PersistentOptions::Item(tag) => {
+                sunrise_items::item_nbt::item_from_nbt(tag, self.common.res.items())
+                    .filter(|stack| self.items().get(&stack.item).is_some())
+                    .map(|stack| self.item_particle(lp, &stack))
+            }
             PersistentOptions::ElderGuardian => {
                 self.client.particles.0.elder_guardian();
                 return;
@@ -1218,6 +1224,7 @@ impl crate::game::ClientGame<'_> {
                 (false, None) => self.play_audio(lp, name, Some(at), volume, pitch),
             }
         }
+        self.play_queued_player_sounds(lp);
     }
 
     /// The ticks the frame shows (animated textures, the HUD, a shader pack's clock): the

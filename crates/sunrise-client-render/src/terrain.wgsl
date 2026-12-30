@@ -532,7 +532,11 @@ fn terrain_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f3
         }
     }
     let block = max(f32(light.y), dynamic_block_light(pos));
-    out.color = vec4(color.rgb, 1.0) * sample_lightmap(f32(light.x) / 16.0, block / 16.0);
+    // Bit 15 of `layer` marks opaque quads in solid passes (which ignore `out.color.a`) and
+    // vertex-alpha mod quads (`VERTEX_ALPHA_LAYER`) in translucent passes; vanilla translucent
+    // quads leave bit 15 clear so fluid-face flags in `color.a` stay out of opacity.
+    let alpha = select(1.0, color.a, (layer & 0x8000u) != 0u);
+    out.color = vec4(color.rgb, alpha) * sample_lightmap(f32(light.x) / 16.0, block / 16.0);
     out.scene = vec2(block / 16.0, f32(light.x) / 16.0);
     if globals.colored_count.x > 0u {
         out.color = vec4(min(out.color.rgb + color.rgb * native_colored_light(pos), vec3(1.0)), out.color.a);
@@ -654,7 +658,7 @@ fn solid_finish_at(in: TerrainOut, texel: vec4<f32>, color: vec4<f32>, du: vec2<
 // behind it, light sources included, alone.
 @fragment fn fs_translucent_mark(wire: TerrainWire) -> @location(0) vec4<f32> {
     let in = from_wire(wire);
-    if sprite(in.uv, in.layer & 0x7fffu).a < 0.6 { discard; }
+    if sprite(in.uv, in.layer & 0x7fffu).a * in.color.a < 0.6 { discard; }
     return vec4(0.0, 0.0, 0.0, 1.0);
 }
 // Translucent faces fade toward the fog colour.

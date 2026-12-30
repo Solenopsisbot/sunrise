@@ -118,6 +118,8 @@ pub struct Clicks {
     /// `isQuickCrafting` with `quickCraftingButton`.
     quick_crafting: Option<Button>,
     skip_next_release: bool,
+    /// `doubleclick`: the last press was a double click on its slot.
+    double_click: bool,
 }
 
 impl Default for Clicks {
@@ -129,6 +131,7 @@ impl Default for Clicks {
             // right-click opens it on the server's answer) is not a click on
             // the slot now under the pointer.
             skip_next_release: true,
+            double_click: false,
         }
     }
 }
@@ -151,10 +154,27 @@ impl Clicks {
         self.quick_crafting
     }
 
-    /// A press another screen control handled (such as a book button or
-    /// double click's `PICKUP_ALL`): its release clicks nothing more.
+    /// `mouseClicked`'s `doubleclick`, set by every press that reaches the container.
+    pub fn set_double_click(&mut self, double: bool) {
+        self.double_click = double;
+    }
+
+    /// Whether this release ends a double click, whatever the hand held when it was pressed:
+    /// `mouseReleased` asks this before the drag and `skipNextRelease`, for the left button.
+    pub fn take_double_click(&mut self, button: Button) -> bool {
+        button == Button::Left && std::mem::take(&mut self.double_click)
+    }
+
+    /// The end of `mouseReleased`: no quick craft drag is running. `skipNextRelease` stays.
+    pub fn end_drag(&mut self) {
+        self.quick_crafting = None;
+    }
+
+    /// A press another screen control handled (such as a book button):
+    /// its release clicks nothing more.
     pub fn skip_release(&mut self) {
         self.quick_crafting = None;
+        self.double_click = false;
         self.skip_next_release = true;
     }
 
@@ -167,6 +187,7 @@ impl Clicks {
     /// dead on every screen after it.
     pub fn cancel_drag(&mut self) {
         self.quick_crafting = None;
+        self.double_click = false;
         // A fresh `AbstractContainerScreen` starts with `skipNextRelease`
         // true, so the next release without a press is swallowed.
         self.skip_next_release = true;
@@ -505,6 +526,32 @@ mod tests {
         assert!(double_click(&mut last, Some(4), true, at(200)));
         // Over 250 ms is two clicks, not a double click.
         assert!(!double_click(&mut last, Some(4), true, at(500)));
+    }
+
+    /// `mouseReleased` reads `doubleclick` before `skipNextRelease`: the second press may have
+    /// picked a stack up (empty hand) or started a drag (carried stack), and only the left
+    /// button's release ends it, once.
+    #[test]
+    fn a_double_click_is_the_left_release_whatever_the_press_did() {
+        let slot = Target::Slot(3);
+        for carried_empty in [true, false] {
+            let mut clicks = Clicks::default();
+            clicks.press(&slot, Button::Left, carried_empty, false, false);
+            clicks.set_double_click(true);
+            assert!(!clicks.take_double_click(Button::Right));
+            assert!(clicks.take_double_click(Button::Left));
+            assert!(!clicks.take_double_click(Button::Left));
+            clicks.end_drag();
+            assert!(clicks.quick_crafting().is_none());
+        }
+        // Another control's press and a new screen drop it.
+        let mut clicks = Clicks::default();
+        clicks.set_double_click(true);
+        clicks.skip_release();
+        assert!(!clicks.take_double_click(Button::Left));
+        clicks.set_double_click(true);
+        clicks.cancel_drag();
+        assert!(!clicks.take_double_click(Button::Left));
     }
 
     /// `AbstractContainerScreen.checkHotbarKeyPressed`:

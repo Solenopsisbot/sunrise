@@ -1,7 +1,8 @@
 //! Engine trading values and payment operations.
 use crate::items::{ItemStack, Items};
 /// An `ItemCost`: item, count and the required exact component subset,
-/// kept as the stack's component patch.
+/// kept as the stack's component patch and as it is written: a component equal to the item's own is still
+/// asked of the payment. [`MerchantOffer::cost_a`] and [`MerchantOffer::cost_b`] are the stacks to show.
 #[derive(Clone, Debug, PartialEq)]
 // exhaustive: the game builds it with a literal; mods only read it
 pub struct ItemCost {
@@ -52,13 +53,15 @@ impl MerchantOffer {
         )
     }
     pub fn cost_a(&self, items: &Items) -> ItemStack {
-        ItemStack {
-            count: self.cost_a_count(items),
-            ..self.base_cost_a.stack.clone()
-        }
+        let mut stack = self.base_cost_a.stack.clone();
+        stack.count = self.cost_a_count(items);
+        stack.settle(items);
+        stack
     }
-    pub fn cost_b(&self) -> Option<ItemStack> {
-        self.cost_b.as_ref().map(|c| c.stack.clone())
+    pub fn cost_b(&self, items: &Items) -> Option<ItemStack> {
+        let mut stack = self.cost_b.as_ref()?.stack.clone();
+        stack.settle(items);
+        Some(stack)
     }
     pub fn out_of_stock(&self) -> bool {
         self.uses >= self.max_uses

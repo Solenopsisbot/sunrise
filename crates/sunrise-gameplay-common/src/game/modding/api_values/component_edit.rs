@@ -8,6 +8,7 @@ use crate::game::native_equipment_read::with_equipment_view;
 use mod_api::__private::game::{ComponentEdit, ItemComponentEdits, edit_item_components};
 use mod_api::{ItemComponentEditor, ItemPlaceEditError, StackWriteError};
 use sunrise_core::nbt::{Compound, JavaString, Tag};
+use sunrise_items::items::StackDefaults;
 use sunrise_sim::mobs::finalize::EquipmentRead;
 
 const DAMAGE: &str = "minecraft:damage";
@@ -21,6 +22,7 @@ pub struct GearEdits {
 }
 
 pub struct PreparedComponentEdit {
+    defaults: StackDefaults,
     fields: EngineStack,
     edits: ItemComponentEdits,
 }
@@ -29,6 +31,7 @@ impl PreparedComponentEdit {
     /// Write only admitted fields named by the pruned batch, not validation-only overrides.
     pub fn apply(self, resident: &mut EngineStack) {
         resident.apply_component_fields_from(self.fields, self.edits.names());
+        self.defaults.settle(resident);
     }
 }
 
@@ -134,7 +137,15 @@ pub fn prepare_component_edit(
         enchantments: edits.component(ENCHANTMENTS).is_some(),
         trim: edits.component(TRIM).is_some(),
     };
-    Ok(Some((PreparedComponentEdit { fields, edits }, gear)))
+    let defaults = items.stack_defaults();
+    Ok(Some((
+        PreparedComponentEdit {
+            defaults,
+            fields,
+            edits,
+        },
+        gear,
+    )))
 }
 
 #[cfg(test)]
@@ -177,6 +188,28 @@ mod tests {
             zero,
             Err(ItemPlaceEditError::Stack(StackWriteError::InvalidMaximum))
         ));
+    }
+
+    #[test]
+    fn an_edit_to_the_items_own_value_leaves_no_patch() {
+        let items = crate::game::api_values::stack_limit_tests::catalog();
+        let plain = EngineStack::new("minecraft:iron_sword", 1);
+        let mut resident = plain.clone();
+        for (most, same) in [(11, false), (10, true)] {
+            let edit = [(JavaString::from("minecraft:max_damage"), Tag::Int(most))];
+            let (prepared, _) =
+                prepare_component_edit(EquipmentRead::resident(&resident), &items, &mut |editor| {
+                    editor.apply_components(&edit.clone().into()).unwrap();
+                })
+                .unwrap()
+                .expect("the edit is staged");
+            prepared.apply(&mut resident);
+            assert_eq!(
+                resident.same_item_same_components(&plain),
+                same,
+                "{resident:?}"
+            );
+        }
     }
 
     #[test]

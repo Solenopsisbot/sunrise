@@ -58,7 +58,6 @@ impl MobTarget<'_> {
     fn get_mut<'b>(
         &'b mut self,
         lp: &'b mut crate::game::server_side::ServerTurn,
-        _game: &'b mut crate::game::ServerGame<'_>,
     ) -> Option<&'b mut Mob> {
         match self {
             Self::Resident(key) => {
@@ -118,7 +117,7 @@ impl crate::game::ServerGame<'_> {
             return;
         };
         let Some((expected_gen, mob_id, goal_sel_gen, target_sel_gen)) =
-            target.get_mut(lp, self).and_then(|mob| {
+            target.get_mut(lp).and_then(|mob| {
                 let expected_gen = mob.staged_parts.pending_goals.take()?;
                 Some((
                     expected_gen,
@@ -146,7 +145,7 @@ impl crate::game::ServerGame<'_> {
             if !game.is_logical_server() {
                 return Err(());
             }
-            let Some(mob) = target.get_mut(lp, game) else {
+            let Some(mob) = target.get_mut(lp) else {
                 return Ok(());
             };
             if mob.staged_parts.goal_generation != expected_gen
@@ -156,7 +155,22 @@ impl crate::game::ServerGame<'_> {
                 return Ok(());
             }
             if let Some(buffer) = staged.take() {
-                buffer.apply_to(&mut mob.ai.goals, &mut mob.ai.targets);
+                let species = mob.species();
+                let navigation = mob.ai.nav.kind;
+                let enables_float =
+                    buffer.apply_to(&mut mob.ai.goals, &mut mob.ai.targets, |spec| {
+                        game.boxed_goal(species, navigation, spec)
+                    });
+                if enables_float
+                    && matches!(
+                        navigation,
+                        sunrise_sim::mobs::nav::NavKind::Ground
+                            | sunrise_sim::mobs::nav::NavKind::WallClimber
+                            | sunrise_sim::mobs::nav::NavKind::Flying
+                    )
+                {
+                    mob.ai.nav.can_float = true;
+                }
             }
             Ok::<(), ()>(())
         });
@@ -170,7 +184,7 @@ impl crate::game::ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
         target: &mut MobTarget<'_>,
     ) {
-        let Some((behavior_target, mob_id)) = target.get_mut(lp, self).and_then(|mob| {
+        let Some((behavior_target, mob_id)) = target.get_mut(lp).and_then(|mob| {
             let behavior_target = mob.staged_parts.pending_behaviors.take()?;
             Some((behavior_target, mob.kind.id.clone()))
         }) else {
@@ -192,7 +206,7 @@ impl crate::game::ServerGame<'_> {
             if !game.is_logical_server() {
                 return Err(());
             }
-            let Some(mob) = target.get_mut(lp, game) else {
+            let Some(mob) = target.get_mut(lp) else {
                 return Ok(());
             };
             if let Some(buffer) = staged.take() {

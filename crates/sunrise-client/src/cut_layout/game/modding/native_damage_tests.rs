@@ -1167,7 +1167,7 @@ fn splash_water_finishes_a_lethal_hit_before_the_next_target() {
                 game.admit_new_mob(lp, second_base, ColdBase::new(), second);
                 let water =
                     ItemStack::new("minecraft:splash_potion", 1).with_potion("minecraft:water");
-                game.affect_entities_around(lp, &water, Vec3::ZERO, false);
+                game.affect_entities_around(lp, &water, Vec3::ZERO, false, None);
                 assert_eq!(
                     *trace.heard.lock().unwrap(),
                     [
@@ -1933,7 +1933,7 @@ fn borrowed_mod_effect_posts_before_the_next_action() {
         assert_eq!(pig.health, 4.0, "revived to 5, lost 2, healed once for 1");
         assert_eq!(
             sunrise_gameplay_common::game::creatures::source_damage_type(
-                pig.last_damage.unwrap().0
+                pig.last_damage.unwrap().damage
             ),
             "minecraft:indirect_magic"
         );

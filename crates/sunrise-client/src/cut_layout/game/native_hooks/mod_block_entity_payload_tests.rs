@@ -15,7 +15,7 @@ fn replacing_mod_block_entity_payload_keeps_its_type_and_saved_identity() {
     assert_ne!(machine.revision(), made);
     let entity = BlockEntity::Mod(Box::new(machine));
     let saved = block_entity_encode::encode(pos, &entity, "minecraft:stone", &Default::default());
-    let (saved_pos, loaded) = decode_block_entity(&saved).unwrap();
+    let (saved_pos, loaded) = decode_block_entity(&saved, &Default::default()).unwrap();
     assert_eq!(saved_pos, pos);
     assert_eq!(loaded.id(), "test:machine");
 }

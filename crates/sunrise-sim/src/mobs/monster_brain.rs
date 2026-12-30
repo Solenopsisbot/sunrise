@@ -292,7 +292,8 @@ pub fn nearest_players(m: &Mob) -> Vec<Who> {
 /// `HURT_BY`'s damage source entity, if a living one.
 fn hurt_by_entity(m: &Mob, w: &MobWorld) -> Option<Who> {
     let t = brain(m)?.mem.hurt_by.value()?;
-    let (d, at) = m.last_damage?;
+    let blow = m.last_damage?;
+    let (d, at) = (blow.damage, blow.tick);
     if at != t {
         return None;
     }
@@ -344,9 +345,8 @@ fn sense_hurt(m: &mut Mob, base: &EntityBase, w: &MobWorld) {
     let age = i64::from(base.tick_count);
     let last = m
         .last_damage
-        .as_ref()
-        .filter(|(_, t)| age - t <= 40)
-        .map(|(d, t)| (d.attacker, *t));
+        .filter(|hit| age - hit.tick <= 40)
+        .map(|hit| (hit.damage.attacker, hit.tick));
     let mm = mem(m);
     if let Some((by, t)) = last {
         mm.hurt_by.set(t);
@@ -384,7 +384,7 @@ fn can_attack(m: &Mob, w: &MobWorld, who: Who) -> bool {
         Who::Mob(id) => {
             let Some(s) = w.seen(id) else { return false };
             s.alive
-                && !s.playing_dead
+                && s.seen_as_enemy()
                 && (m.species() != Species::Breeze || s.species == Species::IronGolem)
         }
     }

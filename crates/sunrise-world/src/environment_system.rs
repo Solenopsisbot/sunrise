@@ -245,6 +245,9 @@ impl Builder {
             .into_iter()
             .filter_map(|(id, (attribute, layers))| {
                 let mut base = attribute.default_value()?;
+                let has_non_weather_layer = layers
+                    .iter()
+                    .any(|layer| !matches!(layer, Layer::Weather { .. }));
                 let mut layers = layers.into_iter().peekable();
                 // A pack's dynamic entry changes with the frame: it stays a layer.
                 while let Some(Layer::Constant(entry)) = layers.peek()
@@ -264,6 +267,7 @@ impl Builder {
                         base,
                         layers,
                         positional,
+                        has_non_weather_layer,
                     },
                 ))
             })
@@ -277,6 +281,7 @@ struct Sampler {
     base: Value,
     layers: Vec<Layer>,
     positional: bool,
+    has_non_weather_layer: bool,
 }
 
 impl Sampler {
@@ -352,6 +357,14 @@ pub struct System {
 }
 
 impl System {
+    /// Whether an attribute has a dimension, biome, timeline, or other non-weather source layer.
+    /// Weather-only layers do not establish the sky body's attributes.
+    pub fn has_non_weather_layer(&self, attribute: &Attribute) -> bool {
+        self.samplers
+            .get(attribute.id)
+            .is_some_and(|sampler| sampler.has_non_weather_layer)
+    }
+
     /// `getValue(attribute, pos, biomeInterpolator)`: the default when no layer has the
     /// attribute (or its type isn't ported).
     pub fn value(&self, attribute: &Attribute, conditions: &Conditions) -> Option<Value> {

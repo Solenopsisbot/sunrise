@@ -88,10 +88,11 @@ impl Menu {
                 let refuses = if self.state.slots[dest].role == Role::Hidden {
                     true
                 } else if let Some(id) = self.registry_id() {
+                    let item_max = Self::max_stack(env, stack);
                     let own = (
                         self.state.slots[dest].role != Role::ModResult,
                         true,
-                        CONTAINER_MAX,
+                        container_max(item_max),
                     );
                     !slot_context::apply_menu_slot_rules(
                         env.slot_rules,
@@ -100,7 +101,7 @@ impl Menu {
                         stack,
                         self.slot_context(env, dest),
                         own,
-                        Self::max_stack(env, stack),
+                        item_max,
                     )
                     .0
                 } else {

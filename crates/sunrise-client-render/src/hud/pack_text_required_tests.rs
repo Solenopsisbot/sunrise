@@ -62,9 +62,7 @@ fn resources(files: &[(String, String)]) -> ResourceSource {
     )
 }
 
-/// The atlas's load of the packs at `root` over the game's `defaults`: the required pipeline
-/// that fails it, else whether each drawn program loaded (the GUI's, the world's and the
-/// see-through text, the block outline, the sky, the stars, the lightmap).
+/// The atlas's load of the packs at `root` over `defaults`: the pipeline that fails it, else the drawn programs loaded.
 fn load(
     root: &[(String, String)],
     defaults: &[(String, String)],
@@ -79,7 +77,7 @@ fn load(
         atlas.lines_shader.is_some(),
         atlas.sky_shader.is_some(),
         atlas.stars_shader.is_some(),
-        atlas.lightmap_shader.is_some(),
+        atlas.lightmap_origin == ShaderOrigin::Pack,
     ])
 }
 

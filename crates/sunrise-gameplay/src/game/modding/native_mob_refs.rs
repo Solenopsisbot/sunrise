@@ -114,6 +114,12 @@ impl crate::game::ServerGame<'_> {
                 })?;
             self.living(lp, entity)
         });
+        if let Some(target) = target
+            && let Some(Target::Mob(named)) = self.native_entity_target(lp, target.entity())
+            && let Some(body) = mob_body_mut(lp, id)
+        {
+            sunrise_sim::mobs::name_loaded_target(body, named);
+        }
         let target = target.filter(|target| {
             let Some(kind) = self.native_entity_target(lp, target.entity()) else {
                 return false;

@@ -12,7 +12,7 @@
 use super::{Env, GRID, Kind, MAIN, Menu, PLAYER, RESULT, tidy};
 use crate::{
     crafting::{Ingredient, Placement},
-    items::ItemStack,
+    items::{ItemStack, Items},
 };
 #[cfg(test)]
 use std::sync::Arc;
@@ -539,7 +539,7 @@ impl Menu {
         for &s in slots {
             let slot = self.state.slots[s];
             if let Some(mut stack) = self.state.containers[slot.container][slot.index].take() {
-                self.place_back(env, &mut stack);
+                self.place_back(env.items, &mut stack, |_, _| {});
             }
         }
     }
@@ -554,13 +554,22 @@ impl Menu {
         }
     }
 
-    /// `Inventory.placeItemBackInInventory`.
-    pub(super) fn place_back(&mut self, env: &Env, stack: &mut ItemStack) {
+    /// `Inventory.placeItemBackInInventory`; `placed` sees each inventory slot as it is filled.
+    pub fn place_back(
+        &mut self,
+        items: &Items,
+        stack: &mut ItemStack,
+        mut placed: impl FnMut(usize, Option<&ItemStack>),
+    ) {
         self.touch();
         while stack.count > 0 {
-            let slot = self
-                .slot_with_space(env, stack)
-                .or_else(|| super::free_slot(&self.state.containers[PLAYER][..36]));
+            let slot = super::slot_with_space(
+                &self.state.containers[PLAYER],
+                self.state.selected,
+                items,
+                stack,
+            )
+            .or_else(|| super::free_slot(&self.state.containers[PLAYER][..36]));
             let Some(slot) = slot else {
                 let dropped = std::mem::replace(
                     stack,
@@ -569,25 +578,26 @@ impl Menu {
                         ..stack.clone()
                     },
                 );
-                self.drop_stack(&dropped, env.items);
+                self.drop_stack(&dropped, items);
                 break;
             };
             let have = self.state.containers[PLAYER][slot]
                 .as_ref()
                 .map_or(0, |s| s.count);
-            let space = Self::max_stack(env, stack).saturating_sub(have);
+            let space = super::item_max_stack(items, stack).saturating_sub(have);
             let mut part = stack.split_off(space);
-            self.inventory_add_at(env, slot, &mut part);
+            self.inventory_add_at(items, slot, &mut part);
+            placed(slot, self.state.containers[PLAYER][slot].as_ref());
         }
     }
 
     /// `Inventory.add(slot, stack)`.
-    fn inventory_add_at(&mut self, env: &Env, slot: usize, stack: &mut ItemStack) {
+    fn inventory_add_at(&mut self, items: &Items, slot: usize, stack: &mut ItemStack) {
         self.touch();
         if stack.count == 0 {
             return;
         }
-        if Self::damageable(env, stack) && stack.damage > 0 {
+        if items.get(&stack.item).is_some_and(|i| i.max_damage > 0) && stack.damage > 0 {
             self.state.containers[PLAYER][slot] = Some(stack.clone());
             stack.count = 0;
             return;
@@ -599,7 +609,7 @@ impl Menu {
                 count: 0,
                 ..stack.clone()
             });
-            let room = Self::max_stack(env, cell).saturating_sub(cell.count);
+            let room = super::item_max_stack(items, cell).saturating_sub(cell.count);
             let add = stack.count.min(room);
             cell.count += add;
             stack.count -= add;

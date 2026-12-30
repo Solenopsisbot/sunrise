@@ -114,7 +114,7 @@ mod tests {
                 .lv
                 .world
                 .block_entities
-                .insert((1, 64, 1), BlockEntity::Sign(sign));
+                .insert((1, 64, 1), BlockEntity::Sign(Box::new(sign)));
 
             let dir = std::env::temp_dir().join(format!("hz-privacy-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);

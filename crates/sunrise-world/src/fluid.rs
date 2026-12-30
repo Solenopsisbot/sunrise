@@ -218,6 +218,13 @@ impl FluidKind {
             Self::ModFlowing(fluid) => &fluid.get().flowing_id,
         }
     }
+    /// The id a mod declared this fluid with for both source and flowing forms (the `FluidPart` key), or `None` for vanilla fluids and empty cells.
+    pub fn declared_mod_fluid(self) -> Option<&'static str> {
+        match self {
+            Self::Mod(fluid) | Self::ModFlowing(fluid) => Some(&fluid.get().id),
+            Self::Empty | Self::FlowingWater | Self::Water | Self::FlowingLava | Self::Lava => None,
+        }
+    }
     /// Vanilla's five first; the mod-fluid table is locked only on a miss.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::vanilla_named(name).or_else(|| Self::mod_named_in(&mod_fluid_table(), name))

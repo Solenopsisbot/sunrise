@@ -15,12 +15,25 @@ impl ServerGame<'_> {
         lp: &crate::game::server_side::ServerTurn,
         pos: BlockPos,
     ) -> bool {
+        self.may_interact_under(lp, lp.pl.action.spawn_protection, pos)
+    }
+    /// `ServerLevel.mayInteract` in the level in place for a player whose
+    /// spawn protection radius is `spawn_protection` (`spawn_protection_for`:
+    /// None for an operator, the integrated server's players and a radius of
+    /// 0): false outside the world border or within the radius of the world
+    /// spawn in the Overworld.
+    pub(in crate::game) fn may_interact_under(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        spawn_protection: Option<i32>,
+        pos: BlockPos,
+    ) -> bool {
         lp.common
             .lv
             .border
             .geometry()
             .is_within_bounds(f64::from(pos.x), f64::from(pos.z), 0.0)
-            && !lp.pl.action.spawn_protection.is_some_and(|radius| {
+            && !spawn_protection.is_some_and(|radius| {
                 self.common
                     .spawn_protects(radius, lp.common.lv.dim().id(), [pos.x, pos.y, pos.z])
             })

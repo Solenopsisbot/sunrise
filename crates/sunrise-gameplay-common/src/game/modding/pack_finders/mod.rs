@@ -6,7 +6,7 @@ pub use mod_api::{
     PackSource, PackType,
 };
 pub use sunrise_assets::resource_source::{ResourceSource, stays_inside};
-use sunrise_level::datapack::DataPack;
+use sunrise_level::datapack::{DataPack, IncompleteDiscovery};
 pub use sunrise_level::pack_meta::{
     PackInfo, PackMeta, PackSource as ScreenSource, Position, Source, pack_meta_from, read_meta,
 };
@@ -192,7 +192,7 @@ pub fn data_repository(
     world: &std::path::Path,
     resources: &std::path::Path,
     additional: &[std::sync::Arc<DataPack>],
-) -> Vec<DataPack> {
+) -> Result<Vec<DataPack>, IncompleteDiscovery> {
     data_repository_in(&world.join("datapacks"), resources, additional)
 }
 
@@ -201,9 +201,16 @@ pub fn data_repository_in(
     folder: &std::path::Path,
     resources: &std::path::Path,
     additional: &[std::sync::Arc<DataPack>],
-) -> Vec<DataPack> {
-    let mut packs = sunrise_level::datapack::discover_folder_with_features(folder, resources);
-    packs.extend(additional.iter().map(|pack| (**pack).clone()));
-    packs.sort_by(|a, b| sunrise_level::datapack::compare_ids(&a.id, &b.id));
-    packs
+) -> Result<Vec<DataPack>, IncompleteDiscovery> {
+    let with_additional = |mut packs: Vec<DataPack>| {
+        packs.extend(additional.iter().map(|pack| (**pack).clone()));
+        packs.sort_by(|a, b| sunrise_level::datapack::compare_ids(&a.id, &b.id));
+        packs
+    };
+    sunrise_level::datapack::discover_folder_with_features(folder, resources)
+        .map(with_additional)
+        .map_err(|incomplete| IncompleteDiscovery {
+            packs: with_additional(incomplete.packs),
+            errors: incomplete.errors,
+        })
 }

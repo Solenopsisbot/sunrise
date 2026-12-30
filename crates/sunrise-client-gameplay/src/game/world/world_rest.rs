@@ -99,6 +99,7 @@ impl RestPresentation for ClientRestPresentation<'_> {
     ) -> Self::ClientTables {
         let root = resource_root.prepared();
         let registry = assets.registry;
+        let block_tags = &assets.block_tags;
         let facts = resources.facts();
         let biomes = resources.biomes();
         let builtin = &self.builtin;
@@ -117,7 +118,7 @@ impl RestPresentation for ClientRestPresentation<'_> {
             renderer.add_mod_signs(facts, registry);
             Ok(renderer)
         };
-        let load_animate = move || load_animate_tables(root, registry, biomes);
+        let load_animate = move || load_animate_tables(root, registry, biomes, block_tags);
 
         if let Some(scope) = scope {
             let block_entity_render = named_scope(scope, "block_entity_render", move || {

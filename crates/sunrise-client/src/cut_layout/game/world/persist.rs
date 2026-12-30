@@ -19,6 +19,9 @@ mod anger_tests;
 #[path = "persist/lookup_order_tests.rs"]
 pub(crate) mod lookup_order_tests;
 
+#[cfg(test)]
+#[path = "persist/peaceful_load_tests.rs"]
+mod peaceful_load_tests;
 #[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "persist/tests.rs"]
 pub(crate) mod tests;
@@ -602,7 +605,8 @@ mod item_display_saved_transform_tests {
         assert_eq!([o.yaw, o.pitch], [12.5, -20.0]);
         let id = o.id;
         let saved = game.command_target_nbt(lp, Target::Other(id)).unwrap();
-        let stack = sunrise_sim::save::item_from_nbt(saved.get("item").unwrap()).unwrap();
+        let stack =
+            sunrise_sim::save::item_from_nbt_as_written(saved.get("item").unwrap()).unwrap();
         assert_eq!(&*stack.item, "minecraft:diamond");
         assert_eq!(stack.count, 2);
         assert_eq!(
@@ -1451,8 +1455,8 @@ mod mob_inventory_merge_tests {
             m.extra.inventory.clone()
         };
         stacks
-            .iter()
-            .map(|s| {
+            .stacks()
+            .map(|(_, s)| {
                 let saved = sunrise_sim::save::item_to_nbt(s, &Default::default());
                 let data = match saved
                     .get("components")
@@ -1482,7 +1486,7 @@ mod mob_inventory_merge_tests {
             return Vec::new();
         };
         list.iter()
-            .filter_map(sunrise_sim::save::item_from_nbt)
+            .filter_map(sunrise_sim::save::item_from_nbt_as_written)
             .map(|s| {
                 let saved = sunrise_sim::save::item_to_nbt(&s, &Default::default());
                 let data = match saved
@@ -1588,7 +1592,10 @@ mod mob_inventory_merge_tests {
             }
             // The model is what saves: a change to it shows in the next save.
             let i = mob(game, lp, 1);
-            lp.common.lv.bodies.mobs.get_mut(i).unwrap().extra.inventory[0].count = 7;
+            let held = &mut lp.common.lv.bodies.mobs.get_mut(i).unwrap().extra.inventory;
+            let mut seven = held.get(0).unwrap().clone();
+            seven.count = 7;
+            held.set(0, Some(seven));
             if saved(game, lp, i) != vec![s("stone", 7, None)] {
                 failures.push(format!("piglin mutation: saved {:?}", saved(game, lp, i)));
             }

@@ -1,0 +1,4 @@
+sunrise-gameplay game::server_side::commands_server::terrain_cmds::loot_replace_tests::loot_replace_block_names_the_missing_slot_number lib daily resources
+sunrise-gameplay game::server_side::commands_server::terrain_cmds::loot_replace_tests::loot_replace_block_takes_a_slot_by_its_number lib daily resources
+sunrise-gameplay game::server_side::commands_server::terrain_cmds::loot_replace_tests::loot_replace_entity_counts_on_by_slot_number lib daily resources
+sunrise-gameplay game::server_side::commands_server::terrain_cmds::loot_replace_tests::loot_replace_entity_skips_a_slot_the_entity_lacks lib daily resources

@@ -142,6 +142,20 @@ pub fn scan_entity_fluids(
     fluids: &FluidResources,
     context: &LoopContext,
 ) -> Fluids {
+    scan_entity_fluids_found(bounds, position, eye_y, velocity, world, fluids, context).0
+}
+
+/// [`scan_entity_fluids`], and whether the scan met a fluid: one that met none read only `bounds`
+/// and the blocks, and left `velocity` alone.
+pub fn scan_entity_fluids_found(
+    bounds: Aabb,
+    position: Vec3,
+    eye_y: f64,
+    velocity: &mut Vec3,
+    world: &World,
+    fluids: &FluidResources,
+    context: &LoopContext,
+) -> (Fluids, bool) {
     let mut interaction = EntityFluidInteraction::new([WATER, LAVA]);
     let mut scene = EntityFluidWorld {
         bounds,
@@ -152,11 +166,10 @@ pub fn scan_entity_fluids(
         fluids,
         context,
     };
-    if interaction
-        .update(&mut scene, false, fluid_query_budget(bounds))
-        .is_err()
-    {
-        return Fluids::default();
+    match interaction.update(&mut scene, false, fluid_query_budget(bounds)) {
+        Ok(true) => {}
+        Ok(false) => return (Fluids::default(), false),
+        Err(_) => return (Fluids::default(), true),
     }
     let water_height = interaction.fluid_height(&scene, WATER);
     let lava_height = interaction.fluid_height(&scene, LAVA);
@@ -174,15 +187,18 @@ pub fn scan_entity_fluids(
             0.0023333333333333335
         },
     );
-    Fluids {
-        water: water_height,
-        lava: lava_height,
-        in_water: water_height > 0.0,
-        in_lava: lava_height > 0.0,
-        eye_in_water,
-        eye_in_lava,
-        ..Fluids::default()
-    }
+    (
+        Fluids {
+            water: water_height,
+            lava: lava_height,
+            in_water: water_height > 0.0,
+            in_lava: lava_height > 0.0,
+            eye_in_water,
+            eye_in_lava,
+            ..Fluids::default()
+        },
+        true,
+    )
 }
 impl ItemEntity {
     /// `Entity.getEyeY` of an item, sampled by `EntityFluidInteraction.update`.

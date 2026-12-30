@@ -31,6 +31,7 @@ pub(in crate::game) fn leave_fullscreen_after(
 
 #[cfg(feature = "client")]
 pub fn run_event_loop(mut game: crate::game::ClientGame<'_>) -> Result<()> {
+    super::event_loop::require_display_server(game.options.headless)?;
     // Minecraft.onGameLoadFinished: a start that made it this far is clean.
     if is_client_start(&game.options) && game.options.headless {
         game.client.settings.file.set(
@@ -92,6 +93,8 @@ pub struct Loading {
     pub options: Option<Options>,
     pub vanilla_root: PathBuf,
     pub pack_error: Option<String>,
+    /// Where a refused pipeline's rollback stands.
+    pub rollback: Rollback,
     pub started: Instant,
     pub panorama_rotation: sunrise_client::gfx::panorama::Rotation,
     pub progress: Progress,
@@ -125,6 +128,10 @@ impl Loading {
     /// the title is on the screen holds the title back by that build. Wait for
     /// one title frame first, unless a world is waiting to open.
     pub fn ready_for_handoff(&self) -> bool {
+        // An aborted recovery's generation never hands over: a world picked after it waits for a new load.
+        if self.rollback == Rollback::Aborted {
+            return false;
+        }
         self.title_drawn
             || self.menu.pending.is_some()
             || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT)
@@ -372,19 +379,8 @@ impl Loading {
         }
     }
     #[cfg(feature = "client")]
-    pub(in crate::game::client_side) fn finish(
-        &mut self,
-        mut loaded: Loaded,
-    ) -> Result<Option<crate::game::ClientGame<'static>>> {
+    pub(in crate::game::client_side) fn finish(&mut self, mut loaded: Loaded) -> Result<Handoff> {
         let handoff_at = Instant::now();
-        let mut options = self.options.take().ok_or("loading already finished")?;
-        options.resources = loaded.root.clone();
-        // StartupMenu owns world selection until it can hand it to Game.
-        options.world = None;
-        options.server = None;
-        let gui = self.gui.take().ok_or("missing menu bundle")?;
-        let client_pack = loaded.client_pack.ok_or("missing client pack")?;
-        let client_res = loaded.client_res.ok_or("missing client resource slot")?;
         let window = self.window.clone().ok_or("window closed")?;
         // Keep the loader's device and swap in the real textures in one step.
         if let Some(renderer) = &mut self.renderer {
@@ -392,17 +388,20 @@ impl Loading {
         }
         let renderer_at = Instant::now();
         let mut pick_hdr = shader_packs::PickHdr::default();
+        let options = self.options.as_ref().ok_or("loading already finished")?;
+        let gui = self.gui.as_ref().ok_or("missing menu bundle")?;
+        let client_pack = loaded.client_pack.as_ref().ok_or("missing client pack")?;
         let (renderer, required) = startup::time("renderer.world", || {
             build_renderer(
                 window.clone(),
                 options.offscreen,
-                &client_pack,
-                &gui,
+                client_pack,
+                gui,
                 self.renderer.as_ref().map_or(
                     sunrise_client::gfx::RendererDevice::New,
                     sunrise_client::gfx::RendererDevice::Reuse,
                 ),
-                loaded.renderer_cpu,
+                loaded.renderer_cpu.take(),
                 self.settings.sunrise.api,
                 self.settings.sunrise.translucent_batching,
                 self.settings.vsync,
@@ -415,10 +414,24 @@ impl Loading {
                 self.settings.texture_atlas_settings(),
             )
         })?;
+        if let Err(error) = required {
+            drop(renderer);
+            let handoff = self.roll_back_packs(error)?;
+            self.loaded = Some(Ok(loaded));
+            return Ok(handoff);
+        }
         log::info!(
             "Sunrise: world renderer ready after {} ms",
             self.started.elapsed().as_millis()
         );
+        let mut options = self.options.take().ok_or("loading already finished")?;
+        options.resources = loaded.root.clone();
+        // StartupMenu owns world selection until it can hand it to Game.
+        options.world = None;
+        options.server = None;
+        let gui = self.gui.take().ok_or("missing menu bundle")?;
+        let client_pack = loaded.client_pack.ok_or("missing client pack")?;
+        let client_res = loaded.client_res.ok_or("missing client resource slot")?;
         let renderer_ms = renderer_at.elapsed().as_millis();
         // Audio is created on the main thread, after the core is ready.
         let audio = if !options.execution_role.is_client() {
@@ -460,7 +473,7 @@ impl Loading {
             self.profile_resolver,
         )?
         else {
-            return Ok(None);
+            return Ok(Handoff::Done);
         };
         drop(game_step);
         let game_ms = game_at.elapsed().as_millis();
@@ -470,9 +483,6 @@ impl Loading {
         game.with_here(|game, lp| {
             self.menu.handoff(lp, game);
             game.apply_settings(lp);
-            if let Err(error) = required {
-                game.selection_reload_failed(lp, &error);
-            }
         });
         game.client.previous = Instant::now();
         // Minecraft.onGameLoadFinished: a start that made it this far is clean.
@@ -489,8 +499,100 @@ impl Loading {
             renderer_ms,
             game_ms
         );
-        Ok(Some(game))
+        Ok(Handoff::Game(Box::new(game)))
     }
+    /// `selection_reload_failed`'s rollback before any game exists: drop the packs and load again, or with none fail the start.
+    #[cfg(feature = "client")]
+    fn roll_back_packs(&mut self, error: String) -> Result<Handoff> {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.recreate_surface().map_err(|restore| {
+                format!("{error}; could not restore the loading screen's surface: {restore}")
+            })?;
+        }
+        let recovering = std::mem::take(&mut self.rollback) == Rollback::Recovering;
+        let options = self.options.as_ref().ok_or("loading already finished")?;
+        let mods = startup_menu::loader_mods(options, &self.settings);
+        let roots = packs::startup_root(
+            &self.vanilla_root,
+            &self.settings.resource_packs,
+            &[],
+            &mods,
+        )?;
+        if roots.cleared.is_none() && recovering {
+            self.abort_recovery(&error);
+            return Ok(Handoff::Title);
+        }
+        if roots.cleared.is_none() {
+            return Err(error.into());
+        }
+        log::warn!("Sunrise: resource packs failed to load: {error}");
+        packs::clear_selection(&mut self.settings);
+        self.menu.options.set_resource_pack_selection(&[]);
+        self.pack_error = Some(error);
+        self.menu.reload_packs = true;
+        self.rollback = Rollback::Recovering;
+        Ok(Handoff::Reload)
+    }
+    /// The loader's result: a recovery load the loader refused ends in `abortResourcePackRecovery`; any other waits for the handoff.
+    pub(in crate::game::client_side) fn deliver(
+        &mut self,
+        result: std::result::Result<Loaded, super::resource_loader::LoaderFailure>,
+    ) {
+        // With no menu bundle yet there is no title to go back to: the failure fails the start.
+        if self.rollback == Rollback::Recovering
+            && self.gui.is_some()
+            && let Err(super::resource_loader::LoaderFailure::Other(error)) = &result
+        {
+            self.abort_recovery(error);
+        }
+        self.loaded = Some(result);
+        self.delivered = true;
+    }
+    /// `abortResourcePackRecovery`: the load without the packs failed too, so a fresh title screen shows the toast.
+    fn abort_recovery(&mut self, error: &str) {
+        log::warn!("Sunrise: the resources failed to load again without packs: {error}");
+        self.menu.pending = None;
+        self.open_fresh_title();
+        self.menu.add_or_update_system_toast(
+            crate::game::toast_manager::SystemToastId::PackLoadFailure,
+            crate::game::toast_manager::pack_load_failure(None),
+        );
+        self.pack_error = None;
+        self.rollback = Rollback::Aborted;
+    }
+    /// A world picked on the title after `abortResourcePackRecovery`: the resources load again without the packs, as a recovery.
+    pub(in crate::game::client_side) fn reload_for_a_pick(&mut self) {
+        if self.rollback == Rollback::Aborted && self.menu.pending.is_some() {
+            self.rollback = Rollback::Recovering;
+            self.menu.reload_packs = true;
+        }
+    }
+}
+
+/// What the world handoff came to.
+#[cfg(feature = "client")]
+pub(in crate::game) enum Handoff {
+    /// The game, on the world renderer.
+    Game(Box<crate::game::ClientGame<'static>>),
+    /// A harness ran to its end.
+    Done,
+    /// The world renderer refused a pipeline: the resources load again without the packs.
+    Reload,
+    /// The load without the packs was refused too: the title stays, with the load-failure toast.
+    Title,
+}
+
+/// A refused pipeline's rollback before any game exists.
+#[cfg(feature = "client")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rollback {
+    /// No rollback is under way.
+    #[default]
+    None,
+    /// The packs were dropped and the resources are loading again without them.
+    Recovering,
+    /// That load was refused too: its generation never hands over, and the title waits for a world or a new pack selection.
+    Aborted,
 }
 
 /// The application: the loading screen until the resources are ready, then
@@ -545,8 +647,9 @@ impl ApplicationHandler for App {
                     None => Step::Waiting,
                     Some(Err(e)) => Step::Failed(e),
                     Some(Ok(loaded)) => match loading.finish(loaded) {
-                        Ok(Some(game)) => Step::Ready(Box::new(game)),
-                        Ok(None) => Step::Done,
+                        Ok(Handoff::Game(game)) => Step::Ready(game),
+                        Ok(Handoff::Done) => Step::Done,
+                        Ok(Handoff::Reload | Handoff::Title) => Step::Waiting,
                         Err(e) => Step::Failed(e),
                     },
                 }

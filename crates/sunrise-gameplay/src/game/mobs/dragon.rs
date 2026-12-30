@@ -789,11 +789,11 @@ fn hurt_from_outcome(
     container.record_new_damage(damage);
     // LivingEntity.hurtServer: within the cooldown only what exceeds the last hit.
     let window = d.invulnerable > 10;
-    container.record_should_cause_side_effects(!window);
     let mut dealt = if window {
         if damage <= d.last_hurt {
             return DragonHurt::plain(Hurt::Landed { full: false });
         }
+        container.record_should_cause_side_effects(false);
         container.record_post_attack_invulnerability_ticks(d.invulnerable);
         container.reduce(
             Reduction::Invulnerability,
@@ -827,7 +827,10 @@ fn hurt_from_outcome(
     if !window {
         d.hurt_time = 10;
     }
-    let full = !window;
+    let full = container.should_cause_side_effects();
+    if full {
+        d.hurt_animation_time = 10;
+    }
     if !defer_lethal {
         let lethal = d.health <= 0.0;
         if lethal {
@@ -1588,6 +1591,13 @@ impl crate::game::ServerGame<'_> {
         let Some(c) = lp.common.lv.bodies.crystals.get(key).cloned() else {
             return;
         };
+        let removed = lp
+            .common
+            .lv
+            .store
+            .base(key)
+            .map(sunrise_sim::health::DamageEntity::from);
+        self.score_destroyed_vehicle_once(lp, c.id);
         self.discard_crystal(lp, key);
         crate::game::record_departure!(
             lp.common.lv.dim(),
@@ -1627,11 +1637,13 @@ impl crate::game::ServerGame<'_> {
                 6.0,
                 interaction,
                 false,
-                super::explosion::ExplosionSource::default().with_damage_direct(
-                    c.id,
-                    Some("minecraft:end_crystal"),
-                    sunrise_sim::health::DirectEntity::Other,
-                ),
+                super::explosion::ExplosionSource::default()
+                    .with_removed(removed)
+                    .with_damage_direct(
+                        c.id,
+                        Some("minecraft:end_crystal"),
+                        sunrise_sim::health::DirectEntity::Other,
+                    ),
             );
             lp.pl.combat.0.explosion_direct = None;
             lp.pl.combat.0.explosion_in_water = false;
@@ -2437,15 +2449,17 @@ impl crate::game::ServerGame<'_> {
             // Mob.playHurtSound: the ambient sound clock starts again.
             d.ambient_time = -AMBIENT_INTERVAL;
             let at = [d.position.x, d.position.y, d.position.z];
-            if let Some(s) = base_count_source {
-                d.last_source = Some((
+            let source = if let Some(s) = base_count_source {
+                (
                     s.damage_type,
                     (s.causing != 0).then_some(s.causing),
                     (s.direct != 0).then_some(s.direct),
-                ));
+                )
             } else {
-                d.last_source = Some(("minecraft:generic", None, None));
-            }
+                ("minecraft:generic", None, None)
+            };
+            d.last_source = Some(source);
+            d.pending_damage_events.push(source);
             let pitch = 0.8 + lp.common.lv.world.random.get_mut().next_float() * 0.3;
             self.server_play_sound("minecraft:entity.ender_dragon.hurt", at, 5.0, pitch);
             if kind.is("minecraft:thorns") {
@@ -3130,6 +3144,10 @@ impl crate::game::ServerGame<'_> {
             d.last_hurt_mob = None;
         }
         d.hurt_time = (d.hurt_time - 1).max(0);
+        d.hurt_animation_time = (d.hurt_animation_time - 1).max(0);
+        if self.server.lan.is_none() {
+            d.pending_damage_events.clear();
+        }
         d.invulnerable = (d.invulnerable - 1).max(0);
         for part in &mut d.parts {
             part.1 = part.0;
@@ -3281,9 +3299,12 @@ impl crate::game::ServerGame<'_> {
         }
         // EnderDragon.aiStep assigns the body's angle after flight, before placing parts.
         d.body_yaw = d.yaw;
-        self.common.place_dragon_parts(&mut lp.common);
+        self.common.place_dragon_body_and_wings(&mut lp.common);
         self.sync_dragon_pose(lp);
         self.dragon_contacts(lp);
+        self.common.place_dragon_head_and_tail(&mut lp.common);
+        self.sync_dragon_pose(lp);
+        self.dragon_check_walls(lp);
         // The chunks the dragon passes through re-save their entity lists.
         if let Some(d) = dragon_ref(lp) {
             for p in [d.previous, d.position] {
@@ -3295,7 +3316,7 @@ impl crate::game::ServerGame<'_> {
             }
         }
     }
-    /// Wing knockback, head and neck damage, and breaking blocks in the way.
+    /// `EnderDragon.aiStep`'s `knockBack` by the wings where they are now, then `hurt` by the head and the neck where the last tick left them.
     pub(in crate::game::server_side) fn dragon_contacts(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -3432,7 +3453,6 @@ impl crate::game::ServerGame<'_> {
                 }
             }
         }
-        self.dragon_check_walls(lp);
     }
     /// `Entity.isSilent` of the dragon: its `Silent`, kept with the fields
     /// Sunrise models nowhere (`remember_tags`: `/summon`, a load).
@@ -3661,7 +3681,7 @@ impl crate::game::ServerGame<'_> {
         use sunrise_level::particle_options::ParticleType as T;
         use sunrise_protocol::entity_data::{MOD_PARTICLE_ID, Particle, ParticleData};
         if let Some(name) = &options.mod_particle {
-            let bytes = if let Some((value, _)) = &options.typed_particle {
+            let bytes = if let Some(value) = &options.typed_particle {
                 match mod_api::__private::encode_particle_stream(
                     value,
                     sunrise_protocol::frame::MAX_UNCOMPRESSED,
@@ -4889,6 +4909,12 @@ impl crate::game::ServerGame<'_> {
                 .find(|(_, c)| c.position.distance_squared(p) < 0.01)
                 .map(|(key, c)| (key, c.clone()));
             if let Some((key, c)) = found {
+                let removed = lp
+                    .common
+                    .lv
+                    .store
+                    .base(key)
+                    .map(sunrise_sim::health::DamageEntity::from);
                 self.discard_crystal(lp, key);
                 crate::game::record_departure!(
                     lp.common.lv.dim(),
@@ -4907,6 +4933,7 @@ impl crate::game::ServerGame<'_> {
                     super::explosion::BlockInteraction::Keep,
                     false,
                     super::explosion::ExplosionSource::default()
+                        .with_removed(removed)
                         .with_silence(self.entity_silent(lp, c.id))
                         .with_entity(
                             c.id,
@@ -5329,7 +5356,14 @@ pub(in crate::game) mod tests {
         // An old save has no `equipment` key: the dragon loads empty and saves none.
         let old = d.to_nbt([0; 4], None, &Default::default());
         assert!(old.get("equipment").is_none());
-        let load = |tag| Dragon::from_nbt(tag, random_source::fresh_entity_random()).unwrap();
+        let load = |tag| {
+            Dragon::from_nbt(
+                tag,
+                random_source::fresh_entity_random(),
+                &Default::default(),
+            )
+            .unwrap()
+        };
         assert!(load(&old).equipment.is_empty());
         // Body and saddle round-trip with their name and damage.
         let mut body = ItemStack::new("minecraft:diamond_horse_armor", 1);
@@ -5496,14 +5530,24 @@ pub(in crate::game) mod tests {
         let mut d = dragon(Phase::Flaming { ticks: 0 });
         d.sitting_damage = 12.5;
         let tag = d.to_nbt([1, 2, 3, 4], None, &Default::default());
-        let back = Dragon::from_nbt(&tag, random_source::fresh_entity_random()).unwrap();
+        let back = Dragon::from_nbt(
+            &tag,
+            random_source::fresh_entity_random(),
+            &Default::default(),
+        )
+        .unwrap();
         assert_eq!(back.sitting_damage, 12.5);
         // No key at all reads as no damage accumulated.
         let mut bare = tag.clone();
         if let sunrise_core::nbt::Tag::Compound(fields) = &mut bare {
             fields.remove(&"sitting_damage_received".into());
         }
-        let bare = Dragon::from_nbt(&bare, random_source::fresh_entity_random()).unwrap();
+        let bare = Dragon::from_nbt(
+            &bare,
+            random_source::fresh_entity_random(),
+            &Default::default(),
+        )
+        .unwrap();
         assert_eq!(bare.sitting_damage, 0.0);
     }
 
@@ -6181,6 +6225,58 @@ pub(in crate::game) mod tests {
         let hurt = hurt(&mut d, level, 0, 5.0, HIT, false);
         assert_eq!(hurt, Hurt::Landed { full: true });
         assert_eq!(d.hurt_time, 10);
+        assert_eq!(d.hurt_animation_time, 10);
+    }
+
+    #[test]
+    fn clearing_side_effects_lands_dragon_hit_without_hurt_animation_or_knockback() {
+        static POST_SIDE_EFFECTS: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(true);
+        fn incoming(
+            _: DamageLevel<'_>,
+            _: Hurting<'_>,
+            _: mod_api::entity::health::Victim,
+            container: &mut DamageContainer,
+        ) -> bool {
+            assert!(container.should_cause_side_effects());
+            container.record_should_cause_side_effects(false);
+            false
+        }
+        fn post(_: DamageLevel<'_>, _: Hurting<'_>, container: &DamageContainer) {
+            POST_SIDE_EFFECTS.store(
+                container.should_cause_side_effects(),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+        }
+        POST_SIDE_EFFECTS.store(true, std::sync::atomic::Ordering::SeqCst);
+        let hooks = sunrise_sim::health::DamageHooks {
+            incoming: Some(incoming),
+            post: Some(post),
+            ..sunrise_sim::health::DamageHooks::NONE
+        };
+        let mut test_level = sunrise_sim::health::TestLevel::with_hooks(0, hooks);
+        let level = &mut test_level.level();
+        let mut d = dragon_as(43);
+        let result = hurt_from_outcome(
+            &mut d,
+            level,
+            0,
+            5.0,
+            HIT,
+            false,
+            Some(Push {
+                from: Vec3::new(3.0, 0.0, 0.0),
+                resistance: 0.0,
+            }),
+            true,
+            false,
+        );
+        assert_eq!(result.hurt, Hurt::Landed { full: false });
+        assert_eq!(d.health, MAX_HEALTH - 5.0);
+        assert_eq!(d.hurt_time, 10);
+        assert_eq!(d.hurt_animation_time, 0);
+        assert_eq!(d.velocity, Vec3::ZERO);
+        assert!(!POST_SIDE_EFFECTS.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]

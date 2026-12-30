@@ -22,7 +22,7 @@ InventoryCarrier.pickUpItem	port	crates/sunrise-gameplay/src/game/mobs/villagers
 AbstractVillager.finalizeSpawn	port	crates/sunrise-sim/src/mobs/finalize.rs::Ctx::finalize	villager arm: type, then the baby group
 AbstractVillager.addAdditionalSaveData	port	crates/sunrise-sim/src/entity_nbt/mob_write.rs::mob_to_nbt	Offers; Villager inventory via villager::write_nbt, WanderingTrader inventory via extra.inventory, including empty
 AbstractVillager.readAdditionalSaveData	port	crates/sunrise-sim/src/entity_nbt/mob_load.rs::mob_from_nbt	Offers via read_villager; Villager inventory via villager::read_nbt, WanderingTrader via eight-slot extra.inventory; aggregation gap retained
-AbstractVillager.getSlot	missing		minor: commands cannot address a villager inventory slot (container.N); mob slot names cover weapon, armour and saddle only
+AbstractVillager.getSlot	port	crates/sunrise-gameplay/src/game/administration/commands/items.rs::Game::entity_slot	its eight inventory slots, 300 to 307
 AbstractVillager.addOffersFromItemListings	port	crates/sunrise-sim/src/merchant.rs::Trades::offers_from_set	the allow_duplicates path: a picked trade stays in the pool
 AbstractVillager.addOffersFromItemListingsWithoutDuplicates	port	crates/sunrise-sim/src/merchant.rs::Trades::offers_from_set	the no-duplicates path: a picked trade leaves the pool
 AbstractVillager.getRopeHoldPosition	skip:ui		lead rope drawing point only; the lead is drawn by leash_geometry in game.rs
@@ -113,7 +113,7 @@ Player.hasEnoughFoodToDoExhaustiveManoeuvres	inline	crates/sunrise-sim/src/sprin
 Player.mayUseItemAt	port	crates/sunrise-gameplay/src/game/items/use_hand.rs::ServerGame::use_hand	the may-build test before use-on in adventure mode
 Player.isSwimming	port	crates/sunrise-sim/src/motion.rs::MotionWorld::swimming
 Player.decorateDisplayNameComponent	port	crates/sunrise-gameplay/src/game/administration/commands/mod_server.rs::player_display_name	click suggests /tell, hover shows the player entity, plus the insertion
-Player.getSlot	port	crates/sunrise-gameplay/src/game/administration/commands/items.rs::Game::slots_named	gap: minor: numeric slots 499 (carried item) and 500-503 (crafting grid) are not addressed
+Player.getSlot	port	crates/sunrise-gameplay/src/game/administration/commands/items.rs::Game::entity_slot
 Player.extractParrotVariant	port	crates/sunrise-gameplay/src/game/mobs/shoulders.rs::shoulder_variants	the saved Variant of the shoulder parrot, clamped by Parrot.Variant.byId
 Player.convertParrotVariant	skip:java		Optional and OptionalInt conversion of the synched parrot variant; Sunrise stores the id directly
 Player.getItemSwapScale	port	crates/sunrise-sim/src/attack_strength.rs::AttackStrength::swap_scale

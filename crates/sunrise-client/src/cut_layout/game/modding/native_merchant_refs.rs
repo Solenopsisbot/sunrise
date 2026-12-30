@@ -550,7 +550,10 @@ pub(crate) mod tests {
                     .try_into_engine(game.items())
                     .unwrap();
                 let tag = sunrise_sim::entity_nbt::offers_to_nbt(&saved, &Default::default());
-                assert_eq!(sunrise_sim::entity_nbt::offers_from_nbt(&tag), saved);
+                assert_eq!(
+                    sunrise_sim::entity_nbt::offers_from_nbt(&tag, &Default::default()),
+                    saved
+                );
 
                 let stale = MerchantRef::new(EntityRef::new(
                     WorldEpoch::new(villager.entity().epoch().get() + 1),

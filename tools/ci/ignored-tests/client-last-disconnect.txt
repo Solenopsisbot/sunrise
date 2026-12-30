@@ -1,0 +1,4 @@
+sunrise-client-gameplay game::client_side::native_disconnect_tests::a_replaced_disconnect_screen_reads_nothing_and_never_reconnects lib daily resources
+sunrise-client-gameplay game::client_side::native_disconnect_tests::a_transfer_target_is_never_reconnected_to lib daily resources
+sunrise-client-gameplay game::client_side::native_disconnect_tests::an_early_reconnect_is_refused_and_a_due_one_queues_once lib daily resources
+sunrise-client-gameplay game::client_side::native_disconnect_tests::reconnect_attempts_stop_at_the_cap lib daily resources

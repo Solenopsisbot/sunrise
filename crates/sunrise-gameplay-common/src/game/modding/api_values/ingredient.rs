@@ -43,8 +43,8 @@ impl TryIntoApi for sunrise_sim::crafting::Ingredient {
             |node| node.children.as_ref(),
             |node, children| {
                 Ok(mod_api::Ingredient {
-                    items: node.items.clone(),
-                    order: node.order.clone(),
+                    items: node.items.as_ref().clone(),
+                    order: node.order.as_ref().clone(),
                     custom: node.custom.clone(),
                     rule: node.rule.clone().map(Box::new),
                     display: node.display.clone().map(Box::new),
@@ -68,8 +68,8 @@ impl TryIntoEngine for mod_api::Ingredient {
                     shown: node.display.as_ref().and_then(|display| {
                         sunrise_sim::crafting::Ingredient::resolve_display(display, items)
                     }),
-                    items: node.items.clone(),
-                    order: node.order.clone(),
+                    items: Arc::new(node.items.clone()),
+                    order: Arc::new(node.order.clone()),
                     tag: None,
                     custom: node.custom.clone(),
                     rule: node.rule.as_deref().cloned(),

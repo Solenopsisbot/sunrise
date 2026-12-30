@@ -24,7 +24,7 @@ use sunrise_sim::mobs::anim::Poses;
 use sunrise_sim::store::classes_generated::EntityC;
 use sunrise_sim::store::occupant::ClientOccupant;
 use sunrise_sim::store::{base::EntityBase, key::EntityKey};
-use sunrise_world::registry::BlockStateId;
+use sunrise_world::registry::{BlockRegistry, BlockStateId};
 
 #[cfg_attr(test, derive(Clone))]
 pub(in crate::game) struct CartModels {
@@ -204,6 +204,51 @@ pub(in crate::game) fn rotate_passenger(c: &mut Minecart, yaw: &mut f32) {
     *yaw -= next - c.player_rotation_offset;
     c.passenger_yaw_delta = *yaw - previous;
     c.player_rotation_offset = next;
+}
+
+/// `AbstractMinecart.getDisplayBlockState`, air included.
+fn display_block_state(registry: &BlockRegistry, c: &Minecart) -> Option<BlockStateId> {
+    let with = |name: &str, props: &[(&str, &str)]| {
+        let mut s = registry.state(registry.default_state(name)?)?.clone();
+        for (k, v) in props {
+            s.properties.insert((*k).to_owned(), (*v).to_owned());
+        }
+        registry.id(&s)
+    };
+    // A custom state wins, unless the mod type
+    // overrides the getter and answers its own block.
+    if let Some(state) = c
+        .custom_display
+        .as_ref()
+        .filter(|_| !c.custom_type.is_some_and(|t| t.display_block_fixed))
+        .and_then(|tag| sunrise_sim::entity_nbt::state_from_nbt(registry, tag))
+    {
+        return Some(state);
+    }
+    // getDefaultDisplayBlockState.
+    if let Some(state) = c
+        .custom_type
+        .and_then(|t| t.display_block)
+        .and_then(|block| registry.default_state(block))
+    {
+        return Some(state);
+    }
+    match c.kind {
+        CartKind::Rideable => None,
+        CartKind::Chest => with("minecraft:chest", &[("facing", "north")]),
+        CartKind::Hopper => registry.default_state("minecraft:hopper"),
+        CartKind::Furnace => with(
+            "minecraft:furnace",
+            &[
+                ("facing", "north"),
+                ("lit", if c.fuel > 0 { "true" } else { "false" }),
+            ],
+        ),
+        CartKind::Tnt => registry.default_state("minecraft:tnt"),
+        CartKind::CommandBlock => registry.default_state("minecraft:command_block"),
+        // MinecartSpawner.getDefaultDisplayBlockState.
+        CartKind::Spawner => registry.default_state("minecraft:spawner"),
+    }
 }
 
 impl ClientGame<'_> {
@@ -535,7 +580,7 @@ impl ClientGame<'_> {
                 }
             }
             let render_position = Vec3::new(x + offset.x, y + offset.y, z + offset.z);
-            self.run_stock_render_state_modifiers(lp, c.kind.id(), id, || {
+            self.run_stock_render_state_modifiers(lp, c.id(), id, || {
                 super::native_render_state_modifiers::basic_entity_render_state(
                     id,
                     a,
@@ -657,46 +702,10 @@ impl ClientGame<'_> {
     /// The block the cart shows: `None` for air (`AbstractMinecartRenderer`
     /// draws and stretches its culling box only for a non-air state).
     pub(in crate::game::client_side) fn display_state(&self, c: &Minecart) -> Option<BlockStateId> {
-        shown_unless_air(self.display_state_unfiltered(c), |s| {
-            self.common.res.facts().is_air(s)
-        })
-    }
-    pub(in crate::game::client_side) fn display_state_unfiltered(
-        &self,
-        c: &Minecart,
-    ) -> Option<BlockStateId> {
-        let registry = &self.common.pack.assets.registry;
-        let with = |name: &str, props: &[(&str, &str)]| {
-            let mut s = registry.state(registry.default_state(name)?)?.clone();
-            for (k, v) in props {
-                s.properties.insert((*k).to_owned(), (*v).to_owned());
-            }
-            registry.id(&s)
-        };
-        // AbstractMinecart.getDisplayBlockState: a custom state wins.
-        if let Some(state) = c
-            .custom_display
-            .as_ref()
-            .and_then(|tag| sunrise_sim::entity_nbt::state_from_nbt(registry, tag))
-        {
-            return Some(state);
-        }
-        match c.kind {
-            CartKind::Rideable => None,
-            CartKind::Chest => with("minecraft:chest", &[("facing", "north")]),
-            CartKind::Hopper => registry.default_state("minecraft:hopper"),
-            CartKind::Furnace => with(
-                "minecraft:furnace",
-                &[
-                    ("facing", "north"),
-                    ("lit", if c.fuel > 0 { "true" } else { "false" }),
-                ],
-            ),
-            CartKind::Tnt => registry.default_state("minecraft:tnt"),
-            CartKind::CommandBlock => registry.default_state("minecraft:command_block"),
-            // MinecartSpawner.getDefaultDisplayBlockState.
-            CartKind::Spawner => registry.default_state("minecraft:spawner"),
-        }
+        shown_unless_air(
+            display_block_state(self.common.pack.assets.registry, c),
+            |s| self.common.res.facts().is_air(s),
+        )
     }
     /// `OldMinecartBehavior.getPosOffs`.
     pub(in crate::game::client_side) fn rail_pos_offs(
@@ -952,6 +961,43 @@ use sunrise_gameplay_common::game::minecarts::MinecartRailGameExt as _;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sunrise_core::nbt::Tag;
+    use sunrise_sim::minecart_types::MinecartType;
+
+    /// `MinecartHopper` and a subclass that overrides `getDefaultDisplayBlockState`, then one
+    /// that overrides `getDisplayBlockState` too, each with and without saved data.
+    #[test]
+    fn a_mod_cart_shows_its_own_block_and_a_fixed_one_ignores_the_saved_state() {
+        let facts = r#"{"defaults":{"minecraft:air":0,"minecraft:hopper":1,"minecraft:gold_block":2,"minecraft:tnt":3},"states":[
+            ["",true,false,"","minecraft:air"],
+            ["",false,false,"","minecraft:hopper"],
+            ["",false,false,"","minecraft:gold_block"],
+            ["",false,false,"","minecraft:tnt"]]}"#;
+        let registry = BlockRegistry::from_facts_json(facts.as_bytes()).unwrap();
+        let shows = |display: &str, saved: bool| {
+            let mut cart = Minecart::new(CartKind::Hopper, Vec3::ZERO);
+            if !display.is_empty() {
+                let declared = format!(
+                    r#"{{"template":"minecraft:hopper_minecart","item":"ruby:cart",{display}}}"#
+                );
+                let declared = serde_json::from_str(&declared).unwrap();
+                let declared = MinecartType::from_content(&declared).unwrap();
+                cart.custom_type = Some(Box::leak(Box::new(declared)));
+            }
+            cart.custom_display =
+                saved.then(|| Tag::compound([("id", Tag::String("minecraft:tnt".into()))]));
+            let state = display_block_state(&registry, &cart).unwrap();
+            registry.state(state).unwrap().name.clone()
+        };
+        let own = r#""display_block":"minecraft:gold_block""#;
+        let fixed = r#""display_block":"minecraft:gold_block","display_block_fixed":true"#;
+        assert_eq!(shows("", false), "minecraft:hopper");
+        assert_eq!(shows("", true), "minecraft:tnt");
+        assert_eq!(shows(own, false), "minecraft:gold_block");
+        assert_eq!(shows(own, true), "minecraft:tnt");
+        assert_eq!(shows(fixed, false), "minecraft:gold_block");
+        assert_eq!(shows(fixed, true), "minecraft:gold_block");
+    }
 
     fn cart() -> Minecart {
         let mut cart = Minecart::new(CartKind::Rideable, Vec3::ZERO);

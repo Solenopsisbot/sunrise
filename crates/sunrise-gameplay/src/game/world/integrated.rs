@@ -1084,6 +1084,7 @@ fn serve_inner(
     // (an older world's offline owner moves to it at open).
     .and_then(|mut request| {
         request.chunk_reports = flags.reports.clone();
+        request.safe_mode = launch.safe_mode;
         WorldLoader::start(
             request.owned_by(&launch.player, launch.owner),
             res.clone(),

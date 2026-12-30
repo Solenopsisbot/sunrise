@@ -115,7 +115,10 @@ import net.minecraft.world.phys.Vec3;
  * {@code sounds on|off} records typed sound packets and their complete payloads;
  * {@code events on|off} records each level event: its id, block and data;
  * {@code spawns on|off} records each entity other than a player added to the
- * level, by type and position.
+ * level, by type and position; {@code interact NAME TYPE} and {@code interact-until-tame NAME TYPE} click the last
+ * entity of that type the player was sent with the main hand, the second until its owner's flag arrives;
+ * {@code mob-data NAME} records every slot each entity but players was given, by type, with the entity events it
+ * had since the last time. {@code -Dparity.modMobs=true} reads the types {@link ModMobs} registers.
  */
 public final class LocatorBarClient {
     private static volatile boolean tickSteps;
@@ -191,6 +194,7 @@ public final class LocatorBarClient {
         // Bootstrap sends System.out to the logger: `synced` lines go to the real stdout.
         PrintStream stdout = new PrintStream(new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8);
         ParityData.init();
+        if (Boolean.getBoolean("parity.modMobs")) ModMobs.register();
         String host = args[0];
         int port = Integer.parseInt(args[1]);
         Path output = Path.of(args[2]);
@@ -220,6 +224,9 @@ public final class LocatorBarClient {
                         abilities.flying = w[2].equals("on");
                         players.get(w[1]).send(new net.minecraft.network.protocol.game.ServerboundPlayerAbilitiesPacket(abilities));
                     }
+                    case "interact" -> players.get(w[1]).interact(w[2]);
+                    case "interact-until-tame" -> players.get(w[1]).interactUntilTame(w[2]);
+                    case "mob-data" -> players.get(w[1]).recordMobs();
                     case "ticksteps" -> tickSteps = w[1].equals("on");
                     case "poses" -> ownPoses = w[1].equals("on");
                     case "selfmetadata" -> selfMetadata = w[1].equals("on");
@@ -635,6 +642,90 @@ public final class LocatorBarClient {
             position = new PositionMoveRotation(new Vec3(start.x, y, z), Vec3.ZERO, at.yRot(), at.xRot());
         }
 
+        /** An entity this player was sent: its type, each slot it was given and its events, in order, since they were recorded. */
+        private static final class Mob {
+            String type;
+            final Map<Integer, String> slots = new java.util.TreeMap<>();
+            final Map<Integer, Object> values = new java.util.HashMap<>();
+            final List<Integer> events = new ArrayList<>();
+        }
+
+        private final Map<Integer, Mob> mobs = new java.util.TreeMap<>();
+
+        private void trackMob(Packet<?> p) {
+            synchronized (mobs) {
+                if (p instanceof net.minecraft.network.protocol.game.ClientboundAddEntityPacket a
+                    && a.getType() != net.minecraft.world.entity.EntityTypes.PLAYER) {
+                    Mob mob = new Mob();
+                    mob.type = net.minecraft.world.entity.EntityType.getKey(a.getType()).toString();
+                    mobs.put(a.getId(), mob);
+                } else if (p instanceof net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket removed) {
+                    removed.entityIds().forEach(entity -> mobs.remove(entity));
+                } else if (p instanceof net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket data
+                    && mobs.get(data.id()) instanceof Mob mob) {
+                    for (var value : data.packedItems()) {
+                        mob.values.put(value.id(), value.value());
+                        mob.slots.put(value.id(), value.id() + "=" + shown(value.value()) + "/"
+                            + net.minecraft.network.syncher.EntityDataSerializers.getSerializedId(value.serializer()));
+                    }
+                } else if (p instanceof net.minecraft.network.protocol.game.ClientboundEntityEventPacket event) {
+                    FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+                    net.minecraft.network.protocol.game.ClientboundEntityEventPacket.STREAM_CODEC.encode(buf, event);
+                    if (mobs.get(buf.readInt()) instanceof Mob mob) mob.events.add((int) buf.readByte());
+                }
+            }
+        }
+
+        /** Holders by their key: their own text names an object of this run. */
+        private static String shown(Object value) {
+            if (value instanceof java.util.Optional<?> optional) return optional.map(Player::shown).orElse("none");
+            if (value instanceof net.minecraft.core.Holder<?> holder) return holder.getRegisteredName();
+            if (value instanceof net.minecraft.world.entity.EntityReference<?> reference) return reference.getUUID().toString();
+            if (value instanceof net.minecraft.world.entity.npc.villager.VillagerData villager) {
+                return villager.type().getRegisteredName() + "," + villager.profession().getRegisteredName() + "," + villager.level();
+            }
+            return String.valueOf(value);
+        }
+
+        void recordMobs() {
+            synchronized (mobs) {
+                List<String> rows = new ArrayList<>();
+                for (Mob mob : mobs.values()) {
+                    rows.add("mob " + mob.type + " " + String.join(" ", mob.slots.values()) + " events=" + mob.events);
+                    mob.events.clear();
+                }
+                rows.stream().sorted().forEach(this::record);
+            }
+        }
+
+        private Map.Entry<Integer, Mob> mobOf(String type) {
+            synchronized (mobs) {
+                return mobs.entrySet().stream().filter(e -> e.getValue().type.equals(type)).reduce((a, b) -> b).orElseThrow();
+            }
+        }
+
+        void interact(String type) throws Exception {
+            send(new net.minecraft.network.protocol.game.ServerboundInteractPacket(mobOf(type).getKey(),
+                net.minecraft.world.InteractionHand.MAIN_HAND, new Vec3(0.0, 0.5, 0.0), false));
+            // The server runs a command ahead of a click that waits for the tick: the next line must not empty the hand.
+            nextTick();
+            nextTick();
+        }
+
+        /** Tameable animals' own flags: 4 says tamed. */
+        void interactUntilTame(String type) throws Exception {
+            var flags = net.minecraft.world.entity.TamableAnimal.class.getDeclaredField("DATA_FLAGS_ID");
+            flags.setAccessible(true);
+            int slot = ((net.minecraft.network.syncher.EntityDataAccessor<?>) flags.get(null)).id();
+            for (int tries = 0; tries < 200; tries++) {
+                synchronized (mobs) {
+                    if (mobOf(type).getValue().values.get(slot) instanceof Byte tame && (tame & 4) != 0) return;
+                }
+                interact(type);
+            }
+            throw new IllegalStateException(type + " was not tamed in 200 tries");
+        }
+
         /** Write the reports together, with a client-tick marker between positions. */
         synchronized void fallmove(String[] reports) throws Exception {
             PositionMoveRotation before = position;
@@ -692,6 +783,8 @@ public final class LocatorBarClient {
             outbound = ConfigurationProtocols.SERVERBOUND;
             inbound = ConfigurationProtocols.CLIENTBOUND;
             send(new ServerboundCustomPayloadPacket(new BrandPayload("vanilla")));
+            // This client has the mod's types: a Sunrise server lets in only who says so, and vanilla drops the payload.
+            if (Boolean.getBoolean("parity.modMobs")) sendModList("kennel", "0.1.0");
             send(new ServerboundClientInformationPacket(ClientInformation.createDefault()));
             while (true) {
                 Packet<?> p = read().packet;
@@ -879,6 +972,7 @@ public final class LocatorBarClient {
                             record("pose-login " + profileUuid + " " + id + " payload_hex=" + java.util.HexFormat.of().formatHex(r.payload));
                         }
                     }
+                    trackMob(p);
                     if (tickSteps && p instanceof net.minecraft.network.protocol.game.ClientboundTickingStepPacket t)
                         record("tick-step " + t.tickSteps());
                     if (tickSteps && p instanceof net.minecraft.network.protocol.game.ClientboundBlockEventPacket e
@@ -1212,9 +1306,30 @@ if (ownPoses && p instanceof net.minecraft.network.protocol.game.ClientboundSetE
             flush(frame);
         }
 
+        /** Sunrise's `sunrise:mod_list` with one mod: the payload's name as vanilla writes it, then the list. */
+        private synchronized void sendModList(String id, String version) throws Exception {
+            ByteBuf body = Unpooled.buffer();
+            ((ProtocolInfo) outbound).codec().encode(body, new ServerboundCustomPayloadPacket(
+                    new net.minecraft.network.protocol.common.custom.DiscardedPayload(
+                            net.minecraft.resources.Identifier.parse("sunrise:mod_list"))));
+            writeVarInt(body, 1);
+            for (String text : List.of(id, version)) {
+                byte[] utf8 = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                writeVarInt(body, utf8.length);
+                body.writeBytes(utf8);
+            }
+            ByteBuf frame = Unpooled.buffer();
+            frame(frame, body);
+            flush(frame);
+        }
+
         private void frame(ByteBuf frame, Packet<?> packet) throws Exception {
             ByteBuf body = Unpooled.buffer();
             ((ProtocolInfo) outbound).codec().encode(body, packet);
+            frame(frame, body);
+        }
+
+        private void frame(ByteBuf frame, ByteBuf body) throws Exception {
             byte[] raw = new byte[body.readableBytes()];
             body.readBytes(raw);
             if (threshold >= 0) {

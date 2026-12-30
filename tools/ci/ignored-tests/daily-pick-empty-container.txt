@@ -1,0 +1,2 @@
+sunrise-client cut_layout::game::server_side::block_items_server::tests::an_empty_copper_chest_picks_with_its_empty_container lib daily resources
+sunrise-sim block_entity_item::tests::exported_prototypes_decide_which_empty_values_a_pick_keeps lib daily resources

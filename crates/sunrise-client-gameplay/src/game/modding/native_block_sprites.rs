@@ -18,6 +18,9 @@ impl ClientGame<'_> {
         &self,
         blocks: &[sunrise_world::registry::BlockStateId],
     ) -> Vec<Option<BlockSprites>> {
+        if self.client.stitching_block_atlas.0.is_some() {
+            return vec![None; blocks.len()];
+        }
         let lookup = self.native_sprite_lookup();
         blocks
             .iter()
@@ -205,14 +208,11 @@ impl ClientGame<'_> {
     }
 
     /// For a client mod: changes each time the resources load (a resource pack turned on or off can move every
-    /// sprite): ask `block_sprites` again then. API 380.
+    /// sprite): ask `block_sprites` again after `client_resources_reloaded`. During a client resource load or reload,
+    /// the version stays at the published model generation while `texture_atlas_stitched` runs with the new blocks
+    /// atlas staged, and block sprite answers are unavailable until the new model store is published. API 380.
     pub(in crate::game) fn block_sprites_version(&self) -> u64 {
-        self.client
-            .stitching_block_atlas
-            .0
-            .as_ref()
-            .unwrap_or(&self.client.client_pack.render)
-            .generation
+        self.client.client_pack.render.generation
     }
     /// For a client mod: where GUI sprite `sprite` lies in the GUI atlas and its size, none for one the atlas lacks
     /// or whose entry its definition removed (a server's metrics-only atlas lacks them all). The atlas names its
@@ -746,8 +746,12 @@ mod block_tint_color_tests {
                     &old.chunk.assets,
                     &old.mesh.render,
                     game.res.facts(),
-                    sunrise_client::models::load_visibility(&game.options.resources, registry)
-                        .unwrap(),
+                    sunrise_client::models::load_visibility_with_tags(
+                        &game.options.resources,
+                        registry,
+                        &old.chunk.assets.block_tags,
+                    )
+                    .unwrap(),
                     None,
                 )
                 .unwrap()

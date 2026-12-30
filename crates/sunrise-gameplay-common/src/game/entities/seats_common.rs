@@ -1,8 +1,6 @@
 use sunrise_core::geometry::Vec3;
+use sunrise_sim::pose::Dimensions;
 use sunrise_sim::store::base::{BaseFlags, EntityBase};
-
-/// `Avatar.DEFAULT_VEHICLE_ATTACHMENT`: a player sits this far below the vehicle's passenger point.
-const PLAYER_VEHICLE_ATTACHMENT: f64 = 0.6;
 
 /// Such a vehicle: where it is, and how tall and wide its box is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,9 +30,9 @@ impl Seat {
         sunrise_sim::mobs::riders::seat(self.attachment, rider_offset, self.position, self.yaw)
     }
 
-    /// `Entity.positionRider` for a player: its vehicle attachment below the passenger point.
-    pub fn player_seat(&self) -> Vec3 {
-        self.passenger_position(PLAYER_VEHICLE_ATTACHMENT)
+    /// `Entity.positionRider` for a player of `minecraft:scale` `scale`: its vehicle attachment below the passenger point.
+    pub fn player_seat(&self, scale: f32) -> Vec3 {
+        self.passenger_position(Dimensions::avatar_vehicle_attachment(scale))
     }
 
     pub fn position_mob(&self, mob: &mut sunrise_sim::mobs::Mob, base: &mut EntityBase) {

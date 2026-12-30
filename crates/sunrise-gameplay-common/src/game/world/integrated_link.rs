@@ -55,6 +55,8 @@ pub struct Flags {
     pub ended: Mutex<bool>,
     pub ended_cv: Condvar,
     pub failure: Mutex<Option<String>>,
+    /// The world did not open because its data packs failed to load.
+    pub packs_refused: AtomicBool,
     /// The owning window's report inbox, shared with this server and its region workers.
     pub reports: Arc<Reports>,
     /// `IntegratedServer.getPort`: the port it is open to the LAN on, 0
@@ -276,6 +278,8 @@ pub type Ready = std::result::Result<(Pipe, String, Arc<sunrise_level::biome::Bi
 /// The world to open and the player who owns it.
 pub struct Launch {
     pub folder: String,
+    /// Open the world with the vanilla data pack only, this once.
+    pub safe_mode: bool,
     pub rule_registry: Arc<sunrise_game_data::gamerules::RuleRegistry>,
     pub name: Option<String>,
     pub seed: Option<i64>,

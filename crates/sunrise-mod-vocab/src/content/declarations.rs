@@ -188,4 +188,6 @@ pub struct BlockEntityTypeDecl {
     pub id: String,
     /// Supported block identifiers, in declaration order.
     pub blocks: Vec<String>,
+    /// Whether its block entities keep the container `lock`.
+    pub lockable: bool,
 }

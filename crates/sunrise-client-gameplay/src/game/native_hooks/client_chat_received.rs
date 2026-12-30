@@ -16,7 +16,8 @@ impl crate::game::ClientGame<'_> {
     /// starts as the decorated line; replace it and the chat shows the new
     /// one, while the narrator still says the original. Set `cancel` and it
     /// doesn't show: a delayed message lets the next one through. Lines the
-    /// client adds itself and validation errors are not told. Client-side.
+    /// client adds itself are not told, and validation errors are told by
+    /// `client_chat_error` instead. Client-side.
     pub(in crate::game) fn native_client_chat_received(
         &mut self,
         lp: &mut crate::game::ClientTurn,

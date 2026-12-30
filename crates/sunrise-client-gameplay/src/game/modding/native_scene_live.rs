@@ -613,6 +613,7 @@ impl crate::game::ClientGame<'_> {
             }
             engine.tick(&level);
             engine.sounds.clear();
+            engine.player_sounds.clear();
         }
         l.tick = clock.tick;
     }

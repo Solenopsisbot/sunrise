@@ -213,6 +213,11 @@ pub(crate) mod damage_type_registry_tests {
         let pack = dir.join("datapacks/model");
         let types = pack.join("data/example/damage_type");
         std::fs::create_dir_all(&types).unwrap();
+        for registry in ["damage_type", "entity_type"] {
+            let tags = pack.join("data/example/tags").join(registry);
+            std::fs::create_dir_all(&tags).unwrap();
+            std::fs::write(tags.join("own.json"), r#"{"values":[]}"#).unwrap();
+        }
         std::fs::write(
             pack.join("pack.mcmeta"),
             r#"{"pack":{"description":"test","pack_format":121}}"#,
@@ -257,6 +262,12 @@ pub(crate) mod damage_type_registry_tests {
                     .contains(&"minecraft:is_fire".to_owned()),
                 "vanilla's damage type tags stay"
             );
+            for registry in ["minecraft:damage_type", "minecraft:entity_type"] {
+                assert!(
+                    reg.tags(registry).contains(&"example:own".to_owned()),
+                    "the pack's {registry} tag is known"
+                );
+            }
         });
     }
 }

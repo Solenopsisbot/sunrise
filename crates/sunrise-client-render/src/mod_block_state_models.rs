@@ -3,7 +3,8 @@
 //! blockstate file naming it (`neoforge:definition_type`).
 use mod_api::{
     __private::game::{
-        BlockStateDefinitionRegistration, BlockStateProvider, CallbackOwner, CallbackValue,
+        BlockStateDefinitionProvider, BlockStateDefinitionRegistration, CallbackOwner,
+        CallbackValue,
     },
     Answered, BlockModelPropertyFn, BlockStateDefinitionFn, BlockStateDefinitionInput,
     BlockStateModelPick, ClientHost, Identifier,
@@ -41,7 +42,7 @@ fn freeze(
         let key = id.to_string();
         let owner = CallbackOwner::new(mod_id);
         match answer.provider {
-            BlockStateProvider::Definition(instantiate) => {
+            BlockStateDefinitionProvider::Definition(instantiate) => {
                 let Some(owner) = owner else {
                     log::warn!("Block state definition type {id} has no installed owner {mod_id}");
                     CallbackOwner::for_mod(mod_id).dispose(
@@ -68,7 +69,7 @@ fn freeze(
                     kept.push(key);
                 }
             }
-            BlockStateProvider::ModelProperty(value) => {
+            BlockStateDefinitionProvider::ModelProperty(value) => {
                 let Some(owner) = owner else {
                     log::warn!("Block model property {id} has no installed owner {mod_id}");
                     CallbackOwner::for_mod(mod_id).dispose(

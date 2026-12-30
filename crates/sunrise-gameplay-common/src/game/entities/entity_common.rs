@@ -10,7 +10,7 @@ use sunrise_items::items::ItemStack;
 use sunrise_level::collisions::SceneCollisions;
 use sunrise_sim::{
     cushion::blocks_in,
-    entities::{ArmorStand, ItemEntity, Painting, update_entity_fluids},
+    entities::{ArmorStand, ItemEntity, Painting, scan_entity_fluids_found, update_entity_fluids},
     store::key::EntityKey,
 };
 
@@ -441,8 +441,9 @@ pub trait EntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     ) -> (bool, bool) {
         let no_physics = escape_speed.is_some();
         let before = *vel;
-        let (water, lava, _) = update_entity_fluids(
-            item.bounds_at(*pos),
+        let scanned = item.bounds_at(*pos);
+        let (fluids, met_fluid) = scan_entity_fluids_found(
+            scanned,
             *pos,
             item.fluid_eye_y(*pos),
             vel,
@@ -450,6 +451,8 @@ pub trait EntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             &self.res.motion().fluids,
             &self.loop_context,
         );
+        let (water, lava) = (fluids.water, fluids.lava);
+        let dry = (!met_fluid).then(|| (scanned, lp.common.lv.world.read_domain_revisions()));
         item.water_entry(*pos, fall, water > 0.0, *ticks == 0, before, splash);
         let in_lava = *ticks > 0 && lava > 0.0;
         ItemEntity::lava_fall(fall, in_lava);
@@ -472,7 +475,12 @@ pub trait EntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             let has_visual_fire =
                 crate::game::commands_common::entity_key_of(&lp.common.lv.store, id)
                     .and_then(|key| lp.common.lv.store.raw(key))
-                    .is_some_and(|t| sunrise_sim::entity_nbt::flag(t, "HasVisualFire"));
+                    .is_some_and(|t| {
+                        static KEY: std::sync::LazyLock<sunrise_core::nbt::JavaString> =
+                            std::sync::LazyLock::new(|| "HasVisualFire".into());
+                        matches!(t, sunrise_core::nbt::Tag::Compound(map)
+                            if sunrise_sim::entity_nbt::flag_value(map.get(&KEY), false))
+                    });
             item.synced_fire = *fire > 0 || has_visual_fire;
         }
         let mut step = item.tick_move_before_block_effects(
@@ -555,24 +563,24 @@ pub trait EntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             ) {
                 return (false, true);
             }
+            item.finish_move_block_effects(
+                *pos,
+                vel,
+                fall,
+                &lp.common.lv.world,
+                self.res.facts(),
+                step,
+            );
+            sunrise_sim::motion::bubble_column_push_over(
+                &lp.common.lv.world,
+                self.pack.assets.registry,
+                self.res.facts(),
+                self.collision,
+                item.bounds_at(*pos),
+                vel,
+                |_| {},
+            );
         }
-        item.finish_move_block_effects(
-            *pos,
-            vel,
-            fall,
-            &lp.common.lv.world,
-            self.res.facts(),
-            step,
-        );
-        sunrise_sim::motion::bubble_column_push_over(
-            &lp.common.lv.world,
-            self.pack.assets.registry,
-            self.res.facts(),
-            self.collision,
-            item.bounds_at(*pos),
-            vel,
-            |_| {},
-        );
         let side = game_side!(lp; self, self.side_game_side_fields(&lp.common, &lp.pl));
         let alive = item.tick_settle(
             id,
@@ -586,15 +594,22 @@ pub trait EntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             &side,
         );
         let before = *vel;
-        let (water, _, _) = update_entity_fluids(
-            item.bounds_at(*pos),
-            *pos,
-            item.fluid_eye_y(*pos),
-            vel,
-            &lp.common.lv.world,
-            &self.res.motion().fluids,
-            &self.loop_context,
-        );
+        // The box and the blocks the tick's first scan met no fluid in answer the same again.
+        let bounds = item.bounds_at(*pos);
+        let water = if dry == Some((bounds, lp.common.lv.world.read_domain_revisions())) {
+            0.0
+        } else {
+            update_entity_fluids(
+                bounds,
+                *pos,
+                item.fluid_eye_y(*pos),
+                vel,
+                &lp.common.lv.world,
+                &self.res.motion().fluids,
+                &self.loop_context,
+            )
+            .0
+        };
         item.water_entry(*pos, fall, water > 0.0, false, before, splash);
         (alive, false)
     }

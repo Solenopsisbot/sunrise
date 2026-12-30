@@ -17,9 +17,11 @@ command's reply; the tracker sends the passengers again on its next look.
 - The horse (NoAI, so it keeps its facing) has an infinite Speed without particles.
 
 Alice's teleports, passenger lists, the other entities' effects and the command replies in the mount steps and the
-one after the boat's are compared exactly; the ride's reply by its key alone (the hover carries the vehicle's random
-UUID). Clearing the world and the dismounts between the mounts are not compared.
+one after the boat's are compared exactly. Random UUIDs in entity hovers and insertions are normalized after checking
+that each vehicle's hover and insertion agree. Clearing the world and the dismounts between the mounts are not compared.
 """
+import json
+import re
 import sys
 
 try:
@@ -71,11 +73,75 @@ SCRIPT = [
 ]
 
 MOUNTS = ('boat', 'minecart', 'horse')
+ENTITY_REPLIES = {
+    'boat': ('minecraft:oak_boat',),
+    'minecart': ('minecraft:minecart',),
+    'horse': ('minecraft:horse',),
+}
 
 KEPT = ('teleport', 'passengers', 'other-effect', 'chat', 'error')
 
-# The replies that name an entity: its hover carries its random UUID, so only their key is compared.
+# The replies that name an entity. Their UUIDs are random, so compare the complete component after normalizing them.
 NAMES_ENTITY = ('"commands.ride.mount.success"',)
+UUID = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
+
+
+def canonical_uuid(value):
+    if isinstance(value, list) and len(value) == 4 and all(isinstance(word, int) for word in value):
+        bits = 0
+        for word in value:
+            bits = (bits << 32) | (word & 0xFFFFFFFF)
+        raw = f'{bits:032x}'
+        return f'{raw[:8]}-{raw[8:12]}-{raw[12:16]}-{raw[16:20]}-{raw[20:]}'
+    if isinstance(value, str) and UUID.fullmatch(value):
+        return value.lower()
+    return None
+
+
+def entity_hover_nodes(value):
+    """Entity hover styles and the component that carries each insertion."""
+    if isinstance(value, dict):
+        hover = value.get('hover_event')
+        if isinstance(hover, dict) and hover.get('action') == 'show_entity':
+            yield value, hover
+        for child in value.values():
+            yield from entity_hover_nodes(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from entity_hover_nodes(child)
+
+
+def validate_entity_reply(text, expected_types):
+    try:
+        component = json.loads(text)
+    except json.JSONDecodeError as error:
+        return f'not component JSON: {error}'
+    nodes = list(entity_hover_nodes(component))
+    for entity_type in expected_types:
+        matches = [(node, hover) for node, hover in nodes if hover.get('id') == entity_type]
+        if not matches:
+            return f'missing show_entity hover for {entity_type}'
+        if not any(
+            canonical_uuid(hover.get('uuid')) == canonical_uuid(node.get('insertion'))
+            and canonical_uuid(node.get('insertion')) is not None
+            for node, hover in matches
+        ):
+            return f'{entity_type} hover UUID does not match its insertion'
+    return None
+
+
+def normalize_uuids(value):
+    if isinstance(value, dict):
+        normalized = {}
+        for key, child in value.items():
+            if key in ('uuid', 'insertion', 'value') and canonical_uuid(child) is not None:
+                normalized[key] = 'U'
+            else:
+                normalized[key] = normalize_uuids(child)
+        return normalized
+    if isinstance(value, list):
+        return [normalize_uuids(child) for child in value]
+    return value
 
 
 def shown(lines):
@@ -88,13 +154,34 @@ def shown(lines):
         if len(parts) < 3 or parts[1] not in steps or parts[2] not in KEPT:
             continue
         key = next((key for key in NAMES_ENTITY if key in line), None)
-        kept.append(' '.join(parts[:3] + [key]) if key else line)
+        step = parts[1].removeprefix('step=')
+        if key and step in ENTITY_REPLIES:
+            if len(parts) < 4:
+                kept.append(f'{parts[0]} {parts[1]} invalid entity reply: missing component JSON')
+                continue
+            error = validate_entity_reply(parts[3], ENTITY_REPLIES[step])
+            if error:
+                kept.append(f'{parts[0]} {parts[1]} invalid entity reply: {error}')
+                continue
+            component = normalize_uuids(json.loads(parts[3]))
+            kept.append(' '.join(parts[:3] + [json.dumps(component, sort_keys=True)]))
+        else:
+            kept.append(line)
     return kept
 
 
 def check(vanilla, vanilla_all):
     """Each mount's packets reach vanilla's client in startRiding's order, before the reply: the seat teleport, the
     horse's effect, then the passengers."""
+    for step, entity_types in ENTITY_REPLIES.items():
+        reply_line = next((line for line in vanilla_all
+                           if f'step={step}' in line and ' chat ' in line and NAMES_ENTITY[0] in line), None)
+        reply = reply_line.split(' ', 3)[3] if reply_line and len(reply_line.split(' ', 3)) == 4 else None
+        if reply is None:
+            return f'vanilla had no entity-naming ride reply at {step}'
+        error = validate_entity_reply(reply, entity_types)
+        if error:
+            return f'vanilla {step} reply: {error}'
     for step in MOUNTS:
         kinds = []
         for line in vanilla:

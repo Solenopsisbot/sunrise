@@ -2,7 +2,9 @@
 //! and `getStructureWithPieceAt`), from the chunk's structure references and
 //! the generator's cached starts.
 
-pub(in crate::game) use sunrise_gameplay_common::structures::structures_reaching_in;
+pub(in crate::game) use sunrise_gameplay_common::structures::{
+    StructuresReaching, structures_reaching_in,
+};
 
 impl crate::game::CommonGame<'_> {
     /// Structures reaching `pos`: (id, inside a piece). `getStructureAt`
@@ -11,7 +13,7 @@ impl crate::game::CommonGame<'_> {
         &self,
         lp: &crate::game::CommonTurn,
         pos: [i32; 3],
-    ) -> Vec<(String, bool)> {
+    ) -> StructuresReaching {
         self.structures_reaching_where(lp, pos, &|_| true)
     }
     /// The same, for the structures whose id `wanted` takes: the others'
@@ -21,7 +23,7 @@ impl crate::game::CommonGame<'_> {
         lp: &crate::game::CommonTurn,
         pos: [i32; 3],
         wanted: &dyn Fn(&str) -> bool,
-    ) -> Vec<(String, bool)> {
+    ) -> StructuresReaching {
         structures_reaching_in(&lp.lv.world, &|| lp.lv.end.locator(), pos, wanted)
     }
     /// The structures with a piece containing `pos`.
@@ -29,7 +31,7 @@ impl crate::game::CommonGame<'_> {
         self.structures_reaching(lp, pos)
             .into_iter()
             .filter(|(_, piece)| *piece)
-            .map(|(n, _)| n)
+            .map(|(n, _)| n.to_string())
             .collect()
     }
 }

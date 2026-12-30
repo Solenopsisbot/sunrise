@@ -146,6 +146,8 @@ jobs:
           echo "SUNRISE_DATAFIX_ROOT=$DYNA_CI_BUILD/parity-out/datafix" >> "$GITHUB_ENV"
           SUNRISE_DYNA_CACHE=true SUNRISE_PREPARED_CACHE="$DYNA_CI_BUILD/vanilla" SUNRISE_SHARED_SOURCE=/cache/sunrise-local \
             bash tools/ci/vanilla-data.sh > "$PARITY_LOG_DIR/setup.log" 2>&1
+      - name: Check generated packet IDs
+        run: python3 tools/generate_packet_ids.py --check
       # The game opens a window even with --offscreen, and the runner has no display: a virtual X display for every
       # harness, started from this workflow and left running for the job.
       - name: Virtual display

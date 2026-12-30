@@ -66,7 +66,8 @@ pub(crate) mod tests {
             lp.common.lv.world.block_entities.unload(|p| *p == to);
             let mut extras = ChunkExtras::default();
             extras.block_entities.push(saved);
-            game.restore_moving_piston(&mut lp.common, at, piston, Some(&extras));
+            let items = game.res.shared_items();
+            game.restore_moving_piston(&mut lp.common, at, piston, Some(&extras), &items);
             assert!(lp.common.lv.world.block_entities.land(to));
             let diamonds = match lp.common.lv.world.block_entities.get(&to) {
                 Some(BlockEntity::Chest(items)) => items[0].as_ref().map(|s| s.count),
@@ -103,7 +104,8 @@ pub(crate) mod tests {
             let mut extras = ChunkExtras::default();
             extras.block_entities.push(saved);
             lp.common.lv.world.block_entities.unload(|p| *p == to);
-            game.restore_moving_piston(&mut lp.common, at, piston, Some(&extras));
+            let items = game.res.shared_items();
+            game.restore_moving_piston(&mut lp.common, at, piston, Some(&extras), &items);
             assert!(lp.common.lv.world.block_entities.land(to));
             assert!(matches!(
                 lp.common.lv.world.block_entities.get(&to),
@@ -119,7 +121,8 @@ pub(crate) mod tests {
             let mut extras = ChunkExtras::default();
             extras.block_entities.push(Tag::Compound(bad));
             lp.common.lv.world.block_entities.remove(&to);
-            game.restore_moving_piston(&mut lp.common, at, piston, Some(&extras));
+            let items = game.res.shared_items();
+            game.restore_moving_piston(&mut lp.common, at, piston, Some(&extras), &items);
             assert!(lp.common.lv.world.block_entities.carried(&to).is_none());
             assert!(
                 lp.common.lv

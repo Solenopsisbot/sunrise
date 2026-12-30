@@ -19,7 +19,7 @@ AbstractContainerScreen.extractLabels	inline	crates/sunrise-client-gameplay/src/
 AbstractContainerScreen.recalculateQuickCraftRemaining	port	crates/sunrise-sim/src/menu/click.rs::Menu::quick_craft_preview	returns the count left in hand
 AbstractContainerScreen.getHoveredSlot	port	crates/sunrise-client-gameplay/src/game/interface/inventory_slots_client.rs::Game::slot_at
 AbstractContainerScreen.slotClicked	port	crates/sunrise-client-gameplay/src/game/interface/menu_clicks_client.rs::ClientGame::menu_ops	includes the bundle unselect of onMouseClickAction; sent to the server on a remote game
-AbstractContainerScreen.mouseClicked	port	crates/sunrise-client-gameplay/src/game/interface/inventory_input.rs::Game::inventory_press	press logic is container_screen::Clicks::press; double click gathers, Shift double click quick-moves all
+AbstractContainerScreen.mouseClicked	port	crates/sunrise-client-gameplay/src/game/interface/inventory_input.rs::Game::inventory_press	press logic is container_screen::Clicks::press; a double click's release (inventory_mouse_release) gathers, or with Shift quick-moves all
 AbstractContainerScreen.mouseDragged	port	crates/sunrise-client-gameplay/src/game/interface/inventory_input.rs::Game::inventory_drag_move
 AbstractContainerScreen.isHovering	port	crates/sunrise-client-gameplay/src/game/interface/inventory_slots_client.rs::Game::slot_at	hit box is the 16x16 slot grown by one pixel on each side, like vanilla
 AbstractContainerScreen.onMouseClickAction	inline	crates/sunrise-client-gameplay/src/game/interface/menu_clicks_client.rs::ClientGame::menu_ops	Shift click or swap clears a bundle's selection

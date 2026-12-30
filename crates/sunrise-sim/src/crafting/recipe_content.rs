@@ -4,6 +4,7 @@ use super::{
     qualified,
 };
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
 use sunrise_core::identifier::Identifier;
 
 impl Recipes {
@@ -72,8 +73,8 @@ impl Ingredient {
         }
         // An empty holder set carries no candidate matches, not a missing slot.
         let mut ingredient = Self::of(Vec::new());
-        ingredient.items = items;
-        ingredient.order = order;
+        ingredient.items = Arc::new(items);
+        ingredient.order = Arc::new(order);
         Ok(ingredient)
     }
 }

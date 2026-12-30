@@ -55,7 +55,7 @@ impl ClientGame<'_> {
         offer(lp, hit);
         let hit = self
             .cart_hit(lp)
-            .and_then(|(k, d)| Some((d, lp.common.lv.bodies.carts.get(k)?.kind.id().to_owned())));
+            .and_then(|(k, d)| Some((d, lp.common.lv.bodies.carts.get(k)?.id().to_owned())));
         offer(lp, hit);
         let hit = self
             .armor_stand_hit(lp)

@@ -7,6 +7,17 @@ fn fixture() -> (
     File,
     ModSelectionContext,
 ) {
+    fixture_with_roots(false, false)
+}
+fn fixture_with_roots(
+    symlink_game: bool,
+    symlink_home: bool,
+) -> (
+    tempfile::TempDir,
+    record::Reference,
+    File,
+    ModSelectionContext,
+) {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().canonicalize().unwrap();
     fs::write(path.join(".installed"), b"").unwrap();
@@ -26,11 +37,27 @@ fn fixture() -> (
             .unwrap(),
     );
     drop(registry.lock(&image.directory, LockMode::Shared).unwrap());
-    let context = ModSelectionContext {
+    let mut context = ModSelectionContext {
         game_dir: path.clone(),
-        home: path,
+        home: path.clone(),
         dev_mods: vec![],
     };
+    #[cfg(unix)]
+    {
+        let through_symlinked_ancestor = |name: &str| {
+            let ancestor = path.join(name);
+            std::os::unix::fs::symlink(path.parent().unwrap(), &ancestor).unwrap();
+            ancestor.join(path.file_name().unwrap())
+        };
+        if symlink_game {
+            context.game_dir = through_symlinked_ancestor("game-parent");
+        }
+        if symlink_home {
+            context.home = through_symlinked_ancestor("home-parent");
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (symlink_game, symlink_home);
     let (reference, file) = record::Reference::publish(&snapshot, &entry, &context).unwrap();
     (root, reference, file, context)
 }
@@ -78,6 +105,23 @@ fn bounded_record_authentication_roots_and_file_replacement_are_enforced() {
         let expanded: record::Reference = serde_json::from_value(value).unwrap();
         assert!(expanded.encode().is_err());
     }
+}
+#[cfg(unix)]
+#[test]
+fn launch_roots_resolve_symlinked_ancestors_for_publish_and_acquire() {
+    for (symlink_game, symlink_home) in [(true, false), (false, true)] {
+        let (_root, reference, _file, context) = fixture_with_roots(symlink_game, symlink_home);
+        assert!(reference.acquire(&context).is_ok());
+    }
+}
+#[cfg(unix)]
+#[test]
+fn launch_roots_refuse_symlinked_selected_root() {
+    let (root, reference, _file, mut context) = fixture();
+    let selected = root.path().join("selected");
+    std::os::unix::fs::symlink(&context.game_dir, &selected).unwrap();
+    context.game_dir = selected;
+    assert!(reference.acquire(&context).is_err());
 }
 #[cfg(unix)]
 #[test]

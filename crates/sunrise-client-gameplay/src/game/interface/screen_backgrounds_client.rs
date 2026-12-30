@@ -314,7 +314,8 @@ impl crate::game::ClientGame<'_> {
         self.native_screen_transparent_background(lp, screen, batch, &mut canceled);
         if !canceled {
             let atlas = &self.client.gui.atlas;
-            batch.fill_target(atlas, rgba(16, 16, 16, 160));
+            // `fillGradient` from 0xC0101010 to 0xD0101010 down the screen.
+            batch.fill_gradient_target(atlas, rgba(16, 16, 16, 192), rgba(16, 16, 16, 208));
         }
         // Screen.extractBackground draws deferred subtitles after its dimming and before widgets.
         self.draw_deferred_subtitles(batch);

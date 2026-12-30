@@ -873,6 +873,8 @@ fn decode_column(
         last_update: number(tag.get("LastUpdate")).unwrap_or(0),
         ..ChunkExtras::default()
     };
+    // Loader threads have no item catalog: `World::install_chunk_block_entities` settles the stacks.
+    let unsettled = crate::items::Items::default();
     if let Some(Tag::List(entities)) = tag.get("block_entities") {
         for e in entities {
             if let Some(at) = block_entity_order::saved_at(e, [*x, *z]) {
@@ -883,7 +885,7 @@ fn decode_column(
                 let state = chunk.block(x & 15, y, z & 15);
                 registry
                     .state(state)
-                    .and_then(|block| decode_block_entity_for_block(e, &block.name))
+                    .and_then(|block| decode_block_entity_for_block(e, &block.name, &unsettled))
                     .map(|(_, be)| (block_entity_pos((x, y, z), [chunk.x, chunk.z]), be))
             } else {
                 None
@@ -896,15 +898,10 @@ fn decode_column(
                             sunrise_mod_runtime::attachments::Attachments::from_nbt(data.clone()),
                         ));
                     }
-                    let name = if matches!(
-                        be.1,
-                        crate::containers::BlockEntity::Banner(_)
-                            | crate::containers::BlockEntity::Sign(_)
-                    ) {
+                    let name = if matches!(be.1, crate::containers::BlockEntity::Banner(_)) {
                         text(e.get("CustomName")).map(|name| string(&name))
                     } else {
-                        e.get("CustomName")
-                            .and_then(crate::block_entity_nbt::component)
+                        crate::block_entity_nbt::custom_name(e)
                     };
                     if let Some(name) = name {
                         chunk.block_names.push((be.0, name));
@@ -918,9 +915,20 @@ fn decode_column(
                     }
                     let mut source = e.clone();
                     if let Tag::Compound(map) = &mut source {
+                        let id = crate::block_entity_nbt::id(e).unwrap_or_default();
+                        if !crate::block_entity_nbt::keeps_custom_name(&id) {
+                            map.remove_str("CustomName");
+                        }
+                        if !crate::block_entity_nbt::keeps_lock(&id) {
+                            map.remove_str("lock");
+                        }
                         if randomizable {
                             map.remove_str("LootTable");
                             map.remove_str("LootTableSeed");
+                        }
+                        if matches!(&be.1, crate::containers::BlockEntity::Mod(m) if !m.lockable())
+                        {
+                            map.remove_str("lock");
                         }
                         if matches!(be.1, crate::containers::BlockEntity::Sign(_))
                             && !block.starts_with("minecraft:")

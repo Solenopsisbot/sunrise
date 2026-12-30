@@ -134,6 +134,33 @@ impl SourceLayout {
         Self::read_tracked(root, &mut crate::Inputs::default())
     }
 
+    /// Read an SDK's source layout. A verified runtime role requires a split marker.
+    pub(crate) fn read_for_sdk(root: &Path, allow_legacy_layout: bool) -> Result<Self, String> {
+        let path = root.join(MARKER);
+        match fs::read_to_string(&path) {
+            Ok(text) => match text.trim() {
+                "legacy" if allow_legacy_layout => Ok(LEGACY_LAYOUT),
+                "legacy" => Err(format!(
+                    "{}: SDK runtime role requires a split layout",
+                    path.display()
+                )),
+                "split" => Ok(crate::gameplay::GAMEPLAY_LAYOUT),
+                other => Err(format!(
+                    "{}: unknown source layout {other:?}",
+                    path.display()
+                )),
+            },
+            Err(error) if allow_legacy_layout && error.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!(
+                    "warning: source_layout_marker=missing path={} layout=legacy: the SDK records no runtime role and its source has no marker",
+                    path.display()
+                );
+                Ok(LEGACY_LAYOUT)
+            }
+            Err(error) => Err(format!("{}: {error}", path.display())),
+        }
+    }
+
     pub(crate) fn read_tracked(root: &Path, inputs: &mut crate::Inputs) -> Result<Self, String> {
         let path = root.join(MARKER);
         match inputs.read_to_string(&path) {
@@ -346,11 +373,33 @@ mod tests {
         let root = directory.path();
         let path = root.join(MARKER);
         assert_eq!(SourceLayout::read(root).unwrap(), LEGACY_LAYOUT);
+        assert_eq!(
+            SourceLayout::read_for_sdk(root, true).unwrap(),
+            LEGACY_LAYOUT
+        );
+        assert!(
+            SourceLayout::read_for_sdk(root, false)
+                .unwrap_err()
+                .contains("source-layout")
+        );
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "legacy\r\n").unwrap();
         assert_eq!(SourceLayout::read(root).unwrap(), LEGACY_LAYOUT);
+        assert_eq!(
+            SourceLayout::read_for_sdk(root, true).unwrap(),
+            LEGACY_LAYOUT
+        );
+        assert!(
+            SourceLayout::read_for_sdk(root, false)
+                .unwrap_err()
+                .contains("SDK runtime role requires a split layout")
+        );
         fs::write(&path, "split\n").unwrap();
         assert_eq!(SourceLayout::read(root).unwrap(), crate::GAMEPLAY_LAYOUT);
+        assert_eq!(
+            SourceLayout::read_for_sdk(root, false).unwrap(),
+            crate::GAMEPLAY_LAYOUT
+        );
         fs::write(&path, "splti\n").unwrap();
         assert!(
             SourceLayout::read(root)

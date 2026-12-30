@@ -34,6 +34,7 @@ fn kind(id: &str, blocks: &[&str]) -> BlockEntityType {
     BlockEntityType {
         id: id.into(),
         blocks: blocks.iter().map(|b| (*b).into()).collect(),
+        lockable: true,
     }
 }
 

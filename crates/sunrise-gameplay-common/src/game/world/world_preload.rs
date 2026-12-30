@@ -56,6 +56,7 @@ pub fn preload_world_data(
                         // The Overworld's feature decoration, which every
                         // seed shares: about 140 ms off opening the world.
                         let _ = data.prepare_decoration("minecraft:normal", "minecraft:overworld");
+                        preload_features(&resources, registry, &data_source, &Default::default());
                     }
                 });
             match spawned {
@@ -69,6 +70,7 @@ pub fn preload_world_data(
             let left = *left.get_or_insert_with(std::time::Instant::now);
             if left.elapsed() >= PRELOAD_KEPT && thread.is_finished() {
                 sunrise_sim::vanillagen::forget_shared_data();
+                crate::game::growth_features::forget_live_features();
                 crate::game::lan_common::sync::forget_sync_data();
                 crate::game::lan_common::sync::forget_server_sources();
                 sunrise_threads::release_free_memory();
@@ -79,14 +81,14 @@ pub fn preload_world_data(
     }
 }
 
-/// A launch that names a world (`--world`, `--quickPlaySingleplayer`): the
-/// same preload, started as soon as the block registry and the biomes are
+/// A launch that names a world (`--world`, `--quickPlaySingleplayer`, a dedicated
+/// server), by its `folder` under the game's: the same preload, started as soon as the block registry and the biomes are
 /// loaded, so it overlaps the rest of the startup instead of the world's
 /// opening. Read for the world's own data packs and preset, the bundle and
 /// decoration `make_streaming` asks for; a world they don't fit (one its
 /// upgrade rewrites) reads its own when it opens.
 pub(in crate::game) fn preload_launch_world(
-    folder: &str,
+    folder: &std::path::Path,
     resources: &std::path::Path,
     builtin_source: &sunrise_assets::resource_source::ResourceSource,
     data_source: &sunrise_assets::resource_source::ResourceSource,
@@ -101,7 +103,7 @@ pub(in crate::game) fn preload_launch_world(
     let Ok(dir) = std::env::current_dir() else {
         return;
     };
-    let world_root = dir.join("saves").join(folder);
+    let world_root = dir.join(folder);
     let resources = resources.to_owned();
     let builtin_source = builtin_source.clone();
     let data_source = data_source.clone();
@@ -119,13 +121,20 @@ pub(in crate::game) fn preload_launch_world(
             let enabled_features = level
                 .as_ref()
                 .map_or(&[][..], |l| l.enabled_features.as_ref());
-            let packs = data_repository(&world_root, &resources, &additional);
-            let enabled =
-                sunrise_level::datapack::enabled_ids(&world_root, &packs, enabled_features);
+            let packs = data_repository(&world_root, &resources, &additional)
+                .unwrap_or_else(|incomplete| incomplete.packs);
+            let saved = sunrise_level::datapack::SavedSelection::read_or_warn(&world_root);
+            let vanilla_disabled = saved.vanilla_disabled();
+            let enabled = sunrise_level::datapack::select_enabled(
+                &saved,
+                &packs,
+                enabled_features,
+                vanilla_disabled,
+            );
             let stack = crate::game::function_pack_stack::PackStack::new(
                 &builtin_source,
                 &data_source,
-                false,
+                vanilla_disabled,
                 packs,
                 enabled,
                 enabled_features,
@@ -154,6 +163,7 @@ pub(in crate::game) fn preload_launch_world(
                     .map(|g| g.settings());
                 let preset = sunrise_sim::save::WorldGen::noise_preset(generator);
                 let _ = data.prepare_decoration(preset, "minecraft:overworld");
+                preload_features(&resources, registry, &data_source, &overrides);
             }
             log::info!(
                 "Sunrise: world data preloaded for the launch's world in {} ms",
@@ -163,6 +173,20 @@ pub(in crate::game) fn preload_launch_world(
     match spawned {
         Ok(thread) => *preload = Preload::Started { thread, left: None },
         Err(e) => log::warn!("Sunrise: world data preload: {e}"),
+    }
+}
+
+/// The live features, and the placed ones among them the opening lists by decoding each.
+fn preload_features(
+    resources: &std::path::Path,
+    registry: &'static sunrise_world::registry::BlockRegistry,
+    source: &sunrise_assets::resource_source::ResourceSource,
+    overrides: &sunrise_world::worldgen::overrides::WorldgenOverrides,
+) {
+    if let Ok(Some(features)) =
+        crate::game::growth_features::live_features_for(resources, registry, source, overrides)
+    {
+        features.registry_ids("minecraft:worldgen/placed_feature");
     }
 }
 

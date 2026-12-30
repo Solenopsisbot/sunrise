@@ -128,6 +128,6 @@ Dolphin.MoveToItemGoal.start	port	crates/sunrise-sim/src/mobs/dolphin.rs::MoveTo
 AbstractChestedHorse.dropEquipment	port	crates/sunrise-sim/src/mobs/drops.rs::finish_death	the stored items and then a chest drop, chested cleared
 AbstractChestedHorse.addAdditionalSaveData	port	crates/sunrise-sim/src/entity_nbt/mob_write.rs::mob_to_nbt	ChestedHorse and Items for llamas, donkeys and mules
 AbstractChestedHorse.readAdditionalSaveData	port	crates/sunrise-sim/src/entity_nbt/mob_load.rs::mob_from_nbt	ChestedHorse and Items, 15 slots
-AbstractChestedHorse.getSlot	missing		slot 499 (horse.chest) is not mapped for mobs, so /item replace entity ... horse.chest does nothing; the mob slot names Sunrise resolves are the eight of loot::EQUIPMENT_SLOTS
+AbstractChestedHorse.getSlot	port	crates/sunrise-gameplay/src/game/administration/commands/items_server.rs::Game::set_mount_chest	slot 499 (horse.chest); entity_slot gives it to the mounts that take a chest
 AbstractChestedHorse.equipChest	port	crates/sunrise-gameplay/src/game/mobs/mounts.rs::Game::interact_mount	tamed donkey or mule takes a held chest with the sound; llamas do it in game/mobs/llamas.rs interact_llama
 AbstractChestedHorse.playChestEquipsSound	inline	crates/sunrise-gameplay/src/game/mobs/mounts.rs::Game::interact_mount	entity.donkey.chest with the random pitch; llamas play entity.llama.chest in llama_sound

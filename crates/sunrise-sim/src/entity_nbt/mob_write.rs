@@ -768,8 +768,8 @@ pub fn write_mob(
             Tag::List(
                 m.extra
                     .inventory
-                    .iter()
-                    .map(|stack| crate::save::item_to_nbt(stack, items))
+                    .stacks()
+                    .map(|(_, stack)| crate::save::item_to_nbt(stack, items))
                     .collect(),
             ),
         );
@@ -1010,8 +1010,8 @@ pub fn write_mob(
                     Tag::List(
                         m.extra
                             .inventory
-                            .iter()
-                            .map(|stack| crate::save::item_to_nbt(stack, items))
+                            .stacks()
+                            .map(|(_, stack)| crate::save::item_to_nbt(stack, items))
                             .collect(),
                     ),
                 );
@@ -1056,13 +1056,16 @@ pub fn write_mob(
             let chested = synced.species().and_then(|s| s.chested()).unwrap_or(false);
             if llama || matches!(id, "minecraft:donkey" | "minecraft:mule") {
                 map.insert("ChestedHorse".into(), Tag::Byte(i8::from(chested)));
+            } else {
+                map.remove(&"ChestedHorse".into());
             }
-            if !camel && chested && !m.extra.items.is_empty() {
+            // AbstractChestedHorse writes the list whenever there is a chest, an empty one too.
+            if !camel && chested {
                 map.insert(
                     "Items".into(),
                     crate::save::encode_items(&m.extra.items, items),
                 );
-            } else if !camel {
+            } else {
                 map.remove(&"Items".into());
             }
             // Llama and TraderLlama follow the AbstractChestedHorse fields.

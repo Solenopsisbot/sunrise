@@ -211,6 +211,40 @@ level goes, and never for a vanilla block entity. The chunk-wide notice is `chun
 server hook told after the chunk's block entities; a client is told of the block entities alone
 ([hook notes](https://github.com/sunrise-org/sunrise/blob/main/crates/sunrise-mod-vocab/src/hooks/on_chunk_unloaded.rs)).
 
+## When the instance is removed
+
+A chunk unload is not the only way a machine leaves: its block can be replaced, or a mod can take the
+instance out with `BlockEntityRef::remove`. That is `set_removed`, vanilla's `BlockEntity.setRemoved`, and
+it is where a part retires the instance's own entry, so a machine placed again at the same position does
+not inherit the old one's place on a network or its open handler.
+
+```rust,ignore
+struct Node;
+#[mod_api::sunrise_part]
+impl mod_api::BlockEntityPart for Node {
+    fn set_removed(
+        &self,
+        _: &mut dyn mod_api::LevelRandomHost,
+        event: &mut mod_api::SetRemovedEvent,
+    ) {
+        // The handle equals the one `host.block_entity` gave while it was resident;
+        // a later instance at the same position gets a different one.
+        NETWORK.lock().unwrap().remove(&event.block_entity);
+    }
+}
+// In Hooks::register:
+// registrar.block_entity_part(&node_type, Node)?;
+```
+
+It is told once per instance, on the server, whether the write ran the block's `pre_remove_side_effects`
+or suppressed them, and for an explicit removal that leaves the block alone. The departing instance's data
+and attachments are already gone, so retire from what you keep, and use `event.pos` rather than asking the
+level what stands there now. A removal inside a transaction is told when it commits, and not at all when
+it aborts. Vanilla also calls `setRemoved` on every block entity of an unloading chunk
+(`LevelChunk.clearAllBlockEntities`); Sunrise does not fire `set_removed` there, so retire what must go with
+the chunk in `on_chunk_unloaded` as well
+([hook notes](https://github.com/sunrise-org/sunrise/blob/main/crates/sunrise-mod-vocab/src/hooks/set_removed.rs)).
+
 ## Client ticks: a machine's hum
 
 What a running machine does on the client alone (a looping hum, smoke from its chimney, a part eased between
@@ -497,7 +531,7 @@ fn register_machine(r: &mut dyn Registrar) -> Result<(), String> {
         outputs: vec![1],
         insert_rules: vec![],
         menu: Some(MENU.into()),
-        items_path: vec![],
+        ..Default::default()
     });
     r.register_menu_screen(MENU, Arc::new(
         |_: &dyn ClientHost, open: MenuScreenOpen<'_>| {
@@ -571,4 +605,10 @@ each notify, and `event.tag` contains only the arriving fields, while the scoped
 sees the merged copy.
 It cannot change the arriving tag. Vanilla entities, missing tags, missing client
 entities and mismatched types do not call it. Server tag production uses
-`block_entity_update_tag`.
+`block_entity_update_tag`: the hook that builds a mod block entity's tag gets `event.level`, the
+handle of the level the block entity is in, and a read-only host, so the tag can follow the
+level's own state (`level.game_time(host)`, `level.day_time(host)`,
+`host.tick_rate_is_frozen()`), which is the pass's and not a snapshot of the chunk's first send.
+The host also answers the load-owned item, block, effect and fluid keys and their canonical ids,
+so a machine sends an item it shows as `stack.to_nbt(host)` and reads it back from `entity.nbt()`;
+reads that need the level's live host refuse there.

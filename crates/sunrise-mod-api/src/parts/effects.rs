@@ -132,6 +132,116 @@ pub mod tests {
 }
 
 impl EffectsRegistrar for PartRegistrar {
+    fn declare_mob_effect(
+        &mut self,
+        path: &str,
+        definition: MobEffectDefinition,
+    ) -> Result<crate::EffectKey, crate::DeclarationError> {
+        use crate::DeclarationError;
+        let id = qualified(self.mod_id, path);
+        let result = (|| {
+            if mod_vocab::__private::parts_installation::parts_installed()
+                && !REGISTERING_KEYS.with_borrow(Option::is_some)
+            {
+                return Err(DeclarationError::RegistrationClosed { id });
+            }
+            if crate::Identifier::parse_namespaced(&id).is_none() {
+                return Err(DeclarationError::InvalidId { id });
+            }
+            if self.declaration_side_not_both(&id) {
+                return Err(DeclarationError::Rejected {
+                    id,
+                    reason: "only side = \"both\" packages may declare mob effects".into(),
+                });
+            }
+            if self.mob_effects.iter().any(|declared| declared.id == id) {
+                return Err(DeclarationError::Rejected {
+                    id,
+                    reason: "duplicate mob effect".into(),
+                });
+            }
+            if self.has_builtin_entry("minecraft:mob_effect", &id) {
+                return Err(DeclarationError::Rejected {
+                    id,
+                    reason: "built-in mob effect".into(),
+                });
+            }
+            if id.starts_with("minecraft:") {
+                return Err(DeclarationError::Rejected {
+                    id,
+                    reason: "the minecraft namespace is reserved for built-in mob effects".into(),
+                });
+            }
+            if definition.color > 0xFF_FFFF {
+                return Err(DeclarationError::Rejected {
+                    id,
+                    reason: "color is RGB, 0 to 16777215 (0xFFFFFF)".into(),
+                });
+            }
+            for (i, modifier) in definition.attribute_modifiers.iter().enumerate() {
+                let entry = format!("attribute_modifiers[{i}]");
+                if crate::Identifier::parse_namespaced(&modifier.attribute).is_none() {
+                    return Err(DeclarationError::Rejected {
+                        id,
+                        reason: format!(
+                            "{entry}: attribute {:?} is an attribute id (namespace:path)",
+                            modifier.attribute
+                        ),
+                    });
+                }
+                if crate::Identifier::parse_namespaced(&modifier.id).is_none() {
+                    return Err(DeclarationError::Rejected {
+                        id,
+                        reason: format!(
+                            "{entry}: id {:?} is a modifier id (namespace:path)",
+                            modifier.id
+                        ),
+                    });
+                }
+                if !modifier.amount.is_finite() {
+                    return Err(DeclarationError::Rejected {
+                        id,
+                        reason: format!("{entry}: amount must be finite"),
+                    });
+                }
+                if let Some(first) = definition.attribute_modifiers[..i]
+                    .iter()
+                    .position(|m| m.attribute == modifier.attribute)
+                {
+                    return Err(DeclarationError::Rejected {
+                        id,
+                        reason: format!(
+                            "attribute_modifiers[{first}] ({}) and {entry} ({}) both modify {}: one modifier per attribute",
+                            definition.attribute_modifiers[first].id,
+                            modifier.id,
+                            modifier.attribute
+                        ),
+                    });
+                }
+            }
+            self.mob_effects.push(MobEffectDeclaration::new(
+                self.mod_id,
+                id.clone(),
+                definition,
+            ));
+            match self
+                .registry_keys
+                .borrow_mut()
+                .effects
+                .request(self.mod_id, &id)
+            {
+                Ok(slot) => Ok(mod_vocab::__private::parts_installation::effect_key(slot)),
+                Err(reason) => Err(DeclarationError::Rejected { id, reason }),
+            }
+        })();
+        result.inspect_err(|error| {
+            self.refused.push(format!(
+                "mod {} mob effect declaration refused: {error}",
+                self.mod_id
+            ));
+        })
+    }
+
     fn attach_mob_effect_part(
         &mut self,
         effect: &crate::EffectKey,
@@ -190,6 +300,9 @@ impl PartRegistrar {
         let mut ids: Vec<_> = self.parts.effects.keys().cloned().collect();
         ids.sort_unstable();
         for id in ids {
+            if self.mob_effects.iter().any(|declared| *declared.id == *id) {
+                continue;
+            }
             let namespace = id.split_once(':').map_or("", |(namespace, _)| namespace);
             if packages
                 .iter()
@@ -211,5 +324,134 @@ impl PartRegistrar {
                 true
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod declaration_tests {
+    use super::*;
+
+    fn glow() -> MobEffectDefinition {
+        MobEffectDefinition::new(crate::EffectCategory::Beneficial, 0x94A061)
+    }
+
+    #[test]
+    fn mob_effect_declaration_accepts_bare_and_explicit_namespaces_and_refuses_duplicates_and_invalid_ids()
+     {
+        let mut registrar = PartRegistrar::new("demo");
+        let key = registrar.declare_mob_effect("glow", glow()).unwrap();
+        assert_eq!(registrar.mob_effects[0].id, "demo:glow");
+        assert_eq!(key, registrar.effect_key("demo:glow"));
+        registrar.declare_mob_effect("other:spark", glow()).unwrap();
+        assert_eq!(
+            registrar
+                .mob_effects
+                .iter()
+                .map(|declared| declared.id.as_str())
+                .collect::<Vec<_>>(),
+            ["demo:glow", "other:spark"]
+        );
+        assert!(registrar.declare_mob_effect("demo:glow", glow()).is_err());
+        registrar.mod_id = "second";
+        assert!(registrar.declare_mob_effect("demo:glow", glow()).is_err());
+        for id in ["demo:", ":glow", "demo:Glow", "demo:a:b"] {
+            assert_eq!(
+                registrar.declare_mob_effect(id, glow()),
+                Err(crate::DeclarationError::InvalidId { id: id.into() })
+            );
+        }
+        assert_eq!(registrar.mob_effects.len(), 2);
+    }
+
+    #[test]
+    fn mob_effect_declaration_refuses_bad_color_and_modifiers_and_stores_nothing() {
+        let mut registrar = PartRegistrar::new("demo");
+        assert!(
+            registrar
+                .declare_mob_effect(
+                    "glow",
+                    MobEffectDefinition::new(crate::EffectCategory::Beneficial, 0x0100_0000),
+                )
+                .is_err()
+        );
+        let duplicate_attributes = glow()
+            .with_attribute_modifier(MobEffectAttributeModifier::new(
+                "minecraft:movement_speed",
+                "demo:one",
+                0.2,
+                crate::AttributeOperation::AddMultipliedTotal,
+            ))
+            .with_attribute_modifier(MobEffectAttributeModifier::new(
+                "minecraft:movement_speed",
+                "demo:two",
+                0.1,
+                crate::AttributeOperation::AddValue,
+            ));
+        assert!(
+            registrar
+                .declare_mob_effect("glow", duplicate_attributes)
+                .is_err()
+        );
+        let non_finite = glow().with_attribute_modifier(MobEffectAttributeModifier::new(
+            "minecraft:movement_speed",
+            "demo:boost",
+            f64::NAN,
+            crate::AttributeOperation::AddValue,
+        ));
+        assert!(registrar.declare_mob_effect("glow", non_finite).is_err());
+        let bad_attribute = glow().with_attribute_modifier(MobEffectAttributeModifier::new(
+            "Not An Id",
+            "demo:boost",
+            0.2,
+            crate::AttributeOperation::AddValue,
+        ));
+        assert!(registrar.declare_mob_effect("glow", bad_attribute).is_err());
+        let bad_modifier_id = glow().with_attribute_modifier(MobEffectAttributeModifier::new(
+            "minecraft:movement_speed",
+            "boost",
+            0.2,
+            crate::AttributeOperation::AddValue,
+        ));
+        assert!(
+            registrar
+                .declare_mob_effect("glow", bad_modifier_id)
+                .is_err()
+        );
+        assert!(registrar.mob_effects.is_empty());
+    }
+
+    #[test]
+    fn mob_effect_declaration_refuses_a_builtin_key() {
+        let data = mod_vocab::__private::RegistrationData::new(
+            [(
+                "minecraft:mob_effect".into(),
+                vec!["minecraft:speed".into()],
+            )]
+            .into(),
+            Default::default(),
+            crate::InstanceDirectory::from_path(std::path::Path::new("unused")).unwrap(),
+            crate::RuntimeEnvironment::new(
+                crate::Dist::Client,
+                "26.3".into(),
+                "test".into(),
+                false,
+            ),
+        );
+        crate::load_state::with_test_registration_data(data, || {
+            let mut registrar = PartRegistrar::new("demo");
+            assert_eq!(
+                registrar.declare_mob_effect("minecraft:speed", glow()),
+                Err(crate::DeclarationError::Rejected {
+                    id: "minecraft:speed".into(),
+                    reason: "built-in mob effect".into(),
+                })
+            );
+            assert!(
+                registrar
+                    .declare_mob_effect("minecraft:glow", glow())
+                    .is_err()
+            );
+            assert!(registrar.mob_effects.is_empty());
+        });
     }
 }

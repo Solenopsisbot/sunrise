@@ -1475,6 +1475,7 @@ mod hub_tests {
     /// never learn the held player's entity.
     #[test]
     fn a_held_player_sees_the_world_without_the_world_seeing_it() {
+        use sunrise_protocol::packets::play::{AcceptTeleportation, Serverbound};
         let mut hub = hub();
         let mut world = crate::world::World::new(sunrise_world::registry::BlockStateId(0), 0);
         for x in -5..=5 {
@@ -1508,10 +1509,42 @@ mod hub_tests {
         let mut ctx = tick_context(overworld_row(&hub), &mut world, &border, &mut next);
         let (mut held_chunks, mut watcher_chunks) = (0, 0);
         let (mut held_adds, mut watcher_adds) = (Vec::new(), Vec::new());
-        for _ in 0..30 {
+        for tick in 0..30 {
+            if tick == 1 {
+                // The placed watcher confirms its initial position after the first batch.
+                // The held guest must still see the level even without that confirmation.
+                let [x, y, z] = hub.position(0);
+                hub.guests.update(0, |g| {
+                    let id = g.teleport_counter;
+                    g.awaiting_teleport = Some((id, [x, y, z]));
+                    g.inbox.push_back(crate::lan::guest::InboxItem::uncredited(
+                        Serverbound::AcceptTeleportation(AcceptTeleportation {
+                            id,
+                            x,
+                            y,
+                            z,
+                            yaw: 0.0,
+                            pitch: 0.0,
+                        }),
+                    ));
+                });
+                hub.hub.begin_ingress();
+                hub.hub.drain_packets(
+                    &mut ctx,
+                    &mut hub.slab,
+                    &crate::store::riding::RidingGraph::new(),
+                );
+            }
             hub.hub
                 .tick_level(&mut ctx, TrackPhase::Scheduled, None, &mut hub.slab);
             hub.end_tick();
+            hub.hub.send_chunk_batches(
+                ctx.level,
+                ctx.world,
+                ctx.streaming,
+                ctx.ticking.as_ref(),
+                &mut hub.slab,
+            );
             let mine_now = packets(&mine);
             let seen_now = packets(&seen);
             held_chunks += mine_now
@@ -2702,6 +2735,7 @@ mod hub_tests {
         let done = crate::lan::import::import_player(
             &mut hub.hub,
             &attributes,
+            &crate::items::Items::default(),
             uuid,
             request,
             level,
@@ -2773,6 +2807,7 @@ mod hub_tests {
             let done = crate::lan::import::import_player(
                 &mut hub.hub,
                 motion.attributes(),
+                &crate::items::Items::default(),
                 UUID_N,
                 &serde_json::json!({ "record": record, "place": false, "parts": ["effects"] }),
                 None,
@@ -2848,6 +2883,7 @@ mod hub_tests {
         let done = crate::lan::import::import_player(
             &mut hub.hub,
             motion.attributes(),
+            &crate::items::Items::default(),
             UUID_N,
             &serde_json::json!({ "record": record, "place": false }),
             None,

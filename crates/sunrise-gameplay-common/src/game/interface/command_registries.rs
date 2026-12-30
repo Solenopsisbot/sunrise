@@ -3,6 +3,7 @@
 use crate::game::chat_common::TimeMarker;
 use crate::game::clocks::{ClockLayout, WorldClocks, same_clock_names};
 use std::collections::BTreeMap;
+use sunrise_command::Registries;
 
 /// Extracts every timeline's `(clock, period)` and every clock's time markers from the world's
 /// `minecraft:timeline` table (`ServerClockManager.init`).
@@ -29,6 +30,45 @@ pub fn timelines_and_markers(
         }
     }
     (timelines, markers)
+}
+
+/// Adds the entries mods registered to the built-in registries an export lists for the game alone,
+/// so that commands know them and data that names them is kept. Each list stays sorted.
+pub fn add_mod_entries(registries: &mut Registries) {
+    let components = sunrise_protocol::item::custom::entries().map(|(_, name)| name.to_owned());
+    let attributes = mod_api::__private::attribute_declarations().iter();
+    let consume_effects = sunrise_world::component_value::consume_effects::entries();
+    let block_entities = sunrise_game_data::block_entity_types::current().into_iter();
+    let decorations = sunrise_sim::map_decoration_types::registered().ids();
+    let added: [(&str, Vec<String>); 5] = [
+        ("minecraft:data_component_type", components.collect()),
+        (
+            "minecraft:attribute",
+            attributes.map(|declared| declared.id.clone()).collect(),
+        ),
+        (
+            "minecraft:consume_effect_type",
+            consume_effects.map(|(name, _)| name.to_string()).collect(),
+        ),
+        (
+            "minecraft:block_entity_type",
+            block_entities
+                .flat_map(|types| types.names().map(str::to_owned))
+                .collect(),
+        ),
+        (
+            "minecraft:map_decoration_type",
+            decorations.map(str::to_owned).collect(),
+        ),
+    ];
+    for (registry, names) in added {
+        // Only an exported entry, so that a new one hides no ids.
+        if let Some(entry) = registries.by_registry.get_mut(registry) {
+            entry.ids.extend(names);
+            entry.ids.sort_unstable();
+            entry.ids.dedup();
+        }
+    }
 }
 
 pub trait CommandRegistriesGameExt1<'__sg>: crate::game::SideGame<'__sg> {
@@ -134,11 +174,54 @@ pub trait CommandRegistriesGameExt1<'__sg>: crate::game::SideGame<'__sg> {
             .iter()
             .map(|entry| entry.id.to_string())
             .collect();
+        let names = definitions
+            .list
+            .iter()
+            .map(|entry| (entry.id.to_string(), entry.description.clone()))
+            .collect();
         let mut tags: Vec<String> = definitions.tags.keys().cloned().collect(); // ORDER-FREE: sorted below
         tags.sort();
         let registries = &mut self.common_mut().ui.registries;
         registries.set_enchantment_ids(ids);
+        registries.enchantment_names = names;
         registries.enchantment_tags = Some(tags);
+    }
+
+    /// The registries a world's packs add to (trims, songs, banner patterns and the like): ids and tags as this world has them,
+    /// replaced whole, so another world's entries don't stay. Timelines, clocks and enchantments have their own tables, and the
+    /// game tests, which mods register too, stay as the world opened with them.
+    fn sync_pack_registries(&mut self) {
+        let Some(tables) = self.side_world_tables() else {
+            return;
+        };
+        let (ids, tags) = (
+            tables.packed_registries.whole_ids(),
+            tables.pack_tags.clone(),
+        );
+        let registries = &mut self.common_mut().ui.registries.by_registry;
+        // ORDER-FREE: keyed inserts into a BTreeMap
+        for (registry, ids) in ids {
+            if !matches!(
+                registry,
+                "minecraft:enchantment"
+                    | "minecraft:timeline"
+                    | "minecraft:world_clock"
+                    | "minecraft:test_instance"
+                    | "minecraft:test_environment"
+            ) {
+                registries.entry(registry.to_owned()).or_default().ids = ids;
+            }
+        }
+        for registry in crate::game::WorldTables::PACK_TAG_REGISTRIES {
+            // Only an exported entry, so that a new empty one hides no ids.
+            let Some(entry) = registries.get_mut(&format!("minecraft:{registry}")) else {
+                continue;
+            };
+            if let Some(tags) = tags.get(registry) {
+                entry.tags = tags.keys().cloned().collect(); // ORDER-FREE: sorted below
+                entry.tags.sort_unstable();
+            }
+        }
     }
 
     /// `ResourceOrIdArgument`'s loot tables from the active item tables.
@@ -156,18 +239,19 @@ pub trait CommandRegistriesGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         self.ui.registries.loot_tables = ids;
     }
 
-    /// Item and block tags bound into command registries from the active item tables.
+    /// Item, block, entity type and damage type tags bound into command registries from the
+    /// active tables.
     fn sync_pack_tag_ids(&mut self) {
-        let tags = |ids: &std::collections::HashMap<String, std::collections::HashSet<String>>| {
-            let mut out: Vec<String> = ids
-                .keys()
-                .map(|k| sunrise_command::args::normalize(k))
-                .collect();
+        fn sorted<'a>(tags: impl Iterator<Item = &'a str>) -> Vec<String> {
+            let mut out: Vec<String> = tags.map(sunrise_command::args::normalize).collect();
             out.sort();
             out
-        };
-        let item_tags = tags(&self.items().item_tags);
-        let block_tags = tags(&self.items().block_tags);
+        }
+        let items = self.items();
+        let item_tags = sorted(items.item_tags.keys().map(String::as_str));
+        let block_tags = sorted(items.block_tags.keys().map(String::as_str));
+        let entity_tags = sorted(items.entity_type_tags.members().keys().map(String::as_str));
+        let damage_tags = sorted(self.health_resources.damage.tags());
         let reg = &mut self.ui.registries;
         reg.item_tags.clone_from(&item_tags);
         reg.block_tags.clone_from(&block_tags);
@@ -175,6 +259,8 @@ pub trait CommandRegistriesGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         for (registry, tags) in [
             ("minecraft:item", item_tags),
             ("minecraft:block", block_tags),
+            ("minecraft:entity_type", entity_tags),
+            ("minecraft:damage_type", damage_tags),
         ] {
             if let Some(entry) = reg.by_registry.get_mut(registry) {
                 entry.tags = tags;
@@ -195,6 +281,67 @@ mod tests {
     use std::sync::Arc;
     use sunrise_level::environment::TimelineTable;
     use sunrise_world::environment_timeline::Timeline;
+
+    /// What a mod registered is known by its id, so a block's data that names it loses nothing.
+    #[test]
+    fn a_mods_own_entries_are_kept_in_block_data() {
+        use sunrise_game_data::block_entity_types::{BlockEntityTypes, scope};
+        struct Reach;
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for Reach {
+            fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+                let positive = mod_api::Sentiment::Positive;
+                r.declare_attribute(
+                    "demo:reach",
+                    1.0,
+                    0.0,
+                    9.0,
+                    true,
+                    positive,
+                    Default::default(),
+                )
+                .unwrap();
+            }
+        }
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new("demo", Box::new(Reach))].into();
+        mod_platform::testing::with_registered_mods(mods, || {
+            let names = ["minecraft:barrel", "demo:press"].map(String::from);
+            let _types = scope(BlockEntityTypes::new(BTreeMap::new(), names.to_vec(), names));
+            let camp = mod_api::MapDecorationType {
+                id: "demo:camp".into(),
+                sprite: "demo:gui/camp".into(),
+                show_on_item_frame: true,
+            };
+            sunrise_sim::map_decoration_types::register(vec![camp], |_| false);
+            let export = serde_json::json!({"by_registry": {
+                "minecraft:attribute": {"ids": ["minecraft:armor"], "tags": []},
+                "minecraft:block_entity_type": {"ids": ["minecraft:barrel"], "tags": []},
+                "minecraft:data_component_type": {"ids": [
+                    "minecraft:attribute_modifiers", "minecraft:block_entity_data",
+                    "minecraft:map_decorations"
+                ], "tags": []},
+                "minecraft:item": {"ids": ["minecraft:stick"], "tags": []},
+                "minecraft:map_decoration_type": {"ids": ["minecraft:red_x"], "tags": []},
+            }});
+            let mut registries = Registries::from_export(&export);
+            let given = r#"{Items:[{Slot:0b,components:{"minecraft:attribute_modifiers":[{amount:1.0d,id:"demo:a",operation:"add_value",type:"demo:reach"}],"minecraft:block_entity_data":{id:"demo:press",n:1},"minecraft:map_decorations":{base:{rotation:0.0f,type:"demo:camp",x:1.0d,z:2.0d}}},id:"minecraft:stick"}]}"#;
+            let given = sunrise_core::nbt::parse_snbt(given).unwrap().0;
+            let settled = |registries: &Registries| {
+                let mut tag = given.clone();
+                let errors =
+                    sunrise_command::block_fields::settle("minecraft:barrel", &mut tag, registries);
+                (tag == given, errors.len())
+            };
+            assert_eq!(
+                settled(&registries),
+                (false, 1),
+                "the export alone lists none of them"
+            );
+            add_mod_entries(&mut registries);
+            assert_eq!(settled(&registries), (true, 0));
+        })
+        .unwrap();
+    }
 
     #[test]
     fn pack_timeline_markers_bind_to_their_clocks_and_appear_in_time_commands() {

@@ -4,20 +4,19 @@
 //! Video+'s tabbed screen (General/Presets, Quality, Performance, Advanced, HDR) built on
 //! `ContainerObjectSelectionList` and `Slider`. Keeps vanilla `preferredGraphicsBackend` on
 //! vanilla Video Settings, keeps `sunrise-graphics.txt` as the single authoritative store,
-//! activates saved overrides once at startup via `register_render_controls`, and adds zero
-//! per-frame gameplay or tick hooks (`screen_render_post` early-returns unless Video+ is the
-//! active screen).
+//! activates saved overrides once at startup via `register_render_controls`, and defers queued
+//! widget refreshes to `client_tick_post` (the idle path checks only a dirty flag).
 
 pub mod presets;
 pub mod screen;
 
 use mod_api::client::widgets::Button;
 use mod_api::{
-    ClientHost, Hooks, RegisterRenderControlsEvent, RegistrationContext, ScreenInitPostEvent,
-    ScreenRenderPostEvent, Text,
+    ClientHost, ClientTickPostEvent, Hooks, RegisterRenderControlsEvent, RegistrationContext,
+    ScreenClosingEvent, ScreenInitPostEvent, ScreenRenderPostEvent, Text,
 };
 use screen::ScreenState;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Mod identifier matching `sunrise-mod.toml`.
 pub const MOD_ID: &str = "sunrise_video_plus";
@@ -32,7 +31,7 @@ pub fn mod_hooks() -> Box<dyn Hooks> {
 
 #[derive(Default)]
 pub struct VideoPlusMod {
-    state: Arc<Mutex<ScreenState>>,
+    state: Arc<ScreenState>,
 }
 
 /// Layout of the `Video+...` button on vanilla Video Settings (`[x, y, w, h]`).
@@ -55,6 +54,16 @@ pub fn video_plus_button_rect(screen_rect: [f32; 4]) -> [f32; 4] {
 
 #[mod_api::__subscriptions]
 impl Hooks for VideoPlusMod {
+    fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
+        screen::apply_pending_rebuild(host, &self.state);
+    }
+
+    fn screen_closing(&self, _host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
+        if event.screen.mod_screen == Some(MOD_ID) {
+            screen::discard_pending_rebuild(&self.state);
+        }
+    }
+
     fn register_render_controls(
         &self,
         _ctx: &RegistrationContext,

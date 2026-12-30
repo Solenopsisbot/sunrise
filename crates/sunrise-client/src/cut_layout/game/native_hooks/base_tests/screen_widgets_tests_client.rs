@@ -6,7 +6,7 @@ use crate::game::native_hooks::base::screen_widgets_tests::send_mouse_button;
 use crate::game::native_hooks::base::screen_widgets_tests::send_scroll;
 use crate::game::native_hooks::base::screen_widgets_tests::take_log;
 use mod_api::ScreenOpening;
-use mod_api::client::widgets::{Button, ButtonSprites, TextField, WidgetTooltip};
+use mod_api::client::widgets::{Button, ButtonSprites, ScreenChildKind, TextField, WidgetTooltip};
 use mod_api::prelude::ScreensClientHost as _;
 use mod_api::{
     ClientHost, DrawContext, Flow, Hooks, ModEntry, ScreenCharTypedPostEvent,
@@ -40,6 +40,9 @@ use {
 
 #[path = "screen_widgets_input_tests_client.rs"]
 pub(crate) mod input_routing;
+
+#[path = "creative_page_arrows_tests_client.rs"]
+mod creative_page_arrows;
 
 /// Attach a hidden offscreen window and renderer to `game` so screen hooks, `mod_screen_open`,
 /// and real `WindowEvent` input paths execute end to end. Returns the `EventLoop` (kept alive
@@ -3357,6 +3360,7 @@ fn press_id_and_mutating_widgets_from_screen_input_hooks_and_lazy_discovery() {
     struct InputMutator {
         fired: Arc<AtomicBool>,
         last_release_handled: Arc<AtomicBool>,
+        veto_block_editor_close: Arc<AtomicBool>,
     }
 
     #[mod_api::__subscriptions]
@@ -3400,15 +3404,28 @@ fn press_id_and_mutating_widgets_from_screen_input_hooks_and_lazy_discovery() {
             self.last_release_handled
                 .store(event.was_release_handled, Ordering::SeqCst);
         }
+
+        fn screen_opening(
+            &self,
+            _host: &dyn ClientHost,
+            event: &mut ScreenOpeningEvent<'_>,
+        ) -> Option<ScreenOpening> {
+            (event.current.id == "block_editor"
+                && event.new.id == "playing"
+                && self.veto_block_editor_close.load(Ordering::SeqCst))
+            .then_some(ScreenOpening::Cancel)
+        }
     }
 
     let fired = Arc::new(AtomicBool::new(false));
     let last_release_handled = Arc::new(AtomicBool::new(false));
+    let veto_block_editor_close = Arc::new(AtomicBool::new(false));
     let mods = vec![ModEntry::new(
         "input_mutator",
         Box::new(InputMutator {
             fired: fired.clone(),
             last_release_handled: last_release_handled.clone(),
+            veto_block_editor_close: veto_block_editor_close.clone(),
         }),
     )]
     .into();
@@ -3961,6 +3978,40 @@ fn press_id_and_mutating_widgets_from_screen_input_hooks_and_lazy_discovery() {
                 game.client.screen_state.0.widgets.active_redirect_button(),
                 None
             );
+
+            // A missing block entity asks to close the editor. If a screen hook vetoes that
+            // transition, restoring the block entity must let the existing editor keep working.
+            use sunrise_level::containers::BlockEntity;
+            use sunrise_level::structure_block::{StructureBlock, StructureMode};
+            let block_editor_pos = (0, 64, 0);
+            assert!(lp
+                .common
+                .lv
+                .world
+                .block_entities
+                .remove(&block_editor_pos)
+                .is_some());
+            veto_block_editor_close.store(true, Ordering::SeqCst);
+            let _ = game.hud_layers(lp, [640, 480]);
+            assert_eq!(
+                game.client.screen,
+                Screen::BlockEditor,
+                "a vetoed close keeps the block editor screen open"
+            );
+            lp.common.lv.world.block_entities.insert(
+                block_editor_pos,
+                BlockEntity::StructureBlock(Box::new(StructureBlock::new(StructureMode::Load))),
+            );
+            assert!(
+                game.at(lp).screen_widgets().unwrap().press(alpha_id),
+                "the editor's existing Alpha widget still dispatches after the entity returns"
+            );
+            assert_eq!(
+                std::mem::take(&mut *be_log.lock().unwrap()),
+                vec!["button:1".to_owned()],
+                "the retained editor handles the existing Alpha action"
+            );
+            veto_block_editor_close.store(false, Ordering::SeqCst);
             game.close_block_editor(lp);
             game.observe_screen(lp);
 
@@ -5820,4 +5871,277 @@ fn screen_focus_names_the_focused_child() {
             });
         },
     );
+}
+
+#[test]
+#[ignore = "daily"]
+fn dialog_text_value_setter_fills_fields_without_submitting() {
+    if run_fresh_cases(
+        "cut_layout::game::client_side::native_hooks_client::base::screen_widgets_tests::dialog_text_value_setter_fills_fields_without_submitting",
+        "SUNRISE_DIALOG_TEXT_SETTER_CHILD",
+        &["window"],
+    ) {
+        return;
+    }
+
+    struct DialogFieldMod {
+        ids: Arc<Mutex<Vec<ScreenWidgetId>>>,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[mod_api::__subscriptions]
+    impl Hooks for DialogFieldMod {
+        fn screen_init_post(&self, _host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+            if event.screen.id != "dialog" || !self.ids.lock().unwrap().is_empty() {
+                return;
+            }
+            let change_log = self.log.clone();
+            let field =
+                TextField::new([40.0, 80.0, 80.0, 18.0], 8).on_change(move |text, _host| {
+                    change_log.lock().unwrap().push(text.to_owned());
+                });
+            let field_id = event.widgets.add_text_field(field);
+            assert!(event.widgets.set_text_value(field_id, "staged"));
+            let readonly_id = event
+                .widgets
+                .add_text_field(TextField::new([40.0, 104.0, 80.0, 18.0], 8).editable(false));
+            self.ids.lock().unwrap().extend([field_id, readonly_id]);
+        }
+    }
+
+    let ids = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mods: Arc<[ModEntry]> = vec![ModEntry::new(
+        "dialog_text_setter_mod",
+        Box::new(DialogFieldMod {
+            ids: ids.clone(),
+            log: log.clone(),
+        }),
+    )]
+    .into();
+
+    with_mods(mods, || {
+        with_client_game(|game| {
+            game.with_here(|game, lp| {
+                let (_event_loop, _win_id) = attach_offscreen_window(game, lp);
+
+                let dialog = sunrise_command::snbt::parse_fully(
+                    r#"{type:"minecraft:notice",title:"Login",pause:false,after_action:"none",inputs:[{type:"minecraft:text",key:"user",label:"User",max_length:8},{type:"minecraft:text",key:"pass",label:"Pass",max_length:4},{type:"minecraft:boolean",key:"agree",label:"Agree"},{type:"minecraft:number_range",key:"level",label:"Level",start:0.0f,end:10.0f,initial:5.0f}],action:{label:"Submit",action:{type:"minecraft:dynamic/run_command",template:"login $(user) $(pass)"}}}"#,
+                )
+                .unwrap();
+                game.show_dialog(lp, &dialog);
+                game.observe_screen(lp);
+
+                let mounted_ids = ids.lock().unwrap().clone();
+                assert_eq!(mounted_ids.len(), 2, "mounted id and read-only id");
+                let (user_id, pass_id, checkbox_id, slider_id, submit_id) = {
+                    let mut host = game.at(lp);
+                    let widgets = host.screen_widgets().unwrap();
+                    let children = widgets.children();
+                    let mounted_text = children
+                        .iter()
+                        .filter(|c| mounted_ids.contains(&c.id))
+                        .inspect(|c| assert_eq!(c.kind, ScreenChildKind::TextField))
+                        .count();
+                    assert_eq!(mounted_text, 2, "mounted fields are TextFields");
+                    let engine_text = children
+                        .iter()
+                        .filter(|c| !mounted_ids.contains(&c.id) && c.kind == ScreenChildKind::TextField)
+                        .count();
+                    assert_eq!(engine_text, 2, "two dialog text inputs");
+                    let find_msg = |needle: &str| {
+                        children
+                            .iter()
+                            .find(|c| {
+                                c.message
+                                    .as_ref()
+                                    .is_some_and(|m| format!("{m:?}").contains(needle))
+                            })
+                            .unwrap_or_else(|| panic!("Dialog exposes {needle}"))
+                    };
+                    let user = find_msg("User");
+                    let pass = find_msg("Pass");
+                    assert_eq!(user.kind, ScreenChildKind::TextField);
+                    assert_eq!(pass.kind, ScreenChildKind::TextField);
+                    let checkbox = children
+                        .iter()
+                        .find(|c| c.kind == ScreenChildKind::Checkbox)
+                        .expect("Dialog exposes Agree checkbox");
+                    let slider = children
+                        .iter()
+                        .find(|c| c.kind == ScreenChildKind::Slider)
+                        .expect("Dialog exposes Level slider");
+                    let submit = find_msg("Submit");
+                    assert_eq!(submit.kind, ScreenChildKind::Button);
+                    (user.id, pass.id, checkbox.id, slider.id, submit.id)
+                };
+
+                assert!(game.at(lp).screen_widgets().unwrap().set_text_value(user_id, "alice"));
+                assert!(game.at(lp).screen_widgets().unwrap().set_text_value(pass_id, "secretpw"));
+                assert!(!game.at(lp).screen_widgets().unwrap().set_text_value(submit_id, "x"));
+                assert!(!game.at(lp).screen_widgets().unwrap().set_text_value(checkbox_id, "x"));
+                assert!(!game.at(lp).screen_widgets().unwrap().set_text_value(slider_id, "x"));
+                assert!(!game.at(lp).screen_widgets().unwrap().set_text_value(ScreenWidgetId::from_raw(999_999), "x"));
+
+                assert!(game.dialog_open(), "setting text must not submit the dialog");
+                let input_value = |game: &sunrise_client_gameplay::game::ClientGame<'_>, key: &str| {
+                    game.dialog_status()["open"]["inputs"]
+                        .as_array()
+                        .expect("dialog inputs")
+                        .iter()
+                        .find(|input| input["key"] == key)
+                        .unwrap_or_else(|| panic!("dialog input {key}"))["value"]
+                        .clone()
+                };
+                assert_eq!(input_value(game, "user"), "alice");
+                assert_eq!(input_value(game, "pass"), "secr", "max_length truncates");
+
+                assert!(log.lock().unwrap().is_empty(), "a staged write fires no on_change");
+                assert!(game.at(lp).screen_widgets().unwrap().set_text_value(mounted_ids[0], "mounted-value-over"));
+                assert_eq!(*log.lock().unwrap(), ["mounted-"], "one on_change with the stored value");
+                assert!(game.at(lp).screen_widgets().unwrap().set_text_value(mounted_ids[0], "mounted-"));
+                assert_eq!(log.lock().unwrap().len(), 1, "an unchanged value fires no on_change");
+                assert!(!game.at(lp).screen_widgets().unwrap().set_text_value(mounted_ids[1], "x"));
+
+                assert!(game.at(lp).screen_widgets().unwrap().set_text_value(pass_id, ""));
+                assert_eq!(input_value(game, "pass"), "");
+                assert!(game.at(lp).screen_widgets().unwrap().set_text_value(pass_id, "pw"));
+                assert_eq!(input_value(game, "pass"), "pw");
+
+                assert!(game.at(lp).screen_widgets().unwrap().press(submit_id));
+
+                game.close_dialogs();
+                game.observe_screen(lp);
+                let mut host = game.at(lp);
+                if let Some(widgets) = host.screen_widgets() {
+                    assert!(!widgets.set_text_value(user_id, "x"), "stale id after close");
+                }
+            });
+        });
+    });
+}
+
+/// Per-screen instance identity (#8514): stable across a resize, `None` once closed, distinct on
+/// reopen, and given back when an overlay closes, with and without screen-change listeners.
+#[test]
+#[ignore = "daily"]
+fn current_screen_instance_mints_stable_across_resize_and_distinct_on_reopen() {
+    const CASE: &str = "SUNRISE_SCREEN_INSTANCE_CHILD";
+    if run_fresh_cases(
+        "cut_layout::game::client_side::native_hooks_client::base::screen_widgets_tests::current_screen_instance_mints_stable_across_resize_and_distinct_on_reopen",
+        CASE,
+        &["hooked", "unhooked"],
+    ) {
+        return;
+    }
+
+    struct OpeningListener;
+    #[mod_api::__subscriptions]
+    impl Hooks for OpeningListener {
+        fn screen_opening(
+            &self,
+            _host: &dyn ClientHost,
+            _event: &mut ScreenOpeningEvent<'_>,
+        ) -> Option<ScreenOpening> {
+            None
+        }
+    }
+    struct InitListener;
+    #[mod_api::__subscriptions]
+    impl Hooks for InitListener {
+        fn screen_init_post(&self, _host: &dyn ClientHost, _event: &mut ScreenInitPostEvent<'_>) {}
+    }
+
+    let listener: Box<dyn Hooks> = match std::env::var(CASE).as_deref() {
+        Ok("hooked") => Box::new(OpeningListener),
+        _ => Box::new(InitListener),
+    };
+    let mods: Arc<[ModEntry]> = vec![ModEntry::new("screen_instance_mod", listener)].into();
+    with_mods(mods, || {
+        with_client_game(|game| {
+            game.with_here(|game, lp| {
+                let (_event_loop, win_id) = attach_offscreen_window(game, lp);
+                let read =
+                    |game: &sunrise_client_gameplay::game::ClientGame<'_>,
+                     lp: &sunrise_client_gameplay::game::ClientTurn| {
+                        game.at_ref(lp).current_screen_instance()
+                    };
+                game.client.screen = Screen::Playing;
+                assert_eq!(read(game, lp), None);
+                game.set_screen(lp, Screen::Inventory);
+                game.observe_screen(lp);
+                let first = read(game, lp).expect("inventory instance");
+                game.handle_window_event(
+                    lp,
+                    &NoLoop,
+                    win_id,
+                    WindowEvent::Resized(PhysicalSize::new(800, 600)),
+                    InputOrigin::User,
+                );
+                game.observe_screen(lp);
+                assert_eq!(read(game, lp), Some(first));
+                game.set_screen(lp, Screen::Playing);
+                game.observe_screen(lp);
+                assert_eq!(read(game, lp), None);
+                game.set_screen(lp, Screen::Inventory);
+                game.observe_screen(lp);
+                let second = read(game, lp).expect("reopened inventory instance");
+                assert_ne!(second, first);
+
+                game.open_screen_overlay(lp, "link_prompt", |game, _lp| {
+                    game.client.link_prompt = Some("https://example.com".into());
+                });
+                let overlay = read(game, lp).expect("overlay instance");
+                assert_ne!(overlay, second);
+                game.client.link_prompt = None;
+                game.observe_screen(lp);
+                let revealed = read(game, lp).expect("revealed inventory instance");
+                assert_eq!(revealed, second);
+
+                // Overlay over overlay: each layer gets its own identity back.
+                let dialog = sunrise_command::snbt::parse_fully(
+                    r#"{type:"minecraft:notice",title:"Notice"}"#,
+                )
+                .unwrap();
+                game.show_dialog(lp, &dialog);
+                let lower = read(game, lp).expect("dialog instance");
+                assert_ne!(lower, second);
+                assert_ne!(lower, overlay);
+                game.open_screen_overlay(lp, "link_prompt", |game, _lp| {
+                    game.client.link_prompt = Some("https://example.com".into());
+                });
+                let upper = read(game, lp).expect("upper overlay instance");
+                assert_ne!(upper, lower);
+                game.client.link_prompt = None;
+                game.observe_screen(lp);
+                assert_eq!(read(game, lp), Some(lower));
+                game.close_dialogs();
+                game.observe_screen(lp);
+                assert_eq!(read(game, lp), Some(second));
+
+                // Overlays closed and opened with no observation between them.
+                game.show_dialog(lp, &dialog);
+                game.close_dialogs();
+                game.open_screen_overlay(lp, "link_prompt", |game, _lp| {
+                    game.client.link_prompt = Some("https://example.com".into());
+                });
+                game.client.link_prompt = None;
+                game.observe_screen(lp);
+                assert_eq!(read(game, lp), Some(second));
+
+                // A screen of the same kind that replaced the covered one is a new opening.
+                game.open_screen_overlay(lp, "link_prompt", |game, _lp| {
+                    game.client.link_prompt = Some("https://example.com".into());
+                });
+                let covering = read(game, lp).expect("covering overlay instance");
+                game.set_screen(lp, Screen::Playing);
+                game.set_screen(lp, Screen::Inventory);
+                game.client.link_prompt = None;
+                game.observe_screen(lp);
+                let replaced = read(game, lp).expect("replacement inventory instance");
+                assert_ne!(replaced, second);
+                assert_ne!(replaced, covering);
+            });
+        });
+    });
 }

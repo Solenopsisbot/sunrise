@@ -238,6 +238,13 @@ fn run_level(hub: &mut Rig, level: HubLevelId, world: &mut World) {
         let _ = hub
             .hub
             .tick_level(ctx, TrackPhase::Scheduled, None, &mut hub.slab);
+        hub.hub.send_chunk_batches(
+            ctx.level,
+            ctx.world,
+            ctx.streaming,
+            ctx.ticking.as_ref(),
+            &mut hub.slab,
+        );
     });
 }
 
@@ -1742,6 +1749,13 @@ fn an_own_level_area_sends_its_columns_though_its_ticket_only_loads_them() {
         let _ = hub
             .hub
             .tick_level(ctx, TrackPhase::Scheduled, None, &mut hub.slab);
+        hub.hub.send_chunk_batches(
+            ctx.level,
+            ctx.world,
+            ctx.streaming,
+            ctx.ticking.as_ref(),
+            &mut hub.slab,
+        );
     });
     let mut far: Vec<_> = (got_own(&rx[0]).into_iter())
         .filter_map(|g| match g {

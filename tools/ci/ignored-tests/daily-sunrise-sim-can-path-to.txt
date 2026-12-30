@@ -1,0 +1,1 @@
+sunrise-sim mobs::nav::tests::can_path_to_probes_without_mutating_active_navigation lib daily resources

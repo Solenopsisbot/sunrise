@@ -622,25 +622,16 @@ mod tests {
                 let renderer = RegisteredEntityRenderer::new(Arc::new(LitQuad), None);
                 let at = DVec3::new(10.875, 64.25, 20.375);
                 let camera = DVec3::new(6.5, 63.0, 25.5);
-                let entity = mod_api::__private::built::EntityRenderState {
-                    id: 1,
-                    partial: 0.5,
-                    age: 1.5,
-                    yaw: 0.0,
-                    pitch: 0.0,
-                    position: at.to_array(),
-                    size: [0.5, 1.0],
-                    eye_height: 0.85,
-                    distance_to_camera_sq: (at - camera).length_squared(),
-                    living: None,
-                    tnt_fuse: None,
-                    orb_value: None,
-                    painting: None,
-                    item_frame: None,
-                    attachments: None,
-                    equipment: None,
-                }
-                .into();
+                let entity = mod_api::EntityRenderStateBuilder::new(
+                    1,
+                    0.5,
+                    at.to_array(),
+                    camera.to_array(),
+                )
+                .age(1.5)
+                .rotation(0.0, 0.0)
+                .size([0.5, 1.0], 0.85)
+                .build();
                 for (world_origin, expected) in [(Some(at), 0x7030), (None, 0x50A0)] {
                     let mut out = Vec::new();
                     assert!(game.mod_entity_renderer_geometry(

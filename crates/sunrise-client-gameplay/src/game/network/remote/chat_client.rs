@@ -85,6 +85,14 @@ impl crate::game::ClientGame<'_> {
             ChatTrust::Secure
         }
     }
+    /// The chat type's registry name (`minecraft:chat_type`) for a synced id
+    /// (`ChatType.Bound.chatType`), `None` for an id the registry does not hold.
+    fn chat_type_name(&self, chat_type: i32) -> Option<&str> {
+        self.client
+            .remote
+            .as_ref()
+            .and_then(|r| r.registries.name("minecraft:chat_type", chat_type))
+    }
     /// ChatType.Bound.decorate (`Decoration::Chat`) and `decorateNarration`
     /// (`Decoration::Narration`): the chat type's decoration from the
     /// server's registry, applied to `content`.
@@ -310,7 +318,7 @@ impl crate::game::ClientGame<'_> {
                 )
             }
             QueuedChatKind::Error { chat_type } => {
-                // Validation errors use the player channel but no signature or mod event.
+                // Unsigned player-channel line; told to client_chat_error, not client_chat_received.
                 if self.social_hides(sender) || !has_player || !visible {
                     return false;
                 }
@@ -320,7 +328,19 @@ impl crate::game::ClientGame<'_> {
                     "italic": true,
                 });
                 let line = self.decorate_chat(&chat_type, &error, Decoration::Chat);
+                let message = mod_api::__private::listened(mod_api::HookId::ClientChatError)
+                    .then(|| sunrise_sim::api_text::to_api_inprocess(&line));
                 self.push_chat_line(lp, line, source, None, Some(ChatTag::chat_error()));
+                if let Some(message) = message {
+                    self.native_client_chat_error(
+                        lp,
+                        mod_api::__private::ClientChatErrorCall {
+                            sender,
+                            chat_type: self.chat_type_name(chat_type.chat_type),
+                            message: &message,
+                        },
+                    );
+                }
                 self.say_system_chat_queued(&self.decorate_chat(
                     &chat_type,
                     &error,

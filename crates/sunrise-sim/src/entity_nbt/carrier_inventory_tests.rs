@@ -62,7 +62,7 @@ fn carrier_inventory_is_adopted_and_saved_from_the_model() {
             base.uuid = [137, 0, 0, 1];
             let has_stack = matches!(&input, Some(Tag::List(v)) if !v.is_empty());
             assert_eq!(
-                mob.extra.inventory.len(),
+                mob.extra.inventory.stacks().count(),
                 usize::from(has_stack),
                 "{id} adoption"
             );
@@ -105,7 +105,9 @@ fn carrier_inventory_is_adopted_and_saved_from_the_model() {
                 }
             }
             if has_stack {
-                mob.extra.inventory[0].count = 4;
+                let mut four = mob.extra.inventory.get(0).unwrap().clone();
+                four.count = 4;
+                mob.extra.inventory.set(0, Some(four));
                 let mut changed = stack.clone();
                 put(&mut changed, "count", Tag::Int(4));
                 assert_eq!(
@@ -122,7 +124,7 @@ fn carrier_inventory_is_adopted_and_saved_from_the_model() {
                     Some(&Tag::List(vec![changed]))
                 );
             }
-            mob.extra.inventory.clear();
+            mob.extra.inventory.take_all();
             assert_eq!(
                 mob_to_nbt(
                     &mob,
@@ -147,7 +149,7 @@ fn carrier_inventory_is_adopted_and_saved_from_the_model() {
     pig_base.uuid = [137, 0, 0, 2];
     pig.extra
         .inventory
-        .push(crate::save::item_from_nbt(&stack).unwrap());
+        .set(0, crate::save::item_from_nbt_as_written(&stack));
     let pig_synced = MobSyncedWork::for_mob(&pig, None);
     assert!(
         mob_to_nbt(

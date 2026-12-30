@@ -848,6 +848,54 @@ pub fn main() -> sunrise_client::Result<()> {
                 None
             };
             let has_killer = killer_id != "none";
+            if c.contains_key("holders") {
+                use mod_api::__private::entity_types as vt;
+                use sunrise_sim::health::{Attack, CommittedBlow, DamageEntity};
+                use sunrise_sim::mobs::{Damage, DamageKind, Who};
+                let (kind, shot) = match c["source"] {
+                    "arrow" => (DamageKind::Arrow, Some(vt::ARROW)),
+                    "fireball" => (DamageKind::Fireball, Some(vt::FIREBALL)),
+                    "attack" if has_killer => (DamageKind::MobAttack, None),
+                    _ => (DamageKind::Generic, None),
+                };
+                let mut damage = Damage::of(kind);
+                if has_killer && kind != DamageKind::Generic {
+                    damage.attacker = Some(Who::Mob(41));
+                }
+                let attack = Attack {
+                    attacker: if has_killer { 41 } else { 0 },
+                    projectile: shot.map(|_| 72),
+                    ..Default::default()
+                };
+                let blow = CommittedBlow::capture(damage, 0, &attack, |wire| {
+                    let kind = match wire.get() {
+                        41 if has_killer => vt::SKELETON,
+                        72 => shot?,
+                        _ => return None,
+                    };
+                    Some(DamageEntity::from(&EntityBase::new(
+                        wire,
+                        kind,
+                        [0, 0, 0, wire.wire()],
+                        Vec3::ZERO,
+                        DEFAULT_MAX_AIR,
+                    )))
+                });
+                let roles = blow.source.expect("a committed hit");
+                let name = |entity: Option<DamageEntity>| {
+                    entity.map_or_else(
+                        || "-".to_owned(),
+                        |entity| sunrise_sim::save::uuid_text(entity.uuid),
+                    )
+                };
+                let _ = writeln!(
+                    out,
+                    "holders {} {}",
+                    name(roles.cause_entity),
+                    name(roles.direct_entity)
+                );
+                continue;
+            }
             let spawn_killer = || -> sunrise_client::Result<Option<Subject>> {
                 if !has_killer {
                     return Ok(None);

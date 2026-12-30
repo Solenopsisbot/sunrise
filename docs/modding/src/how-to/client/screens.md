@@ -338,6 +338,17 @@ the icon. A local slot move carries the icon with it, and a local hide suppresse
 Drawing uses the current GUI atlas without allocating for the lookup and uses its
 missing-texture sprite for an unknown name.
 
+## Mod container backgrounds
+
+`MenuScreen::new(layout)` dims the world behind the menu. Use
+`MenuScreen::new(layout).without_background_dim()` to keep the world bright
+for this opening. This skips the fullscreen background and its
+`screen_transparent_background` hook. The panel, slots and labels still draw.
+
+Set `own_background: true` in `MenuScreenLayout` to draw your own panel and
+slot frames with `with_draw`. You can combine the two settings or use either
+on its own.
+
 ## Mod container title and inventory labels
 
 `MenuScreenLayout::title_label` and `MenuScreenLayout::inventory_label` optionally place those two labels,

@@ -1,0 +1,3 @@
+sunrise-client cut_layout::game::server_side::persist::peaceful_load_tests::a_chunk_loaded_in_peaceful_leaves_out_its_saved_hostile_mobs_for_good lib daily resources
+sunrise-client cut_layout::game::server_side::persist::peaceful_load_tests::a_chunk_of_only_hostile_mobs_loaded_in_peaceful_is_saved_empty lib daily resources
+sunrise-client cut_layout::game::server_side::persist::peaceful_load_tests::a_saved_passenger_tree_loaded_in_peaceful_loses_only_its_hostile_branches lib daily resources

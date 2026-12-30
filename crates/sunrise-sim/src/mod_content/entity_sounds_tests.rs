@@ -17,6 +17,14 @@ fn a_living_mod_types_row_is_its_templates_with_its_attributes() {
         sounds: Default::default(),
         attributes: attributes.iter().map(|&(a, v)| (a.into(), v)).collect(),
         passenger_attachments: attachments.to_vec(),
+        pick_item: None,
+        dispensable: None,
+        placement: None,
+        display_block: None,
+        display_block_fixed: None,
+        display_offset: None,
+        title: None,
+        menu: None,
     };
     let modded = ghoul(&[("minecraft:max_health", 40.0)], &[[0.0, 0.7, -0.1]]);
     let written: serde_json::Value =

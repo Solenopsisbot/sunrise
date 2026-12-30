@@ -164,7 +164,7 @@ fn difference_preserves_component_base_candidates_and_concrete_base_test() {
     let items = Items::empty();
     let json = serde_json::json!({"type":"neoforge:difference","base":{"type":"neoforge:components","items":"minecraft:diamond_sword","components":{"minecraft:damage":5}},"subtracted":"minecraft:stone"});
     let ingredient = Ingredient::parse(&json, &items).unwrap();
-    assert_eq!(ingredient.order, ["minecraft:diamond_sword"]);
+    assert_eq!(*ingredient.order, ["minecraft:diamond_sword"]);
     let loaded = recipe(
         &items,
         serde_json::json!({"type":"minecraft:crafting_shapeless","ingredients":[json],"result":{"id":"minecraft:diamond"}}),
@@ -208,7 +208,7 @@ fn cooking_tests_non_simple_candidates_outside_default_list_in_recipe_order() {
     let loaded=crate::crafting::Recipes::from_sources(root.path(),&items,&PackOverlay::NONE,vec![
         ("a_complex".into(),serde_json::json!({"type":"minecraft:smelting","ingredient":ingredient,"result":{"id":"minecraft:diamond"},"experience":0.0,"cookingtime":20})),
         ("b_simple".into(),serde_json::json!({"type":"minecraft:smelting","ingredient":"minecraft:diamond_sword","result":{"id":"minecraft:emerald"},"experience":0.0,"cookingtime":20}))],&load).unwrap();
-    assert_eq!(loaded.cooking[0].ingredient.order, ["minecraft:stone"]);
+    assert_eq!(*loaded.cooking[0].ingredient.order, ["minecraft:stone"]);
     let mut stack = ItemStack::new("minecraft:diamond_sword", 1);
     stack.damage = 5;
     assert_eq!(
@@ -295,7 +295,7 @@ fn non_simple_empty_default_list_loads_matches_and_cooks_with_full_candidates() 
     assert!(!ingredient.is_simple());
     assert!(ingredient.order.is_empty());
     assert_eq!(
-        ingredient.items,
+        *ingredient.items,
         std::collections::HashSet::from(["minecraft:diamond_sword".to_owned()])
     );
     let load = load();

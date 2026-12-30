@@ -216,7 +216,8 @@ fn block_entity_data_received_after_merge() {
                     ]
                     .into(),
                 );
-                let (_, chest) = sunrise_sim::save::decode_block_entity(&vanilla).unwrap();
+                let (_, chest) =
+                    sunrise_sim::save::decode_block_entity(&vanilla, &Default::default()).unwrap();
                 lp.common.lv.world.block_entities.insert((4, 64, 4), chest);
                 game.remote_block_entity_data(lp, [4, 64, 4], 2, UpdatePacket, &tag(13));
                 assert_eq!(

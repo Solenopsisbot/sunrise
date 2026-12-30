@@ -327,8 +327,8 @@ fn a_registered_experience_orb_draws_its_renderer_in_place_of_the_quad() {
             assert_eq!(state.age, AGE as f32 + ALPHA);
             assert_eq!(state.yaw, 90.0);
             assert_eq!(state.pitch, -10.0);
-            assert_eq!(state.living, None);
-            assert_eq!(state.orb_value, Some(VALUE));
+            assert_eq!(state.living(), None);
+            assert_eq!(state.orb_value(), Some(VALUE));
         },
     );
 }

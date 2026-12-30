@@ -14,14 +14,10 @@ use sunrise_gameplay_common::game::passengers_common::{
 };
 use sunrise_gameplay_common::minecart_seat::{PASSENGER_Y, cart_attachment};
 use sunrise_sim::mobs::{Species, drops::is_animal, riders};
+use sunrise_sim::pose::Dimensions;
 use sunrise_sim::store::family::Family;
 use sunrise_sim::store::key::EntityKey;
 use sunrise_sim::store::occupant::ServerOccupant;
-
-/// `Avatar.DEFAULT_VEHICLE_ATTACHMENT`: a player sits this far below its vehicle's passenger point.
-const PLAYER_VEHICLE_ATTACHMENT: f64 = 0.6;
-/// `Player.STANDING_DIMENSIONS`' width, which a spider rider's own seat rule reads.
-const PLAYER_WIDTH: f32 = 0.6;
 
 /// The seconds a skeleton horse trap waits for a player: 15 minutes.
 pub(in crate::game) const TRAP_LIFETIME: i32 = 18000;
@@ -161,7 +157,9 @@ impl ServerGame<'_> {
         let bodies = &lp.common.lv.bodies;
         let rider_mob = rider.entity_key().and_then(|key| bodies.mobs.get(key));
         let offset = |vehicle_width: f32| match (rider, rider_mob) {
-            (ServerOccupant::Player(_), _) => PLAYER_VEHICLE_ATTACHMENT,
+            (ServerOccupant::Player(body), _) => {
+                Dimensions::avatar_vehicle_attachment(self.live_player_scale(lp, body))
+            }
             (_, Some(m)) => riders::vehicle_attachment(m, vehicle_width),
             // `EntityAttachments`' default: an entity that is not living has no vehicle attachment.
             _ => 0.0,
@@ -179,8 +177,12 @@ impl ServerGame<'_> {
                             player.synced_base().pose as u8,
                         )
                     });
-                let top = player_box_top(pose, 1.0);
-                let at = riders::seat([0.0, top, 0.0], offset(PLAYER_WIDTH), position, yaw);
+                let scale = self.live_player_scale(lp, body);
+                let top = player_box_top(pose, f64::from(scale));
+                // `getBbWidth`, which a spider rider's own seat rule reads.
+                let width =
+                    Dimensions::avatar(mod_api::Pose::from_id(i32::from(pose)), scale).width;
+                let at = riders::seat([0.0, top, 0.0], offset(width), position, yaw);
                 return Some(glam::DVec3::new(at.x, at.y, at.z));
             }
             ServerOccupant::Entity(key) => key,
@@ -280,6 +282,9 @@ impl ServerGame<'_> {
             let ServerOccupant::Entity(key) = rider else {
                 continue;
             };
+            if self.attach_to_block(lp, key, at).is_some() {
+                continue;
+            }
             let bodies = &mut lp.common.lv.bodies;
             if let Some(other) = bodies.others.get_mut(key) {
                 other.position = at;
@@ -494,6 +499,249 @@ pub(in crate::game) mod player_seat_tests {
             "a pose with no box stands"
         );
         assert_eq!(super::player_box_top(5, 2.0), 3.0, "scaled with the player");
+        // `EntityAttachments.scale` multiplies the widened height by the widened scale.
+        assert_eq!(
+            super::player_box_top(0, f64::from(1.1_f32)),
+            f64::from(1.8_f32) * f64::from(1.1_f32)
+        );
+        for fixed in [2, 7] {
+            assert_eq!(
+                super::player_box_top(fixed, 2.0),
+                0.20000000298023224,
+                "sleeping and dying boxes are fixed"
+            );
+        }
+    }
+}
+
+/// A player's `minecraft:scale` in the seats the server places: its own vehicle attachment, and the box its riders sit on.
+#[cfg(test)]
+pub(in crate::game) mod scaled_player_seat_tests {
+    use crate::game::ServerGame;
+    use crate::game::native_guest_turn_tests::{with_guests, with_resident_guests};
+    use crate::game::server_side::ServerTurn;
+    use sunrise_core::geometry::Vec3;
+    use sunrise_gameplay_common::game::boats_common::Boat;
+    use sunrise_gameplay_common::game::minecarts::{CartKind, Minecart, cart_key};
+    use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+    use sunrise_sim::entities::ArmorStand;
+    use sunrise_sim::mobs::Mob;
+    use sunrise_sim::store::{
+        base::{DEFAULT_MAX_AIR, EntityBase},
+        cold::ColdBase,
+    };
+
+    const RIDER: u32 = 12;
+    const OTHER: u32 = 13;
+    const VEHICLE: u32 = 850;
+    const AT: Vec3 = Vec3::new(0.5, 200.0, 0.5);
+
+    fn base(game: &mut ServerGame<'_>, id: u32, kind: mod_api::EntityTypeKey) -> EntityBase {
+        game.server.next_entity = game.server.next_entity.max(id);
+        EntityBase::new(
+            mod_api::EntityId::new(id).unwrap(),
+            kind,
+            [0, 0, 0, id as i32],
+            AT,
+            DEFAULT_MAX_AIR,
+        )
+    }
+
+    fn cart(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
+        let base = base(game, VEHICLE, cart_key(CartKind::Rideable));
+        let cart = Minecart::new(CartKind::Rideable, AT);
+        game.admit_new_cart(lp, base, ColdBase::new(), cart);
+    }
+
+    fn boat(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
+        let base = base(game, VEHICLE, mod_api::__private::entity_types::OAK_BOAT);
+        let boat = Boat::new("oak".into(), AT, 0.0);
+        game.admit_new_boat(lp, base, ColdBase::new(), boat);
+    }
+
+    fn mob(game: &mut ServerGame<'_>, lp: &mut ServerTurn, kind: &str, id: u32) {
+        let kind = game.common.res.mob_types().get(kind).unwrap().clone();
+        let mob = Mob::new(kind, 0.0);
+        let base = base(game, id, mob.kind.type_key);
+        game.admit_new_mob(lp, base, ColdBase::new(), mob);
+    }
+
+    fn pig(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
+        mob(game, lp, "minecraft:pig", VEHICLE);
+    }
+
+    fn stand(game: &mut ServerGame<'_>, lp: &mut ServerTurn) {
+        let base = base(game, VEHICLE, mod_api::__private::entity_types::ARMOR_STAND);
+        let stand = ArmorStand::new(AT, 0.0);
+        let mut edit = game.edit_server_tx(lp);
+        let key = edit
+            .spawn(base, ColdBase::new(), stand.bounds_at(AT), true)
+            .expect("the fixture id is free");
+        edit.commit().expect("the fixture spawn commits");
+        lp.common.lv.bodies.armor_stands.insert(key, stand);
+    }
+
+    /// `minecraft:scale` set on guest `id`, its box refreshed as `onAttributeUpdated` does; where it stands.
+    fn rescale(game: &mut ServerGame<'_>, lp: &mut ServerTurn, id: u32, scale: f64) -> Vec3 {
+        game.as_player(lp, id, |_, lp| {
+            let player = lp.common.pl.player.as_mut().expect("a guest body");
+            let key = player.attributes.key("minecraft:scale").unwrap();
+            let handle = player.attributes.get_instance(Some(key)).unwrap().unwrap();
+            player
+                .attributes
+                .edit(&handle, |value, observer| {
+                    value.set_base_value(scale, observer)
+                })
+                .unwrap();
+            player.refresh_dimensions().unwrap();
+            assert_eq!(player.scale, scale as f32);
+            player.position
+        })
+        .expect("the guest takes a turn")
+    }
+
+    /// Where the rider guest is once its vehicle positioned it, in its own turn or from another's.
+    fn seated(game: &mut ServerGame<'_>, lp: &mut ServerTurn, own_turn: bool) -> Vec3 {
+        let vehicle = game.level_occupant(lp, VEHICLE).expect("a live vehicle");
+        let rider = game.level_occupant(lp, RIDER).expect("a live rider");
+        if !own_turn {
+            game.position_passenger(lp, vehicle, rider);
+        }
+        game.as_player(lp, RIDER, |game, lp| {
+            if own_turn {
+                game.position_passenger(lp, vehicle, rider);
+            }
+            lp.common.pl.player.as_ref().expect("a guest body").position
+        })
+        .expect("the guest takes a turn")
+    }
+
+    /// Checks the seat of a rider at each scale (first of each pair) on the vehicle `put` places at y 200.
+    fn check_seats(put: fn(&mut ServerGame<'_>, &mut ServerTurn), want: [(f64, f64); 4]) {
+        with_guests(|game| {
+            game.with_turn(|game, lp| {
+                put(game, lp);
+                game.as_player(lp, RIDER, |game, lp| game.start_riding(lp, VEHICLE))
+                    .expect("the guest takes a turn");
+                for own_turn in [true, false] {
+                    for (scale, y) in want {
+                        rescale(game, lp, RIDER, scale);
+                        let at = seated(game, lp, own_turn).y;
+                        assert!(
+                            (at - y).abs() < 1e-9,
+                            "scale {scale}, own turn {own_turn}: sits at {at}, not {y}"
+                        );
+                    }
+                }
+            });
+        });
+    }
+
+    /// The `Pos` y values Java 26.3 reports for `/ride @s mount` on a minecart at y 200.
+    #[test]
+    #[ignore = "daily"]
+    fn a_scaled_player_hangs_its_scaled_attachment_below_a_minecart_seat() {
+        check_seats(
+            cart,
+            [
+                (0.5, 199.8875),
+                (1.0, 199.5875),
+                (1.5, 199.2875),
+                (2.0, 198.9875),
+            ],
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_scaled_player_hangs_its_scaled_attachment_below_a_boat_seat() {
+        // `Boat.rideHeight`: a third of the 0.5625 box.
+        check_seats(
+            boat,
+            [
+                (0.5, 199.8875),
+                (1.0, 199.5875),
+                (1.5, 199.2875),
+                (2.0, 198.9875),
+            ],
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_scaled_player_hangs_its_scaled_attachment_below_a_pig_seat() {
+        let seat = 200.0 + f64::from(0.86875_f32);
+        check_seats(
+            pig,
+            [
+                (0.5, seat - 0.3),
+                (1.0, seat - 0.6),
+                (1.5, seat - 0.9),
+                (2.0, seat - 1.2),
+            ],
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_scaled_player_hangs_its_scaled_attachment_below_an_armor_stand_seat() {
+        let seat = 200.0 + f64::from(1.975_f32);
+        check_seats(
+            stand,
+            [
+                (0.5, seat - 0.3),
+                (1.0, seat - 0.6),
+                (1.5, seat - 0.9),
+                (2.0, seat - 1.2),
+            ],
+        );
+    }
+
+    /// `LivingEntity.getPassengerRidingPosition`: a ridden player's passenger point is the top of its scaled box, and a spider hangs below it only while that box is no wider than its own.
+    #[test]
+    #[ignore = "daily"]
+    fn riders_of_a_scaled_player_sit_on_its_scaled_box() {
+        with_resident_guests(|game| {
+            game.with_turn(|game, lp| {
+                let zombie = f64::from(0.7_f32);
+                for (id, kind, ridden, want) in [
+                    (
+                        860,
+                        "minecraft:zombie",
+                        RIDER,
+                        [(0.5, zombie), (1.0, zombie), (2.0, zombie), (3.0, zombie)],
+                    ),
+                    (
+                        861,
+                        "minecraft:spider",
+                        OTHER,
+                        [(0.5, 0.3125), (1.0, 0.3125), (2.0, 0.3125), (3.0, 0.0)],
+                    ),
+                ] {
+                    mob(game, lp, kind, id);
+                    rescale(game, lp, ridden, 1.0);
+                    let (mob, player) = (
+                        game.entity(lp, id).expect("a live mob"),
+                        game.entity(lp, ridden).expect("a live player"),
+                    );
+                    assert_eq!(game.entity_ride_player(lp, mob, player, true), Ok(()));
+                    let vehicle = game.level_occupant(lp, ridden).expect("a live player");
+                    let rider = game.level_occupant(lp, id).expect("a live mob");
+                    for (scale, hang) in want {
+                        let feet = rescale(game, lp, ridden, scale);
+                        game.position_passenger(lp, vehicle, rider);
+                        let key = rider.entity_key().expect("a mob");
+                        let at = lp.common.lv.store.base(key).expect("a row").position();
+                        let want = feet.y + f64::from(1.8_f32) * scale - hang;
+                        assert!(
+                            (at.y - want).abs() < 1e-9,
+                            "{kind} on scale {scale}: sits at {}, not {want}",
+                            at.y
+                        );
+                    }
+                }
+            });
+        });
     }
 }
 

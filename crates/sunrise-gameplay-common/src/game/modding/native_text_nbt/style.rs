@@ -213,18 +213,22 @@ impl Codec<'_> {
     fn decode_hover(&self, tag: &Tag) -> Option<TextHover> {
         Some(match string(tag.get("action")?)?.as_str() {
             "show_text" => TextHover::Text(Box::new(self.decode(tag.get("value")?)?)),
-            "show_item" => TextHover::Item {
-                id: id(tag.get("id")?).filter(|id| self.item_exists(id))?,
-                count: optional(tag, "count", hover_count)?.unwrap_or(1) as u32,
-                components: optional(tag, "components", |patch| {
-                    if self.defer_holders {
-                        Some(Some(nbt::clone_tag(patch)))
-                    } else {
-                        self.item_patch(patch).ok()
-                    }
-                })?
-                .flatten(),
-            },
+            "show_item" => {
+                let id = id(tag.get("id")?).filter(|id| self.item_exists(id))?;
+                TextHover::Item {
+                    count: optional(tag, "count", |count| hover_count(&id, count))?.unwrap_or(1)
+                        as u32,
+                    components: optional(tag, "components", |patch| {
+                        if self.defer_holders {
+                            Some(Some(nbt::clone_tag(patch)))
+                        } else {
+                            self.item_patch(patch).ok()
+                        }
+                    })?
+                    .flatten(),
+                    id,
+                }
+            }
             "show_entity" => {
                 let raw = tag.get("uuid")?;
                 TextHover::Entity {
@@ -259,7 +263,7 @@ impl Codec<'_> {
                     .filter(|id| self.item_exists(id))
                     .ok_or(Error::Malformed)?;
                 let count = i32::try_from(*count).map_err(|_| Error::Malformed)?;
-                validate_template_count(count).map_err(|_| Error::Malformed)?;
+                validate_template_count(&id, count).map_err(|_| Error::Malformed)?;
                 add("action", s("show_item"));
                 add("id", s(&id));
                 if count != 1 {
@@ -289,8 +293,8 @@ impl Codec<'_> {
 }
 
 // ItemStackTemplate.MAP_CODEC.
-fn hover_count(tag: &Tag) -> Option<i32> {
+fn hover_count(item: &str, tag: &Tag) -> Option<i32> {
     let count = numeric_int(tag)?;
-    validate_template_count(count).ok()?;
+    validate_template_count(item, count).ok()?;
     Some(count)
 }

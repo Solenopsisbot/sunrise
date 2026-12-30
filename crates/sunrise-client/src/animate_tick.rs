@@ -23,12 +23,12 @@ use sunrise_core::{
     geometry::Axis,
     random::{LegacyRandom, RandomSource},
 };
+use sunrise_game_data::sound_source::AMBIENT;
 use sunrise_world::{
     block_collision::BlockCollisionRegistry,
     environment_attributes::AmbientParticle,
     particle_options::ParticleOptions as PersistentOptions,
     registry::{BlockRegistry, BlockStateId},
-    worldgen::tags::TagDefinitions,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -347,7 +347,11 @@ pub struct AnimateTables {
     dripstone: Vec<u8>,
 }
 impl AnimateTables {
-    pub fn load(root: &Path, registry: &BlockRegistry) -> crate::Result<Self> {
+    pub fn load(
+        root: &Path,
+        registry: &BlockRegistry,
+        block_tags: &BTreeMap<String, Vec<String>>,
+    ) -> crate::Result<Self> {
         let kinds = (0..registry.len() as u32)
             .map(|id| {
                 registry.state(BlockStateId(id)).map_or(Animate::None, |s| {
@@ -355,16 +359,8 @@ impl AnimateTables {
                 })
             })
             .collect();
-        let bundle: BTreeMap<String, String> =
-            serde_json::from_slice(&std::fs::read(root.join("block-tags.json"))?)?;
-        let mut definitions = TagDefinitions::with_conventions("block")?;
-        for (name, text) in bundle {
-            definitions.apply_json(&name, "vanilla", &text)?;
-        }
-        let built =
-            definitions.bind(|name, _| registry.default_state(name).map(|_| name.to_owned()));
         let by_state = |tag: &str| -> Vec<bool> {
-            let names = built.tags.get(tag);
+            let names = block_tags.get(tag);
             (0..registry.len() as u32)
                 .map(|id| {
                     registry
@@ -821,9 +817,7 @@ impl AnimateSampling {
             let r = if self.picks.is_multiple_of(2) { 16 } else { 32 };
             self.picks += 1;
             let pos = pick(engine, self.player, r);
-            let Some((state, part, shelves)) =
-                animate_block(tables, engine, ctx, pos, self.player, true)
-            else {
+            let Some((state, part, shelves)) = animate_block(tables, engine, ctx, pos, true) else {
                 continue;
             };
             if shelves {
@@ -866,7 +860,7 @@ pub fn animate_scene(
     }
     for _ in 0..picks {
         let pos = blocks[next_int(engine.random(), count) as usize];
-        let _ = animate_at(tables, engine, ctx, pos, pos, false);
+        let _ = animate_at(tables, engine, ctx, pos, false);
     }
 }
 fn next_int(r: &mut impl RandomSource, bound: i32) -> i32 {
@@ -890,7 +884,7 @@ fn do_animate_tick(
     level: bool,
 ) {
     let pos = pick(engine, center, r);
-    if let Some(mut ambient) = animate_at(tables, engine, ctx, pos, center, level) {
+    if let Some(mut ambient) = animate_at(tables, engine, ctx, pos, level) {
         assert!(ambient.emit(engine, ctx).is_none());
     }
 }
@@ -902,10 +896,9 @@ fn animate_at(
     engine: &mut ParticleEngine,
     ctx: &AnimateContext,
     pos: [i32; 3],
-    center: [i32; 3],
     level: bool,
 ) -> Option<AmbientEmissions> {
-    let (state, ..) = animate_block(tables, engine, ctx, pos, center, false)?;
+    let (state, ..) = animate_block(tables, engine, ctx, pos, false)?;
     animate_rest(tables, engine, ctx, state, pos, level)
 }
 
@@ -919,7 +912,6 @@ fn animate_block(
     engine: &mut ParticleEngine,
     ctx: &AnimateContext,
     pos: [i32; 3],
-    center: [i32; 3],
     ask_shelves: bool,
 ) -> Option<(BlockStateId, bool, bool)> {
     if !ctx.world.loaded(pos[0], pos[2]) {
@@ -938,7 +930,7 @@ fn animate_block(
     {
         return Some((state, part, true));
     }
-    block_animate_tick(tables, engine, ctx, state, pos, center);
+    block_animate_tick(tables, engine, ctx, state, pos);
     Some((state, part, false))
 }
 
@@ -975,22 +967,19 @@ fn animate_rest(
             facts.fluid_level,
             facts.fluid_falling,
         );
-        let random = if level {
-            engine.level_random()
-        } else {
-            engine.random()
-        };
-        if next_int(random, 10) == 0 {
-            let drip = if facts.fluid == Fluid::Water {
-                T::DrippingWater
+        if let Some(drip) = fluid_drip_particle(facts.fluid) {
+            let random = if level {
+                engine.level_random()
             } else {
-                T::DrippingLava
+                engine.random()
             };
-            // `trySpawnDripParticles(.., state.isFaceSturdy(this, pos, DOWN))`:
-            // the fluid block's own down face, not whether it is a full cube (a
-            // waterlogged bottom slab's face is sturdy and has no fluid below).
-            let top_solid = facts.sturdy_full & 1 != 0;
-            try_spawn_drip(tables, engine, ctx, [x, y - 1, z], drip, top_solid, level);
+            if next_int(random, 10) == 0 {
+                // `trySpawnDripParticles(.., state.isFaceSturdy(this, pos, DOWN))`:
+                // the fluid block's own down face, not whether it is a full cube (a
+                // waterlogged bottom slab's face is sturdy and has no fluid below).
+                let top_solid = facts.sturdy_full & 1 != 0;
+                try_spawn_drip(tables, engine, ctx, [x, y - 1, z], drip, top_solid, level);
+            }
         }
     }
     if !level {
@@ -1142,7 +1131,15 @@ fn desert_dry_vegetation_sounds(
     };
     triggers(below) && triggers([below[0], below[1] - 1, below[2]])
 }
-/// `WaterFluid.animateTick` / `LavaFluid.animateTick`.
+/// `Fluid.getDripParticle` (`WaterFluid` / `LavaFluid`; base `Fluid` returns `null`).
+fn fluid_drip_particle(fluid: Fluid) -> Option<T> {
+    match fluid {
+        Fluid::Water => Some(T::DrippingWater),
+        Fluid::Lava => Some(T::DrippingLava),
+        Fluid::None | Fluid::Modded => None,
+    }
+}
+/// `Fluid.animateTick` (`WaterFluid` / `LavaFluid`; base `Fluid` does nothing).
 fn fluid_animate_tick(
     engine: &mut ParticleEngine,
     ctx: &AnimateContext,
@@ -1152,62 +1149,66 @@ fn fluid_animate_tick(
     falling: bool,
 ) {
     let (fx, fy, fz) = (f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2]));
-    if fluid == Fluid::Water {
-        let source = level >= 8 && !falling;
-        let random = engine.random();
-        if !source && !falling {
-            if next_int(random, 64) == 0 {
-                let volume = random.next_float() * 0.25 + 0.75;
-                let pitch = random.next_float() + 0.5;
-                sound(
-                    engine,
-                    "minecraft:block.water.ambient",
-                    [fx + 0.5, fy + 0.5, fz + 0.5],
-                    volume,
-                    pitch,
-                );
-            }
-        } else if next_int(random, 10) == 0 {
-            let p = [
-                fx + random.next_double(),
-                fy + random.next_double(),
-                fz + random.next_double(),
-            ];
-            add(engine, T::Underwater, p, [0.0; 3]);
-        }
-        return;
-    }
-    let above = [pos[0], pos[1] + 1, pos[2]];
-    if ctx.is_air(above) {
-        let random = engine.random();
-        if next_int(random, 100) == 0 {
-            let p = [
-                fx + random.next_double(),
-                fy + 1.0,
-                fz + random.next_double(),
-            ];
-            add(engine, T::Lava, p, [0.0; 3]);
+    match fluid {
+        Fluid::Water => {
+            let source = level >= 8 && !falling;
             let random = engine.random();
-            let (volume, pitch) = (
-                0.2 + random.next_float() * 0.2,
-                0.9 + random.next_float() * 0.15,
-            );
-            sound(engine, "minecraft:block.lava.pop", p, volume, pitch);
+            if !source && !falling {
+                if next_int(random, 64) == 0 {
+                    let volume = random.next_float() * 0.25 + 0.75;
+                    let pitch = random.next_float() + 0.5;
+                    sound(
+                        engine,
+                        "minecraft:block.water.ambient",
+                        [fx + 0.5, fy + 0.5, fz + 0.5],
+                        volume,
+                        pitch,
+                    );
+                }
+            } else if next_int(random, 10) == 0 {
+                let p = [
+                    fx + random.next_double(),
+                    fy + random.next_double(),
+                    fz + random.next_double(),
+                ];
+                add(engine, T::Underwater, p, [0.0; 3]);
+            }
         }
-        let random = engine.random();
-        if next_int(random, 200) == 0 {
-            let (volume, pitch) = (
-                0.2 + random.next_float() * 0.2,
-                0.9 + random.next_float() * 0.15,
-            );
-            sound(
-                engine,
-                "minecraft:block.lava.ambient",
-                [fx, fy, fz],
-                volume,
-                pitch,
-            );
+        Fluid::Lava => {
+            let above = [pos[0], pos[1] + 1, pos[2]];
+            if ctx.is_air(above) {
+                let random = engine.random();
+                if next_int(random, 100) == 0 {
+                    let p = [
+                        fx + random.next_double(),
+                        fy + 1.0,
+                        fz + random.next_double(),
+                    ];
+                    add(engine, T::Lava, p, [0.0; 3]);
+                    let random = engine.random();
+                    let (volume, pitch) = (
+                        0.2 + random.next_float() * 0.2,
+                        0.9 + random.next_float() * 0.15,
+                    );
+                    sound(engine, "minecraft:block.lava.pop", p, volume, pitch);
+                }
+                let random = engine.random();
+                if next_int(random, 200) == 0 {
+                    let (volume, pitch) = (
+                        0.2 + random.next_float() * 0.2,
+                        0.9 + random.next_float() * 0.15,
+                    );
+                    sound(
+                        engine,
+                        "minecraft:block.lava.ambient",
+                        [fx, fy, fz],
+                        volume,
+                        pitch,
+                    );
+                }
+            }
         }
+        Fluid::None | Fluid::Modded => {}
     }
 }
 #[allow(clippy::too_many_lines)]
@@ -1217,7 +1218,6 @@ fn block_animate_tick(
     ctx: &AnimateContext,
     state: BlockStateId,
     pos: [i32; 3],
-    player: [i32; 3],
 ) {
     let (fx, fy, fz) = (f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2]));
     match tables.kind(state) {
@@ -1695,17 +1695,11 @@ fn block_animate_tick(
             }
         }
         Animate::DryGrass => {
-            // AmbientDesertBlockSoundsPlayer.playAmbientDryGrassSounds:
-            // played at the player.
+            // AmbientDesertBlockSoundsPlayer.playAmbientDryGrassSounds.
             if next_int(engine.random(), 200) == 0
                 && desert_dry_vegetation_sounds(tables, ctx, [pos[0], pos[1] - 1, pos[2]])
             {
-                let at = [
-                    f64::from(player[0]) + 0.5,
-                    f64::from(player[1]),
-                    f64::from(player[2]) + 0.5,
-                ];
-                sound(engine, "minecraft:block.dry_grass.ambient", at, 1.0, 1.0);
+                engine.play_player_sound("minecraft:block.dry_grass.ambient", AMBIENT, 1.0, 1.0);
             }
         }
         Animate::EndPortal => {
@@ -2655,7 +2649,7 @@ mod tests {
         ))
         .unwrap();
         let collision = crate::collisions::load(&root, registry).unwrap();
-        let tables = AnimateTables::load(&root, registry).unwrap();
+        let tables = AnimateTables::load(&root, registry, &assets.block_tags).unwrap();
         let portal = |axis: &str| {
             registry
                 .resolve(&StateSpec {
@@ -2710,7 +2704,7 @@ mod tests {
             engine.seed_randoms(5, 9, 0);
             engine.created_requests = Some(Vec::new());
             engine.camera = [0.5, 65.0, 0.5];
-            block_animate_tick(&tables, &mut engine, &ctx, state, [0, 64, 0], [0, 64, 0]);
+            block_animate_tick(&tables, &mut engine, &ctx, state, [0, 64, 0]);
             let made = engine.created_requests.take().unwrap();
             assert!(made.iter().all(|(options, ..)| options.ty == T::Portal));
             made.into_iter().map(|(_, p, v)| (p, v)).collect::<Vec<_>>()
@@ -2779,6 +2773,10 @@ mod tests {
         assert!((c[1] - (51.0 / 255.0)).abs() < 0.01);
     }
 }
+
+#[cfg(test)]
+#[path = "animate_tick_player_sound_tests.rs"]
+mod player_sound_tests;
 
 #[cfg(test)]
 #[path = "animate_tick_biome_tests.rs"]

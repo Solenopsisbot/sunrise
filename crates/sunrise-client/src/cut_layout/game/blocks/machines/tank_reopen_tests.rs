@@ -107,7 +107,7 @@ fn contents(
     lp: &mut sunrise_gameplay::game::server_side::ServerTurn,
     level: LevelRef,
     pos: [i32; 3],
-) -> Vec<(Option<FluidResource>, u32)> {
+) -> Vec<(Option<FluidResource>, i64)> {
     let tanks = level
         .capability(
             &mut sunrise_gameplay::game::server_side::ServerAt { g: game, lp },

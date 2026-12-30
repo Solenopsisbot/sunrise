@@ -1024,6 +1024,52 @@ fn a_failed_pack_validation_restores_the_selection_and_reopens_the_pack_screen()
 }
 
 #[test]
+fn a_world_whose_packs_fail_to_load_offers_safe_mode() {
+    let mut f = Fixture::new();
+    f.world("World", "My world");
+    f.title.packs_refused("World");
+    let buttons: Vec<_> = f
+        .title
+        .buttons(481.0, 263.0)
+        .into_iter()
+        .map(|b| (b.label, b.x, b.y, b.w))
+        .collect();
+    assert_eq!(
+        buttons,
+        [
+            ("Safe Mode".to_owned(), 85.0, 139.0, 150.0),
+            ("Back".to_owned(), 245.0, 139.0, 150.0)
+        ]
+    );
+    // Escape does not close it.
+    f.title.escape();
+    assert!(matches!(f.title.mode, Mode::PacksRefused { .. }));
+    assert_eq!(
+        f.click("Safe Mode"),
+        Action::PlaySafe {
+            folder: "World".into()
+        }
+    );
+    assert!(matches!(f.title.mode, Mode::Select { .. }));
+
+    f.title.packs_refused("World");
+    assert_eq!(f.click("Back"), Action::None);
+    assert!(matches!(f.title.mode, Mode::Select { .. }));
+
+    // Safe mode failed too: an alert, and Back is the world list.
+    f.title.safe_mode_failed("World");
+    assert!(matches!(
+        f.title.mode,
+        Mode::Error {
+            alert: Some(Alert::SafeMode),
+            ..
+        }
+    ));
+    assert_eq!(f.click("Back"), Action::None);
+    assert!(matches!(f.title.mode, Mode::Select { .. }));
+}
+
+#[test]
 fn preparing_takes_no_input() {
     let mut f = Fixture::new();
     f.enter_create_world_for_packs();
@@ -1340,15 +1386,15 @@ fn icon_buttons_show_their_tooltip_while_hovered() {
         let mouse = button_middle(&f.title, id);
         let (tooltip, drawn) = draw_hovered(&f.title, &atlas, mouse, &mut frame);
         assert_eq!(tooltip.as_deref(), Some(text), "icon button {id}");
-        // The test atlas has no widget or tooltip sprites, so everything past
-        // the plain frame's vertices is the tooltip's text.
-        assert!(
-            drawn.len() > plain.len(),
-            "icon button {id} drew no tooltip"
-        );
-        let tail = &drawn[plain.len()..];
-        let min_x = tail.iter().map(|v| v.pos[0]).fold(f32::MAX, f32::min);
-        let min_y = tail.iter().map(|v| v.pos[1]).fold(f32::MAX, f32::min);
+        // Past the plain frame's vertices are the tooltip's box and its text;
+        // the positioner places the text.
+        let text: Vec<_> = drawn[plain.len()..]
+            .iter()
+            .filter(|v| v.text == 1)
+            .collect();
+        assert!(!text.is_empty(), "icon button {id} drew no tooltip");
+        let min_x = text.iter().map(|v| v.pos[0]).fold(f32::MAX, f32::min);
+        let min_y = text.iter().map(|v| v.pos[1]).fold(f32::MAX, f32::min);
         assert_eq!((min_x, min_y), top_left, "icon button {id}");
     }
     // A text button without a tooltip shows none.
@@ -3090,6 +3136,95 @@ fn a_realms_new_world_uploads_instead_of_creating_locally() {
         crate::realms::SubScreen::Error { .. }
     ));
     assert!(!f.title.saves.join("New World").exists());
+    let _ = fs::remove_dir_all(&f.root);
+}
+
+#[test]
+fn reset_tiles_take_tab_focus_and_clear_it_on_activation() {
+    let mut f = Fixture::new();
+    let mut screen = crate::realms::Screen::new();
+    screen.subscreen = crate::realms::SubScreen::ResetWorld {
+        server: crate::realms::client::RealmServer::default(),
+        slot: 1,
+        kind: crate::realms::ResetKind::Empty,
+        creation: None,
+        templates: None,
+        job: None,
+        reset: None,
+        error: None,
+    };
+    f.title.mode = Mode::Realms(screen);
+
+    for id in 70..=76 {
+        f.title.tab_dir(false, (854.0, 480.0));
+        assert_eq!(f.title.focused_button, Some(id));
+    }
+
+    f.title.focused_button = Some(71);
+    let (action, sound) = f.title.confirm_key_size((854.0, 480.0));
+    assert!(matches!(action, Action::None));
+    assert!(sound);
+    assert_eq!(f.title.focused_button, None);
+    assert!(matches!(
+        &f.title.mode,
+        Mode::Realms(screen) if matches!(screen.subscreen, crate::realms::SubScreen::UploadSelect { .. })
+    ));
+
+    let mut screen = crate::realms::Screen::new();
+    screen.subscreen = crate::realms::SubScreen::ResetWorld {
+        server: crate::realms::client::RealmServer::default(),
+        slot: 1,
+        kind: crate::realms::ResetKind::Empty,
+        creation: None,
+        templates: None,
+        job: None,
+        reset: None,
+        error: None,
+    };
+    f.title.mode = Mode::Realms(screen);
+    f.title.focused_button = Some(70);
+    let (action, sound) = f.title.confirm_key_size((854.0, 480.0));
+    assert!(matches!(action, Action::None));
+    assert!(sound);
+    assert_eq!(f.title.focused_button, None);
+    assert!(matches!(f.title.mode, Mode::Create { .. }));
+    let _ = fs::remove_dir_all(&f.root);
+}
+
+/// `FrameButton` takes the pointer over all of its 60x69 rectangle and nowhere else.
+#[test]
+fn the_generate_tile_opens_create_world_across_its_whole_rectangle() {
+    let mut f = Fixture::new();
+    let size = (854.0, 480.0);
+    let (tx, ty) = (305.0, 63.0);
+    for (dx, dy, opens) in [
+        (0.0, 0.0, true),
+        (30.0, 34.0, true),
+        (59.5, 68.5, true),
+        (-1.0, 0.0, false),
+        (60.0, 0.0, false),
+        (0.0, -1.0, false),
+        (0.0, 69.0, false),
+    ] {
+        let mut screen = crate::realms::Screen::new();
+        screen.subscreen = crate::realms::SubScreen::ResetWorld {
+            server: crate::realms::client::RealmServer::default(),
+            slot: 1,
+            kind: crate::realms::ResetKind::Empty,
+            creation: None,
+            templates: None,
+            job: None,
+            reset: None,
+            error: None,
+        };
+        f.title.mode = Mode::Realms(screen);
+        f.title.click(tx + dx, ty + dy, size);
+        assert_eq!(
+            matches!(f.title.mode, Mode::Create { .. }),
+            opens,
+            "at ({dx}, {dy})"
+        );
+    }
     let _ = fs::remove_dir_all(&f.root);
 }
 

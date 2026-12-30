@@ -76,6 +76,9 @@ impl SideOps for crate::game::client_side::ClientState {
             eye: game.common.eye_position(&lp.common)?,
         })
     }
+    fn side_click_sneaking(_lp: &crate::game::ClientTurn, game: &mut Self::Game<'_>) -> bool {
+        game.remote_shift_down()
+    }
     fn side_clicker(lp: &mut crate::game::ClientTurn, game: &mut Self::Game<'_>) -> (u128, i32) {
         game.client_clicker(lp)
     }

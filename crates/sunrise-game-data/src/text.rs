@@ -1168,7 +1168,7 @@ impl Text {
 }
 
 /// The style fields of a component's JSON.
-const STYLE_KEYS: [&str; 11] = [
+pub const STYLE_KEYS: [&str; 11] = [
     "color",
     "shadow_color",
     "bold",

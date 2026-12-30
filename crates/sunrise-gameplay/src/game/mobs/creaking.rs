@@ -24,14 +24,14 @@ use {
 pub(in crate::game) type Pos = (i32, i32, i32);
 
 /// The game's mobs as a heart sees them, taken out of the level for the tick.
-pub struct Host<'a> {
-    pub(in crate::game) rows: &'a mut LentMobs<'static>,
+pub struct Host<'a, 'r> {
+    pub(in crate::game) rows: &'a mut LentMobs<'r>,
     pub(in crate::game) added: Vec<NewMob>,
     pub(in crate::game) creaking: Option<Arc<MobType>>,
     pub(in crate::game) next_entity: &'a mut u32,
     pub(in crate::game) spawning: bool,
 }
-impl HeartHost for Host<'_> {
+impl HeartHost for Host<'_, '_> {
     fn mob(&self, id: u32) -> Option<(&Mob, &EntityBase)> {
         self.rows
             .key_of(id)
@@ -110,8 +110,8 @@ impl crate::game::ServerGame<'_> {
     /// Runs `f` on the heart at `key` with the game's mobs and level random,
     /// then applies what the heart reported. `others`: whether `f` reads the
     /// mob world, which is then built with the other mobs (`f` gets None
-    /// otherwise: the world reads every player, the teams and the weather, and
-    /// most heart ticks need none of it).
+    /// otherwise: the world copies every mob and reads every player, the teams
+    /// and the weather, and most heart ticks need none of it).
     pub fn with_heart(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -137,9 +137,20 @@ impl crate::game::ServerGame<'_> {
             .cloned();
         let player_uuid = self.common.level.player_uuid;
         let mut events = Vec::new();
-        let added = self.with_lent_mobs(lp, |game, lp, rows| {
-            let mut snapshot = Vec::new();
-            if others {
+        let tick = |rows: &mut LentMobs<'_>, w: Option<&sunrise_sim::mobs::MobWorld>| {
+            let mut host = Host {
+                rows,
+                added: Vec::new(),
+                creaking,
+                next_entity: &mut next_entity,
+                spawning,
+            };
+            f(heart, w, &mut random, &mut host, &mut events);
+            host.added
+        };
+        let added = if others {
+            self.with_lent_mobs(lp, |game, lp, rows| {
+                let mut snapshot = Vec::new();
                 let rides = game.mob_rides(lp);
                 rows.for_each(&mut |r| {
                     snapshot.push(r.mob.seen(
@@ -150,22 +161,16 @@ impl crate::game::ServerGame<'_> {
                         world_items!(game),
                     ));
                 });
-            }
-            let view = crate::game::server_side::ServerAtRef {
-                g: &*game,
-                lp: &*lp,
-            };
-            let w = others.then(|| view.mob_world_base(&snapshot));
-            let mut host = Host {
-                rows,
-                added: Vec::new(),
-                creaking,
-                next_entity: &mut next_entity,
-                spawning,
-            };
-            f(heart, w.as_ref(), &mut random, &mut host, &mut events);
-            host.added
-        });
+                let view = crate::game::server_side::ServerAtRef {
+                    g: &*game,
+                    lp: &*lp,
+                };
+                let w = view.mob_world_base(&snapshot);
+                tick(rows, Some(&w))
+            })
+        } else {
+            self.with_lent_mob_rows(lp, |rows| tick(rows, None))
+        };
         self.server.next_entity = next_entity;
         *lp.common.lv.world.random.get_mut() = random;
         for new_mob in added {

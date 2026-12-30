@@ -13,6 +13,7 @@ use sunrise_game_data::scoreboard::pushable_by;
 use sunrise_gameplay_common::game::commands_common::Target;
 use sunrise_gameplay_common::game::minecarts::CART_KEY_Y;
 use sunrise_gameplay_common::game::minecarts::CartKind;
+use sunrise_gameplay_common::game::minecarts::CartType;
 use sunrise_gameplay_common::game::minecarts::Minecart;
 use sunrise_gameplay_common::game::minecarts::Rail;
 use sunrise_gameplay_common::game::minecarts::Shape;
@@ -59,6 +60,9 @@ pub(in crate::game) mod hit;
 
 #[path = "minecarts/section_steps.rs"]
 pub(in crate::game) mod section_steps;
+
+#[path = "minecarts/new_cart.rs"]
+mod new_cart;
 
 /// The wire id of the live cart `key`.
 fn cart_id(lp: &ServerTurn, key: EntityKey) -> Option<u32> {
@@ -126,6 +130,7 @@ pub(in crate::game) struct CartPushScratch {
     grid: SeenGrid,
     keys: Vec<EntityKey>,
     pushers: Vec<(Vec3, Aabb)>,
+    mob_pushers: Vec<(EntityKey, Vec3, Aabb)>,
     near: Vec<u32>,
 }
 
@@ -453,7 +458,7 @@ impl crate::game::ServerGame<'_> {
             _ => {}
         }
     }
-    /// `NewMinecartBehavior.adjustToRails`: snap on the first tick or when entering rails; curves project onto the segment between exits.
+    /// Snap to the rail on the first tick or when entering rails.
     pub(in crate::game::server_side) fn adjust_cart_to_rails(
         &mut self,
         lp: &mut ServerTurn,
@@ -462,49 +467,24 @@ impl crate::game::ServerGame<'_> {
         pos: [i32; 3],
         shape: Shape,
     ) {
-        let (e0, e1) = shape.exits();
-        let exit =
-            |e: [i32; 3]| Vec3::new(f64::from(e[0]), f64::from(e[1]), f64::from(e[2])).scale(0.5);
-        let old = cart_position(lp, key);
-        let velocity = cart_velocity(lp, key);
-        let mut position = old;
-        let (exit0, exit1) = (exit(e0), exit(e1));
-        let center = Vec3::new(
-            f64::from(pos[0]) + 0.5,
-            f64::from(pos[1]),
-            f64::from(pos[2]) + 0.5,
-        );
-        let mut out = Vec3::new(exit0.x, 0.0, exit0.z);
-        let mut into = Vec3::new(exit1.x, 0.0, exit1.z);
-        if velocity.length() > f64::from(1.0e-5_f32) && velocity.dot(out) < velocity.dot(into)
-            || Self::is_descending(into, shape)
-        {
-            std::mem::swap(&mut out, &mut into);
-        }
-        let mut yaw = 180.0 - java_degrees(out.z, out.x) as f32;
-        if exit0.x != exit1.x && exit0.z != exit1.z {
-            let along = exit1.subtract(exit0);
-            let from = position.subtract(center).subtract(exit0);
-            let projected = along.scale(along.dot(from) / along.dot(along));
-            position = center.add_vector(exit0).add_vector(projected);
-            yaw = 180.0 - java_degrees(projected.z, projected.x) as f32;
-        } else {
-            if exit0.z != exit1.z {
-                position.x = center.x;
-            }
-            if exit0.x != exit1.x {
-                position.z = center.z;
-            }
-            position.y = center.y;
-        }
-        let pitch = if shape.is_slope() {
-            position.y += center.add_vector(into).distance(position) + 0.1;
-            if c.flipped { 45.0 } else { -45.0 }
-        } else {
-            position.y += 0.1;
-            0.0
-        };
+        let (old, velocity) = (cart_position(lp, key), cart_velocity(lp, key));
+        let position = Self::adjust_to_rails(c, old, velocity, pos, shape);
         self.put_body_position(lp, key, position);
+    }
+    /// [`Shape::snap`] for a cart at `old` moving at `velocity`: turns `c` and records its step. Returns where it goes.
+    fn adjust_to_rails(
+        c: &mut Minecart,
+        old: Vec3,
+        velocity: Vec3,
+        pos: [i32; 3],
+        shape: Shape,
+    ) -> Vec3 {
+        let (position, yaw) = shape.snap(pos, old, velocity);
+        let pitch = match (shape.is_slope(), c.flipped) {
+            (false, _) => 0.0,
+            (true, true) => 45.0,
+            (true, false) => -45.0,
+        };
         Self::set_cart_rotation(c, yaw + if c.flipped { 180.0 } else { 0.0 }, pitch);
         let distance = old.distance(position);
         if distance > 0.0 {
@@ -515,6 +495,7 @@ impl crate::game::ServerGame<'_> {
                 if c.first_tick { 0.0 } else { distance as f32 },
             );
         }
+        position
     }
     /// An arrow hit cart `key` (`MinecartTNT.hurtServer`, then `VehicleEntity.hurtServer`): a burning arrow sets off a TNT minecart.
     pub fn arrow_hits_cart(
@@ -562,7 +543,7 @@ impl crate::game::ServerGame<'_> {
         };
         let writes = self.body_step_on(
             lp,
-            (id, c.kind.id()),
+            (id, c.id()),
             (position, c.bounds_at(position)),
             &c.ground,
             &mut velocity,
@@ -891,23 +872,7 @@ impl crate::game::ServerGame<'_> {
         from: Vec3,
         to: Vec3,
     ) {
-        let shrink = f64::from(1.0e-5f32);
-        let bounds = c.bounds_at(to).deflate(Vec3::new(shrink, shrink, shrink));
-        let mut hits = Vec::new();
-        let behaviours = self.common.res.behaviours();
-        let world = &lp.common.lv.world;
-        let _ = sunrise_core::geometry::sweep_intersected_blocks(
-            from,
-            to,
-            bounds,
-            1_000_000,
-            |p, _| {
-                if behaviours.senses_entities(world.block(p.x, p.y, p.z)) {
-                    hits.push(p);
-                }
-                true
-            },
-        );
+        let hits = self.awaiting_blocks(lp, from, to, c.bounds_at(to), i32::MAX);
         if hits.is_empty() {
             return;
         }
@@ -1091,16 +1056,6 @@ impl crate::game::ServerGame<'_> {
         }
         self.swing_arm(lp);
         true
-    }
-    /// `NewMinecartBehavior.isDecending`: the movement goes down the shape's rise.
-    pub(in crate::game) fn is_descending(movement: Vec3, shape: Shape) -> bool {
-        match shape {
-            Shape::AscendingEast => movement.x < 0.0,
-            Shape::AscendingWest => movement.x > 0.0,
-            Shape::AscendingNorth => movement.z > 0.0,
-            Shape::AscendingSouth => movement.z < 0.0,
-            _ => false,
-        }
     }
     pub(in crate::game) fn max_speed(&self, c: &Minecart) -> f64 {
         let base = if c.in_water { 0.2 } else { 0.4 };
@@ -1380,6 +1335,7 @@ impl crate::game::ServerGame<'_> {
                 return false;
             };
             movement_left = left;
+            self.hopper_cart_tick(lp, key, c, true);
             self.finish_cart_step(lp, key, c, step_start, initial);
             // NewMinecartBehavior.moveAlongTrack applies block effects twice, after recording the step, including a stationary first step. The loop goes on only while the cart `isAlive`.
             if (first || cart_position(lp, key).distance(step_start) > f64::from(1.0e-5_f32))
@@ -1471,7 +1427,7 @@ impl crate::game::ServerGame<'_> {
             f64::from(pos[1]) + 0.1,
             f64::from(pos[2]) + 0.5 + out_dir.z + out_dir.z / out_len * f64::from(1.0e-5_f32),
         );
-        if in_hill && !Self::is_descending(velocity, rail.shape) {
+        if in_hill && !rail.shape.is_descending(velocity) {
             out_pos.y += 1.0;
         }
         let towards_out = old.vector_to(out_pos).normalize();
@@ -1509,8 +1465,8 @@ impl crate::game::ServerGame<'_> {
                 let moving = cart_velocity(lp, key);
                 if moving.length_squared() < 0.005
                     && new_rail.shape.is_slope()
-                    && Self::is_descending(moving, rail.shape)
-                    && !Self::is_descending(moving, new_rail.shape)
+                    && rail.shape.is_descending(moving)
+                    && !new_rail.shape.is_descending(moving)
                 {
                     self.put_body_velocity(lp, key, Vec3::ZERO);
                     return Some(0.0);
@@ -1518,7 +1474,7 @@ impl crate::game::ServerGame<'_> {
             }
             let h_dist = sunrise_core::geometry::length(out_pos.x - now.x, out_pos.z - now.z);
             let project = out_pos.y
-                + if Self::is_descending(movement, rail.shape) {
+                + if rail.shape.is_descending(movement) {
                     h_dist
                 } else {
                     -h_dist
@@ -1553,28 +1509,34 @@ impl crate::game::ServerGame<'_> {
     /// `AbstractMinecartContainer.interact`: the menu opens over the cart's own slots, kept under a placeholder key until it closes.
     pub fn open_cart_container(&mut self, lp: &mut ServerTurn, key: EntityKey) {
         self.unpack_cart_loot(lp, key);
-        let (Some(id), Some(c)) = (
-            cart_id(lp, key),
-            lp.common.lv.bodies.carts.get(key).cloned(),
-        ) else {
+        let Some(kind) = lp.common.lv.bodies.carts.get(key).map(|c| c.kind) else {
             return;
         };
+        self.show_cart_container(lp, key);
+        if kind == CartKind::Chest {
+            let p = cart_position(lp, key);
+            let ctx = self.player_context(lp, None);
+            self.post_game_event(lp, "minecraft:container_open", [p.x, p.y, p.z], ctx);
+            self.anger_piglins(lp, true);
+        }
+    }
+    /// The cart's menu alone, without the cart's use.
+    pub(in crate::game) fn show_cart_container(&mut self, lp: &mut ServerTurn, key: EntityKey) {
+        let (Some(id), Some(c)) = (cart_id(lp, key), lp.common.lv.bodies.carts.get(key)) else {
+            return;
+        };
+        let items = c.items.clone();
         let container = (i32::MAX - 15, CART_KEY_Y, id as i32);
         if !lp.common.lv.world.block_entities.contains_key(&container) {
             lp.common
                 .lv
                 .world
                 .block_entities
-                .insert(container, BlockEntity::Chest(c.items.clone()));
+                .insert(container, BlockEntity::Chest(items));
         }
         lp.common.pl.container = Some(container);
+        lp.pl.open_container_slots = None;
         self.server_set_acting_use(lp, false);
-        if c.kind == CartKind::Chest {
-            let p = cart_position(lp, key);
-            let ctx = self.player_context(lp, None);
-            self.post_game_event(lp, "minecraft:container_open", [p.x, p.y, p.z], ctx);
-            self.anger_piglins(lp, true);
-        }
     }
     /// `OldMinecartBehavior.pushAndPickupEntities` for living entities in cart `key`'s box (0.2 wider on each side): an eligible mob boards a moving rideable cart; others get `Entity.push`.
     pub fn pickup_from_cart(&mut self, lp: &mut ServerTurn, key: EntityKey) {
@@ -1932,17 +1894,29 @@ impl crate::game::ServerGame<'_> {
         cold: ColdBase,
         cart: Minecart,
     ) -> EntityKey {
+        self.admit_cart_with_raw(lp, base, cold, cart, None)
+    }
+    /// [`Self::admit_new_cart`] with the compound the cart was loaded from.
+    fn admit_cart_with_raw(
+        &mut self,
+        lp: &mut ServerTurn,
+        base: EntityBase,
+        cold: ColdBase,
+        cart: Minecart,
+        raw: Option<sunrise_core::nbt::Tag>,
+    ) -> EntityKey {
         let bounds = cart.bounds_at(base.position());
         let kind = base.kind;
-        let key = super::entity_io::admit_loaded_body(
+        let key = super::entity_io::admit_loaded_body_with_raw(
             self,
             lp,
             base,
             cold,
             bounds,
-            FamilyBody::for_kind(kind),
+            FamilyBody::for_entity(kind, false, false),
             &[],
             true,
+            raw,
             move |bodies: &mut LevelBodies, key| {
                 bodies.carts.insert(key, cart);
             },
@@ -1951,54 +1925,39 @@ impl crate::game::ServerGame<'_> {
         self.sync_cart_slots(lp, key);
         key
     }
-    /// `MinecartItem.useOn`: a cart on the clicked rail.
+    /// `MinecartItem.useOn`: whether the item is a cart, which ends the click. FAIL (`use_failed`) off the rails or when another cart fills its box.
     pub(in crate::game::server_side) fn place_minecart(
         &mut self,
         lp: &mut ServerTurn,
         hit: &Hit,
         stack: &ItemStack,
     ) -> bool {
-        let Some(kind) = CartKind::from_id(&stack.item) else {
+        let Some(cart) = CartType::placed_by(&stack.item) else {
             return false;
         };
-        let Some(rail) = self.rail(lp, None, hit.pos[0], hit.pos[1], hit.pos[2]) else {
-            return false;
+        let Some(at) = self.minecart_item_position(lp, hit.pos) else {
+            self.server.use_failed = true;
+            return true;
         };
-        let offset = if rail.shape.is_slope() { 0.5 } else { 0.0 };
-        let at = Vec3::new(
-            f64::from(hit.pos[0]) + 0.5,
-            f64::from(hit.pos[1]) + 0.0625 + offset,
-            f64::from(hit.pos[2]) + 0.5,
-        );
         advance_entity_id_counter(&mut self.server.next_entity);
-        let id = self.server.next_entity;
-        let Some(entity_id) = EntityId::new(id) else {
+        let Some(entity_id) = EntityId::new(self.server.next_entity) else {
             return false;
         };
-        let base = EntityBase::new(
-            entity_id,
-            cart_key(kind),
-            sunrise_sim::save::random_uuid(),
-            at,
-            DEFAULT_MAX_AIR,
-        );
-        let cold = ColdBase::with_random(EntityRandom::own(sunrise_level::random_source::entity()));
+        let new = self.create_minecart(lp, entity_id, cart, at, stack, true);
+        if !cart.placed_bare() && self.new_cart_blocked(lp, &new) {
+            self.server.use_failed = true;
+            return true;
+        }
+        let at = new.position();
+        let key = self.admit_created_cart(lp, new);
         lp.common
             .lv
             .world
             .modified
             .insert((hit.pos[0] >> 4, hit.pos[2] >> 4));
-        let key = self.admit_new_cart(lp, base, cold, Minecart::new(kind, at));
-        self.apply_item_stack_config(
-            lp,
-            super::commands::Target::Cart(id),
-            kind.id(),
-            stack,
-            true,
-        );
         self.lan_add_joined(lp, key);
         if self.server.serving.is_some() || self.common.options.dedicated.is_some() {
-            self.native_vehicle_create(lp, kind.id(), [at.x, at.y, at.z]);
+            self.native_vehicle_create(lp, cart.id(), [at.x, at.y, at.z]);
         }
         let below = lp
             .common
@@ -2015,8 +1974,10 @@ impl crate::game::ServerGame<'_> {
         if !lp.common.pl.creative {
             self.consume_held(lp);
         }
+        self.apply_after_use_components(lp, stack);
         self.award_stat(lp, "used", &stack.item, 1);
-        self.swing_arm(lp);
+        let animation = self.item_interact_animation(stack);
+        self.swing_arm_predicted_as(lp, animation);
         true
     }
     /// `AbstractMinecart.push` from each player walking into a cart (`LivingEntity.pushEntities`), then from each mob.
@@ -2108,31 +2069,39 @@ impl crate::game::ServerGame<'_> {
     }
     /// `AbstractMinecart.push(mob)` from each mob walking into a cart: the cart gets the push and a mob that carries no one a quarter of it back; bats push nothing.
     fn push_carts_from_mobs(&mut self, lp: &mut ServerTurn, scratch: &mut CartPushScratch) {
-        let pushers: Vec<(EntityKey, Vec3, Aabb)> = {
+        let mut pushers = std::mem::take(&mut scratch.mob_pushers);
+        pushers.clear();
+        {
             let at = crate::game::server_side::ServerAtRef { g: self, lp: &*lp };
             let teams = at.teams_view();
             let store = &lp.common.lv.store;
-            lp.common
-                .lv
-                .bodies
-                .mobs
-                .iter()
-                .filter_map(|(key, m)| {
-                    let base = store.base(key).filter(|b| !b.is_removed())?;
-                    (sunrise_sim::mobs::mob_synced_ref(store, key).is_some_and(|s| s.alive())
-                        && m.species() != Species::Bat
-                        && pushable_by(teams.of(Who::Mob(base.id.get())), None, true))
-                    .then(|| (key, base.position(), m.bounds(base)))
-                })
-                .collect()
-        };
-        for (mob, feet, bb) in pushers {
+            for (key, m) in lp.common.lv.bodies.mobs.iter() {
+                if m.species() == Species::Bat {
+                    continue;
+                }
+                let Some(base) = store.base(key).filter(|b| !b.is_removed()) else {
+                    continue;
+                };
+                let bb = m.bounds(base);
+                if scratch.grid.candidates(bb, &mut scratch.near) && scratch.near.is_empty() {
+                    continue;
+                }
+                if sunrise_sim::mobs::mob_synced_ref(store, key).is_some_and(|s| s.alive())
+                    && pushable_by(teams.of(Who::Mob(base.id.get())), None, true)
+                {
+                    pushers.push((key, base.position(), bb));
+                }
+            }
+        }
+        for &(mob, feet, bb) in &pushers {
             self.cart_grid_candidates(scratch, bb);
             for k in 0..scratch.near.len() {
                 let cart = scratch.keys[scratch.near[k] as usize];
                 self.mob_pushes_cart(lp, mob, cart, feet, bb);
             }
         }
+        pushers.clear();
+        scratch.mob_pushers = pushers;
     }
     fn mob_pushes_cart(
         &mut self,
@@ -2451,6 +2420,7 @@ impl crate::game::ServerGame<'_> {
         index: &mut CartIndex,
     ) -> bool {
         self.server.broken_cart = None;
+        c.consumed_item = false;
         c.tick_count += 1;
         c.previous = cart_position(lp, key);
         c.previous_yaw = c.yaw;
@@ -2635,7 +2605,7 @@ impl crate::game::ServerGame<'_> {
         #[cfg_attr(not(feature = "state-digest"), allow(unused_variables))]
         let (Some(id), Some(kind)) = (
             cart_id(lp, key),
-            lp.common.lv.bodies.carts.get(key).map(|c| c.kind.id()),
+            lp.common.lv.bodies.carts.get(key).map(|c| c.id()),
         ) else {
             return false;
         };
@@ -2666,7 +2636,7 @@ impl crate::game::ServerGame<'_> {
     ) -> sunrise_game_data::Result<()> {
         let (Some(id), Some(kind)) = (
             cart_id(lp, key),
-            lp.common.lv.bodies.carts.get(key).map(|c| c.kind.id()),
+            lp.common.lv.bodies.carts.get(key).map(|c| c.id()),
         ) else {
             return Ok(());
         };
@@ -2717,6 +2687,8 @@ impl crate::game::ServerGame<'_> {
 #[cfg(any(test, feature = "test-support"))]
 #[path = "minecarts/minecart_tnt_tests_server.rs"]
 pub mod minecart_tnt_tests;
+
+use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 
 use sunrise_gameplay_common::game::side_ops::presentation::PresentationSideGameExt as _;
 

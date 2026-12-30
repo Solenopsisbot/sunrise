@@ -3,8 +3,8 @@ use mod_api::{__private::entity_types as vt, EntityId, EntityTypeKey};
 use sunrise_sim::{
     fast_hash::FxHashMap,
     lan::view_transition::ViewRole,
+    minecart_types::behavior_spec,
     store::{
-        classes_generated::kind_spec,
         entity_store::{FamilyBody, StoreView},
         key::EntityKey,
         occupant::ClientOccupant,
@@ -152,7 +152,7 @@ impl ReplicaFactSource for ClientStoreFactSource<'_> {
 
     fn resolve(&self, key: EntityKey) -> Option<ReplicaFact> {
         let base = self.store.base(key)?;
-        let spec = kind_spec(base.kind);
+        let spec = behavior_spec(base.kind);
         let body = self.store.body(key);
         let membership = if base.is_removed() {
             Membership::Gone

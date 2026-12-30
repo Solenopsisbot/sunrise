@@ -3,8 +3,8 @@
 //! Objects are compared after parsing, so key order is not part of the contract. Each exchange
 //! also checks the framing: exactly one compact line, terminated by `\n`.
 //!
-//! The tests below are deliberately split between the positive contract (P1) and the input
-//! tolerances the server pins without validating (P4).
+//! The tests cover the positive contract, malformed request validation and selected compatibility
+//! decisions.
 
 use serde_json::{Value, json};
 use std::io::Cursor;
@@ -26,6 +26,13 @@ fn app(method: &str, params: &Value) -> Result<Value, (i64, String)> {
 
 /// The bytes one request line produces on the wire.
 fn wire(line: &str) -> Vec<u8> {
+    wire_with(line, app)
+}
+
+fn wire_with<F>(line: &str, app: F) -> Vec<u8>
+where
+    F: FnMut(&str, &Value) -> Result<Value, (i64, String)>,
+{
     let mut out = Vec::new();
     SERVER
         .serve_on(Cursor::new(format!("{line}\n")), &mut out, app)
@@ -280,24 +287,52 @@ fn notifications_get_no_line() {
     }
 }
 
-// P4: the tolerances below are compatibility decisions, pinned but not validated.
-
 #[test]
-fn non_object_messages_and_batches_are_ignored() {
-    for line in [
-        r#"[{"jsonrpc":"2.0","id":1,"method":"tools/list"}]"#,
-        r#""a string""#,
-        "7",
-        "true",
-        "null",
-    ] {
-        assert!(wire(line).is_empty(), "{line}");
+fn scalar_messages_and_empty_objects_are_invalid_requests_but_batches_are_ignored() {
+    for line in [r#""a string""#, "42", "true", "null", "{}"] {
+        assert_eq!(reply(line)["error"]["code"], json!(-32600), "{line}");
     }
+
+    let batch = r#"[{"jsonrpc":"2.0","id":1,"method":"tools/list"}]"#;
+    assert!(wire(batch).is_empty(), "{batch}");
 }
 
 #[test]
-fn a_response_object_is_not_special_cased() {
-    // Its `id` makes it a request; the missing method is what `-32601` reports.
+fn malformed_tool_call_envelopes_do_not_invoke_the_application() {
+    let malformed = [
+        json!({ "id": 1, "method": "tools/call", "params": {} }),
+        json!({ "jsonrpc": "1.0", "id": 2, "method": "tools/call", "params": {} }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": false, "params": {} }),
+        json!({ "jsonrpc": "2.0", "id": true, "method": "tools/call", "params": {} }),
+        json!({ "jsonrpc": "2.0", "id": null, "method": "tools/call", "params": {} }),
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": 42 }),
+    ];
+    let mut calls = 0;
+    {
+        let mut callback = |method: &str, params: &Value| {
+            calls += 1;
+            app(method, params)
+        };
+
+        for line in malformed.map(|message| message.to_string()) {
+            let out = wire_with(&line, &mut callback);
+            let text = std::str::from_utf8(&out).expect("wire output is UTF-8");
+            let body = text
+                .strip_suffix('\n')
+                .expect("invalid request gets a reply");
+            let response: Value = serde_json::from_str(body).expect("one JSON object");
+            assert_eq!(response["error"]["code"], json!(-32600), "{line}");
+        }
+    }
+
+    assert_eq!(
+        calls, 0,
+        "malformed requests must not reach the tool callback"
+    );
+}
+
+#[test]
+fn a_response_object_without_a_method_is_an_invalid_request() {
     let line = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -308,36 +343,40 @@ fn a_response_object_is_not_special_cased() {
         json!({
             "jsonrpc": "2.0",
             "id": 1,
-            "error": { "code": -32601, "message": "Method not found: " },
+            "error": { "code": -32600, "message": "The method field must be a string" },
         })
     );
 }
 
 #[test]
-fn jsonrpc_is_not_required() {
-    let line = json!({ "id": 1, "method": "ping", "params": {} }).to_string();
-    assert_eq!(
-        reply(&line),
-        json!({ "jsonrpc": "2.0", "id": 1, "result": {} })
-    );
-}
+fn jsonrpc_must_be_present_and_exactly_version_two() {
+    let missing = r#"{"id":1,"method":"ping","params":{}}"#;
+    assert_eq!(reply(missing)["error"]["code"], json!(-32600));
 
-#[test]
-fn invalid_jsonrpc_values_are_ignored() {
     for version in [json!("1.0"), json!(false), Value::Null] {
         let line = json!({ "jsonrpc": version, "id": 1, "method": "ping", "params": {} });
-        assert_eq!(
-            reply(&line.to_string()),
-            json!({ "jsonrpc": "2.0", "id": 1, "result": {} }),
-            "{line}"
-        );
+        let response = reply(&line.to_string());
+        assert_eq!(response["error"]["code"], json!(-32600), "{line}");
     }
 }
 
 #[test]
-fn a_non_null_id_is_echoed_unchanged() {
+fn request_ids_must_be_strings_or_integers() {
+    for id in [json!("abc"), json!(0), json!(-3), json!(u64::MAX)] {
+        let line = json!({
+            "jsonrpc": "2.0",
+            "id": id.clone(),
+            "method": "ping",
+            "params": {},
+        })
+        .to_string();
+        let response = reply(&line);
+        assert_eq!(response["id"], id, "{line}");
+        assert_eq!(response["result"], json!({}), "{line}");
+    }
+
     for id in [
-        json!("abc"),
+        Value::Null,
         json!(true),
         json!({ "nested": 1 }),
         json!([1, 2]),
@@ -345,13 +384,51 @@ fn a_non_null_id_is_echoed_unchanged() {
     ] {
         let line = json!({
             "jsonrpc": "2.0",
-            "id": id,
+            "id": id.clone(),
             "method": "ping",
             "params": {},
         })
         .to_string();
-        assert_eq!(reply(&line)["id"], id, "{line}");
+        let response = reply(&line);
+        assert_eq!(response["error"]["code"], json!(-32600), "{line}");
+        assert_eq!(response["id"], Value::Null, "{line}");
     }
+}
+
+#[test]
+fn non_object_params_are_invalid_requests() {
+    let line = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": [1, 2],
+    })
+    .to_string();
+    let response = reply(&line);
+    assert_eq!(response["error"]["code"], json!(-32600));
+    assert_eq!(response["id"], json!(1));
+}
+
+#[test]
+fn invalid_notifications_get_invalid_request() {
+    for line in [
+        r#"{"method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","method":42}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":null}"#,
+    ] {
+        assert_eq!(reply(line)["error"]["code"], json!(-32600), "{line}");
+    }
+}
+
+#[test]
+fn omitted_params_reach_the_application_as_an_empty_object() {
+    let mut app = |_: &str, params: &Value| Ok(json!({ "echo": params }));
+    let line = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    let reply = SERVER.handle_line(line, &mut app).unwrap();
+    assert_eq!(
+        reply,
+        json!({ "jsonrpc": "2.0", "id": 1, "result": { "echo": {} } })
+    );
 }
 
 #[test]
@@ -369,31 +446,6 @@ fn client_capabilities_are_checked_for_presence_only() {
             "capabilities {capabilities}"
         );
     }
-}
-
-#[test]
-fn omitted_params_reach_the_application_as_an_empty_object() {
-    let mut app = |_: &str, params: &Value| Ok(json!({ "echo": params }));
-    let line = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
-    let reply = SERVER.handle_line(line, &mut app).unwrap();
-    assert_eq!(
-        reply,
-        json!({ "jsonrpc": "2.0", "id": 1, "result": { "echo": {} } })
-    );
-}
-
-#[test]
-fn non_object_params_are_passed_through() {
-    let mut app = |_: &str, params: &Value| Ok(json!({ "echo": params }));
-    let line = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/list",
-        "params": [1, 2],
-    })
-    .to_string();
-    let reply = SERVER.handle_line(&line, &mut app).unwrap();
-    assert_eq!(reply["result"]["echo"], json!([1, 2]));
 }
 
 #[test]

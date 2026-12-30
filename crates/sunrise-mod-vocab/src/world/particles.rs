@@ -17,6 +17,35 @@ pub enum PositionSource {
     },
 }
 
+/// The narrow edit a `client_particle_add` listener writes: only the fields a
+/// provider may read as colour or scale, plus the created particle's lifetime,
+/// each taken independently of the others.
+// no wire: a listener's in-process edit, never sent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ParticleOptionsEdit {
+    /// RGB(A) colour, as `ParticleOptions::color`.
+    pub color: [f32; 4],
+    /// Transition target colour, as `ParticleOptions::to_color`.
+    pub to_color: [f32; 3],
+    /// Scale, power, roll or delay, as `ParticleOptions::scale` for the particle's type.
+    pub scale: f32,
+    /// The created particle's lifetime in ticks, replacing the provider's when set
+    /// to at least one tick; empty keeps the provider's lifetime.
+    pub lifetime: Option<i32>,
+}
+impl ParticleOptionsEdit {
+    /// Build an edit from the options' colour, transition colour and scale.
+    pub fn new(color: [f32; 4], to_color: [f32; 3], scale: f32) -> Self {
+        Self {
+            color,
+            to_color,
+            scale,
+            lifetime: None,
+        }
+    }
+}
+
 /// An owned particle request: built-in options, an asset-only type, or the
 /// value paired with a registered [`crate::ParticleType`].
 // no wire: process-local type slots and erased native values; each type owns its stream codec.
@@ -42,7 +71,7 @@ pub struct ParticleOptions {
     /// model as resolved for the ground.
     pub item: Option<Vec<String>>,
     /// Stack sent by `ServerLevel.sendParticles`; clients resolve its ground model at seed 0.
-    /// Invalid, unknown or oversized stacks cause the send to return false.
+    /// Invalid, unknown, oversized or mismatched-type stacks return false; see [`ParticleOptions::item_stack()`].
     pub item_stack: Option<crate::ItemStack>,
     /// `GeyserParticleOptions.waterBlocks` and `GeyserBaseParticleOptions`'
     /// `waterBlocks` and `burstImpulseBase` (0 where the type has none).
@@ -114,7 +143,7 @@ impl ParticleOptions {
             ..Self::simple(ty)
         }
     }
-    /// `ItemParticleOption`: the stack's layer particle sprites (`BreakingItemParticle`).
+    /// `ItemParticleOption`: local layer sprites (`BreakingItemParticle`); server sends use [`ParticleOptions::item_stack()`].
     pub fn item(ty: ParticleKey, layers: Vec<String>) -> Self {
         Self {
             item: Some(layers),

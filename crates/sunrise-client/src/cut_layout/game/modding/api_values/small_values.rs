@@ -24,12 +24,12 @@ mod recipe_tests {
                 "minecraft:iron_ingot"
             );
             let bare = game.recipe_ingredient(lp, r#""iron_ingot""#).unwrap().unwrap();
-            assert_eq!(bare.order, ["minecraft:iron_ingot"]);
+            assert_eq!(*bare.order, ["minecraft:iron_ingot"]);
             let list = game
                 .recipe_ingredient(lp, r#"["iron_ingot", "not_a_real_item", "gold_ingot"]"#)
                 .unwrap()
                 .unwrap();
-            assert_eq!(list.order, ["minecraft:iron_ingot", "minecraft:gold_ingot"]);
+            assert_eq!(*list.order, ["minecraft:iron_ingot", "minecraft:gold_ingot"]);
             assert!(
                 game.recipe_ingredient(lp, r#""not_a_real_item""#)
                     .unwrap()

@@ -237,7 +237,7 @@ impl<'a> Edits<'a> {
                 .block_entities
                 .get(&(pos[0], pos[1], pos[2]))
             {
-                Some(BlockEntity::Sign(sign)) => sign.clone(),
+                Some(BlockEntity::Sign(sign)) => (**sign).clone(),
                 other => panic!("no sign at {pos:?}: {other:?}"),
             }
         })

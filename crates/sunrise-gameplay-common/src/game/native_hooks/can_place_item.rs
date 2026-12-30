@@ -8,7 +8,10 @@ pub fn native_can_place_item(
     state: mod_api::BlockState,
     slot: usize,
     stack: &mod_api::ItemStack,
+    face: Option<mod_api::Direction>,
     allowed: &mut Option<bool>,
 ) {
-    crate::game::native_hooks::fire::fire_can_place_item(entity, pos, state, slot, stack, allowed);
+    crate::game::native_hooks::fire::fire_can_place_item(
+        entity, pos, state, slot, stack, face, allowed,
+    );
 }

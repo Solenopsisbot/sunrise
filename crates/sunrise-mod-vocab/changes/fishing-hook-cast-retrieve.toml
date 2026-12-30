@@ -1,0 +1,8 @@
+ids = [
+    "method:prelude::ProjectilesServerHost::spawn_fishing_hook",
+    "handle:FishingHookRef::retrieve",
+    "handle:PlayerRef::fishing_hook",
+    "hook:entity_join_level",
+]
+why = "A native mod's own rod can now do what FishingRodItem.use does. ServerHost::spawn_fishing_hook(player, luck, lure) builds FishingHook(player, level, luck, lure) with negative luck and lure clamped to zero, joins it through entity_join_level (deferred to root commit inside an open transaction and rolled back cleanly on abort), and installs it as Player.fishing; partial hosts decline with None. FishingHookRef::retrieve(host, rod) runs FishingHook.retrieve(ItemStack) in the current level, enforcing vanilla's shouldStopFishing guards (live non-spectator owner, held FISHING_ROD_CAST-capable rod, squared distance <= 1024; discarding with 0 damage when ineligible), pulling hooked targets or spawning bite catches with item_fished, discarding the hook with entity_leave_level, and returning the raw signed i32 rod damage; it acts immediately, and aborting an open transaction does not undo it. PlayerRef::fishing_hook(host) reads Player.fishing with resident liveness checks. entity_join_level contract version 6 additionally tells for a cast fishing hook (minecraft:fishing_bobber) and pairs with entity_leave_level on removal/retrieve."
+migrate = "Additive. Cast with ServerHost::spawn_fishing_hook, read the current live hook with PlayerRef::fishing_hook and reel it in with FishingHookRef::retrieve, then apply the returned signed damage to your own stack. Join and leave listeners (entity_join_level version 6 and entity_leave_level) see minecraft:fishing_bobber for cast fishing hooks; handle it or filter on kind."

@@ -1,0 +1,3 @@
+ids = ["method:ClientTabList::visit_all_player_infos", "trait:ClientPlayerInfoEntry"]
+why = "#8047: Adds a separate visit over every retained client player-info record, including unlisted players, while the existing Tab overlay visit keeps its top-80 draw order."
+migrate = "Implement ClientTabList::visit_all_player_infos in every ClientTabList implementation. Visit each retained ClientPlayerInfoEntry, including unlisted records, and use its borrowed fields only during the callback. Rebuild native mods against the updated SDK."

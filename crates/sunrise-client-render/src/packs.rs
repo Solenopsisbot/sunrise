@@ -46,9 +46,8 @@ pub struct Pack {
     pub overlays: Vec<String>,
     /// The values of the pack's Polytone config entries.
     pub polytone_configs: sunrise_polytone::pack::Configs,
-    /// `filter.block` entries (namespace and path patterns) hiding resources
-    /// of the packs below this one.
-    pub filter: Vec<Filter>,
+    /// The `filter` section, hiding resources of the packs below this one.
+    pub filter: Option<Filter>,
     /// Presentation and selection supplied by an additional repository source.
     pub selection: Option<crate::pack_screen::PackInfo>,
 }
@@ -74,7 +73,7 @@ impl Pack {
             compatibility: crate::pack_screen::Compat::Compatible,
             overlays: Vec::new(),
             polytone_configs,
-            filter: Vec::new(),
+            filter: None,
             selection: None,
         }
     }
@@ -201,6 +200,7 @@ pub fn pack_for(id: String, title: Text, source: Source, format: (i64, i64)) -> 
     };
     let polytone_configs = polytone_configs(&source);
     Some(Pack {
+        filter: filter_of(&id, &meta),
         id,
         title,
         description: raw_description.resolve_legacy(),
@@ -210,7 +210,6 @@ pub fn pack_for(id: String, title: Text, source: Source, format: (i64, i64)) -> 
         compatibility: compatibility_for(&meta, format),
         overlays: overlays_of(&meta, &polytone_configs),
         polytone_configs,
-        filter: filter_of(&meta),
         source,
         selection: None,
     })
@@ -396,7 +395,7 @@ fn resolve(packs: &[Pack]) -> io::Result<ResolvedPacks> {
         // A pack's filter hides what the packs below it provide.
         files.retain(|name, _| !p.filter.iter().any(|f| f.blocks(name)));
         stacks.retain(|name, _| !p.filter.iter().any(|f| f.blocks(name)));
-        if !p.filter.is_empty() {
+        if p.filter.is_some() {
             layers.retain(|name, _| !p.filter.iter().any(|f| f.blocks(name)));
         }
         for (name, provided) in pack_files(p, source)? {
@@ -463,7 +462,7 @@ pub fn resources(
     base: crate::resource_source::ResourceSource,
     packs: &[Pack],
 ) -> io::Result<crate::resource_source::ResourceSource> {
-    use crate::resource_source::{Resource, ResourceSource};
+    use crate::resource_source::{PackIds, Resource, ResourceSource};
     if packs.is_empty() {
         return Ok(base);
     }
@@ -478,6 +477,14 @@ pub fn resources(
         documents,
         languages,
     } = merged_resources(&base, packs, &stacks);
+    // `base` may be composed from packs itself.
+    let mut pack_ids = base
+        .cached_get::<PackIds>()
+        .map(|ids| PackIds::clone(&ids))
+        .unwrap_or_default();
+    for (owner, (_, source, _)) in layers.values().flatten() {
+        pack_ids.record(source, &packs[*owner].id);
+    }
     let mut filtered_leaves = base.cached_get::<FilteredLeaves>().is_some_and(|f| f.0);
     if filters.is_empty() {
         let mut overrides = BTreeMap::new();
@@ -534,6 +541,7 @@ pub fn resources(
             out.cached(|| FilteredLeaves(true));
         }
         out.cached(|| languages);
+        out.cached(|| pack_ids);
         return Ok(out);
     }
     let mut index_base = |source: &ResourceSource, track_filtered: bool| -> BTreeMap<_, _> {
@@ -601,6 +609,7 @@ pub fn resources(
         out.cached(|| FilteredLeaves(true));
     }
     out.cached(|| languages);
+    out.cached(|| pack_ids);
     Ok(out)
 }
 
@@ -1422,9 +1431,12 @@ mod tests {
                     .collect(),
             );
             let mut pack = Pack::mod_layer("p".into(), Source::Opened(layer));
-            pack.filter = filter_of(&serde_json::json!({
-                "filter": {"block": [{"namespace": "minecraft", "path": path_pattern}]}
-            }));
+            pack.filter = filter_of(
+                "test",
+                &serde_json::json!({
+                    "filter": {"block": [{"namespace": "minecraft", "path": path_pattern}]}
+                }),
+            );
             resources(base.clone(), &[pack]).unwrap()
         };
 
@@ -1583,6 +1595,7 @@ mod tests {
         assert_eq!(originals(&over, plain), ["base", "one", "two", "one"]);
         // A filter on the top pack hides every copy below it.
         two.filter = filter_of(
+            "test",
             &serde_json::json!({"filter":{"block":[{"namespace":"demo","path":"plain\\.txt"}]}}),
         );
         let hidden =
@@ -1650,6 +1663,7 @@ mod tests {
         let mut jar = Pack::mod_layer("jar".into(), Source::Zip(archive_path.clone()));
         jar.overlays = vec!["new".into()];
         jar.filter = filter_of(
+            "test",
             &serde_json::json!({"filter":{"block":[{"namespace":"demo","path":"hidden\\.txt"}]}}),
         );
         let base = ResourceSource::directory(vanilla);
@@ -2444,6 +2458,51 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
     #[test]
+    fn composed_resources_know_which_pack_supplies_a_file() {
+        let base = std::env::temp_dir().join(format!("sunrise-pack-ids-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let texture = "assets/minecraft/textures/block/glass.png";
+        let write = |dir: &str| {
+            let path = base.join(dir).join(texture);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, dir).unwrap();
+        };
+        write("vanilla");
+        write("art");
+        write("named/programmer_art");
+        let vanilla = crate::resource_source::ResourceSource::directory(base.join("vanilla"));
+        let layer = |id: &str, dir: &str| Pack::mod_layer(id.into(), Source::Dir(base.join(dir)));
+        let winner = |packs: &[Pack]| {
+            let out = resources(vanilla.clone(), packs).unwrap();
+            out.pack_id(out.stack(texture).last().unwrap())
+        };
+        assert_eq!(winner(&[]), None);
+        let art = layer("programmer_art", "art");
+        assert_eq!(
+            winner(std::slice::from_ref(&art)).as_deref(),
+            Some("programmer_art")
+        );
+        // A user's folder of that name is another pack.
+        let user = layer("file/programmer_art", "named/programmer_art");
+        assert_eq!(
+            winner(&[art.clone(), user.clone()]).as_deref(),
+            Some("file/programmer_art")
+        );
+        // Composed twice, as the client stacks its packs over the mods' layer.
+        let below = resources(vanilla.clone(), &[art]).unwrap();
+        let out = resources(below, &[user]).unwrap();
+        let ids: Vec<_> = out.stack(texture).iter().map(|f| out.pack_id(f)).collect();
+        assert_eq!(
+            ids,
+            [
+                None,
+                Some("programmer_art".to_owned()),
+                Some("file/programmer_art".to_owned())
+            ]
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+    #[test]
     fn polytone_conditions_turn_overlays_on_from_the_packs_configs() {
         let dir =
             std::env::temp_dir().join(format!("sunrise-packs-polytone-{}", std::process::id()));
@@ -2570,8 +2629,11 @@ mod tests {
         write_widget_resources(base.path());
         let pack_dir = tempfile::tempdir().unwrap();
         let mut pack = Pack::mod_layer("filter".into(), Source::Dir(pack_dir.path().to_owned()));
-        pack.filter = filter_of(&serde_json::json!({"filter":{"block":[
-            {"namespace":"minecraft","path":"textures/gui/sprites/widget/checkbox\\.png"}]}}));
+        pack.filter = filter_of(
+            "test",
+            &serde_json::json!({"filter":{"block":[
+            {"namespace":"minecraft","path":"textures/gui/sprites/widget/checkbox\\.png"}]}}),
+        );
         let source = resources(ResourceSource::directory(base.path().to_owned()), &[pack]).unwrap();
         let atlas = crate::hud::HudAtlas::build(&source).unwrap();
         crate::hud::take_gui_sprite_misses();

@@ -1797,6 +1797,9 @@ impl<'a> Plan<'a> {
     }
 
     /// Append the mod creative tabs; as in Java, Search holds only what the tabs hold.
+    /// File-defined tabs append after vanilla's. Code-declared tabs insert by
+    /// relative [`CreativeTabOrder`]. A refused declared tab refuses the load,
+    /// naming the mod.
     fn creative_tabs(&self, doc: &mut J) -> Result<()> {
         let Some(J::Arr(tabs)) = doc.at("tabs") else {
             return Err("no tabs".into());
@@ -1805,37 +1808,91 @@ impl<'a> Plan<'a> {
         // Blocks' items are among `items` already.
         let new: Vec<&str> = self.items.iter().map(|i| i.rename.to.as_str()).collect();
         let known = |id: &str| new.contains(&id) || self.vanilla_items.contains(id);
-        for (i, tab) in self.tabs.iter().enumerate() {
+        let tab_id = |row: &J| row.get("id").and_then(J::as_str).unwrap_or("").to_owned();
+        let file_tabs: Vec<&CreativeTab> = self
+            .tabs
+            .iter()
+            .copied()
+            .filter(|tab| tab.order.is_none())
+            .collect();
+        let declared: Vec<&CreativeTab> = self
+            .tabs
+            .iter()
+            .copied()
+            .filter(|tab| tab.order.is_some())
+            .collect();
+        for (i, tab) in file_tabs.iter().enumerate() {
             let slot = i % 10;
-            let mut row = J::Obj(Vec::new());
-            row.set("id", J::Str(tab.id.clone()));
-            row.set("type", J::Str("CATEGORY".into()));
-            row.set(
-                "row",
-                J::Str(if slot < 5 { "TOP" } else { "BOTTOM" }.into()),
-            );
-            row.set("column", J::Num((slot % 5).into()));
-            row.set("page", J::Num((1 + i / 10).into()));
-            row.set("title", J::Str(tab.title.clone()));
-            row.set("icon", stack(&tab.icon));
-            row.set(
-                "build",
-                J::Arr(
-                    tab.items
-                        .iter()
-                        .filter(|id| known(id))
-                        .map(|id| {
-                            J::Obj(vec![
-                                ("kind".into(), J::Str("stack".into())),
-                                ("visibility".into(), J::Str("PARENT_AND_SEARCH_TABS".into())),
-                                ("snbt".into(), stack(id)),
-                            ])
-                        })
-                        .collect(),
-                ),
-            );
-            tabs.push(row);
+            tabs.push(creative_tab_row(tab, slot, 1 + i / 10, &stack, &known));
         }
+        if declared.is_empty() {
+            return Ok(());
+        }
+        let mut pending: Vec<&CreativeTab> = declared;
+        let mut placed: BTreeMap<String, CreativeTabOrder> = BTreeMap::new(); // LOOKUP
+        while !pending.is_empty() {
+            let mut next = Vec::new();
+            let mut progressed = false;
+            for tab in pending {
+                let owner = declared_tab_owner(tab);
+                if tabs.iter().any(|row| tab_id(row) == tab.id) {
+                    return Err(format!(
+                        "mod {owner} creative tab {:?}: duplicate id",
+                        tab.id
+                    ).into());
+                }
+                if !known(&tab.icon) {
+                    return Err(format!(
+                        "mod {owner} creative tab {:?}: unknown icon {:?}",
+                        tab.id, tab.icon
+                    ).into());
+                }
+                let order = tab.order.as_ref().expect("declared tabs carry order");
+                let (before, anchor) = match order {
+                    CreativeTabOrder::Before(anchor) => (true, anchor.as_str()),
+                    CreativeTabOrder::After(anchor) => (false, anchor.as_str()),
+                };
+                let Some(anchor_at) = tabs.iter().position(|row| tab_id(row) == anchor) else {
+                    next.push(tab);
+                    continue;
+                };
+                let at = if before {
+                    anchor_at
+                } else {
+                    let mut at = anchor_at + 1;
+                    while at < tabs.len() {
+                        let id = tab_id(&tabs[at]);
+                        if placed.get(&id).is_some_and(|placed| {
+                            matches!(placed, CreativeTabOrder::After(same) if same == anchor)
+                        }) {
+                            at += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    at
+                };
+                tabs.insert(at, creative_tab_row(tab, 0, 0, &stack, &known));
+                placed.insert(tab.id.clone(), order.clone());
+                progressed = true;
+            }
+            if !progressed {
+                let tab = next[0];
+                let owner = declared_tab_owner(tab);
+                let anchor = match tab.order.as_ref() {
+                    Some(CreativeTabOrder::Before(anchor) | CreativeTabOrder::After(anchor)) => {
+                        anchor.as_str()
+                    }
+                    None => "",
+                };
+                return Err(format!(
+                    "mod {owner} creative tab {:?}: unknown anchor {anchor:?}",
+                    tab.id
+                ).into());
+            }
+            pending = next;
+        }
+        recompute_declared_tab_slots(tabs);
         Ok(())
     }
     /// One NBT table: `states` lists, `cached_shapes` arrays and `blocks`
@@ -1910,5 +1967,85 @@ impl<'a> Plan<'a> {
                 _ => {}
             }
         });
+    }
+}
+
+fn declared_tab_owner(tab: &CreativeTab) -> String {
+    tab.declared_by
+        .clone()
+        .unwrap_or_else(|| tab.id.split(':').next().unwrap_or("").to_owned())
+}
+
+fn creative_tab_row(
+    tab: &CreativeTab,
+    slot: usize,
+    page: usize,
+    stack: &impl Fn(&str) -> J,
+    known: &impl Fn(&str) -> bool,
+) -> J {
+    let mut row = J::Obj(Vec::new());
+    row.set("id", J::Str(tab.id.clone()));
+    row.set("type", J::Str("CATEGORY".into()));
+    row.set(
+        "row",
+        J::Str(if slot < 5 { "TOP" } else { "BOTTOM" }.into()),
+    );
+    row.set("column", J::Num((slot % 5).into()));
+    row.set("page", J::Num(page.into()));
+    row.set("title", J::Str(tab.title.clone()));
+    row.set("icon", stack(&tab.icon));
+    row.set(
+        "build",
+        J::Arr(
+            tab.items
+                .iter()
+                .filter(|id| known(id))
+                .map(|id| {
+                    J::Obj(vec![
+                        ("kind".into(), J::Str("stack".into())),
+                        ("visibility".into(), J::Str("PARENT_AND_SEARCH_TABS".into())),
+                        ("snbt".into(), stack(id)),
+                    ])
+                })
+                .collect(),
+        ),
+    );
+    row
+}
+
+/// After declared tabs join, category slots follow the new order. Special
+/// tabs (hotbar, search, inventory) and `minecraft:op_blocks` keep theirs.
+fn recompute_declared_tab_slots(tabs: &mut [J]) {
+    let mut reserved = BTreeSet::new(); // LOOKUP
+    for tab in tabs.iter() {
+        let kind = tab.get("type").and_then(J::as_str).unwrap_or("");
+        let id = tab.get("id").and_then(J::as_str).unwrap_or("");
+        if matches!(kind, "HOTBAR" | "SEARCH" | "INVENTORY") || id == "minecraft:op_blocks" {
+            let page = tab.get("page").and_then(J::as_u32).unwrap_or(0);
+            let column = tab.get("column").and_then(J::as_u32).unwrap_or(0);
+            let top = tab.get("row").and_then(J::as_str) == Some("TOP");
+            reserved.insert((page, top, column));
+        }
+    }
+    let mut index = 0usize;
+    for tab in tabs.iter_mut() {
+        let kind = tab.get("type").and_then(J::as_str).unwrap_or("");
+        let id = tab.get("id").and_then(J::as_str).unwrap_or("");
+        if kind != "CATEGORY" || id == "minecraft:op_blocks" {
+            continue;
+        }
+        let (page, top, column) = loop {
+            let page = (index / 10) as u32;
+            let slot = index % 10;
+            index += 1;
+            let top = slot < 5;
+            let column = (slot % 5) as u32;
+            if !reserved.contains(&(page, top, column)) {
+                break (page, top, column);
+            }
+        };
+        tab.set("row", J::Str(if top { "TOP" } else { "BOTTOM" }.into()));
+        tab.set("column", J::Num(column.into()));
+        tab.set("page", J::Num(page.into()));
     }
 }

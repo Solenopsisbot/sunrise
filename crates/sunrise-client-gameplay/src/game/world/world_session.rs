@@ -46,6 +46,7 @@ impl crate::game::ClientGame<'_> {
                 self.client.clipboard.0.set(&text);
             }
             Action::Play { folder } => self.open_world(lp, &folder, None, None, false, None)?,
+            Action::PlaySafe { folder } => self.open_in_safe_mode(lp, &folder)?,
             Action::Create {
                 folder,
                 name,

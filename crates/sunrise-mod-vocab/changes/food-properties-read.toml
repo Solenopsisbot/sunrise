@@ -1,0 +1,18 @@
+ids = [
+    "method:prelude::ItemsHost::food_properties",
+    "type:FoodPropertiesView",
+    "handle:FoodPropertiesView::new",
+    "type:FoodPropertiesView.nutrition",
+    "type:FoodPropertiesView.saturation",
+    "type:FoodPropertiesView.always_edible",
+    "type:FoodPropertiesView.eat_seconds",
+    "type:FoodPropertiesView.effects",
+    "type:FoodEffectView",
+    "handle:FoodEffectView::new",
+    "type:FoodEffectView.effect",
+    "type:FoodEffectView.duration_ticks",
+    "type:FoodEffectView.amplifier",
+    "type:FoodEffectView.chance",
+]
+why = "Add Host::food_properties and the FoodPropertiesView and FoodEffectView types so mods on both sides can read a stack's effective food properties for AppleSkin style previews."
+migrate = "Additive SDK read; no migration needed."

@@ -1,0 +1,3 @@
+ids = ["handle:BlockEntityTypeBuilder::lockable"]
+why = "Only a BaseContainerBlockEntity reads and writes lock (LockCode) in Java, but every mod block entity type kept it: /data merge, /setblock, an item's block_entity_data, chunk load and set_lock all stored a lock that /data get showed, the chunk save wrote and an open obeyed. A type whose Java class is not a base container can now say so with lockable(false): the game drops the key on each of those paths."
+migrate = "Nothing to change: the default is true, as before. Call .lockable(false) on a type whose Java class does not extend BaseContainerBlockEntity, and store no field of its own under the top-level key lock."

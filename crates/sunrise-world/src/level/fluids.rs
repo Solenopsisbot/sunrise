@@ -749,9 +749,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         kind: FluidKind,
         pos: BlockPos,
         state: BlockStateId,
-    ) -> Vec<(Direction, FluidState, BlockStateId, bool)> {
+    ) -> [Option<(Direction, FluidState, BlockStateId, bool)>; 4] {
         let mut lowest = 1000;
-        let mut result = Vec::new();
+        let mut result = [None; 4];
         let mut context: Option<SpreadContext> = None;
         for direction in HORIZONTAL {
             let test_pos = rel(pos, direction);
@@ -793,16 +793,16 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 )
             };
             if distance < lowest {
-                result.clear();
+                result = [None; 4];
             }
             if distance <= lowest {
                 if self.can_be_replaced_with(test_fluid, test_pos, new_fluid.kind(), direction) {
-                    result.push((direction, new_fluid, test_state, container));
+                    let slot = direction as usize - Direction::North as usize;
+                    result[slot] = Some((direction, new_fluid, test_state, container));
                 }
                 lowest = distance;
             }
         }
-        result.sort_by_key(|(direction, ..)| *direction as u8);
         result
     }
     fn source_neighbour_count(&self, kind: FluidKind, pos: BlockPos) -> i32 {
@@ -866,7 +866,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             neighbour = 7;
         }
         if neighbour > 0 {
-            for (direction, new_fluid, tested, container) in self.spread_targets(kind, pos, state) {
+            for (direction, new_fluid, tested, container) in
+                self.spread_targets(kind, pos, state).into_iter().flatten()
+            {
                 let neighbour_pos = rel(pos, direction);
                 // `spreadToSides` hands each direction's live block to `spreadTo`,
                 // which asks `instanceof LiquidBlockContainer` — this `container`
@@ -942,9 +944,12 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
     }
     /// `FlowingFluid.tick` for the fluid at `pos`.
-    pub(crate) fn fluid_tick(&mut self, pos: BlockPos) {
-        let mut state = self.state(pos);
-        let mut fluid = self.b.fluid(state);
+    pub(crate) fn fluid_tick(
+        &mut self,
+        pos: BlockPos,
+        mut state: BlockStateId,
+        mut fluid: FluidState,
+    ) {
         let kind = fluid.kind();
         if kind == FluidKind::Empty {
             return;
@@ -1557,7 +1562,10 @@ mod tests {
             let behaviours = w.b();
             let mut sim = behaviours.sim(&mut w.level, &mut w.ticks);
             assert_eq!(
-                sim.spread_targets(FluidKind::Water, origin, source),
+                sim.spread_targets(FluidKind::Water, origin, source)
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>(),
                 sim.unpruned_spread_targets(FluidKind::Water, origin, source),
                 "spread targets, seed {seed}"
             );

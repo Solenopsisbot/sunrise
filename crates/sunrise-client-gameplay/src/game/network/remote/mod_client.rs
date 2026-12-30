@@ -28,6 +28,7 @@ use sunrise_game_data::{Result, text::Text};
 use sunrise_gameplay_common::game::collision_source::Mover;
 use sunrise_gameplay_common::game::native_hooks::base::GameHooks as _;
 use sunrise_gameplay_common::game::native_hooks::data_maps_updated::GameHooks as _;
+use sunrise_gameplay_common::game::passengers_common::is_minecart_kind;
 use sunrise_gameplay_common::game::remote::DryChanges;
 use sunrise_gameplay_common::game::remote::DryPlace;
 use sunrise_gameplay_common::game::remote::DrySound;
@@ -872,6 +873,15 @@ impl crate::game::ClientGame<'_> {
         })
     }
     pub(in crate::game) fn decode_remote_stack(&self, stack: &Stack) -> Option<ItemStack> {
+        let mut stack = self.decode_remote_stack_as_written(stack)?;
+        stack.settle(self.common.res.items());
+        Some(stack)
+    }
+    /// `decode_remote_stack` with every entry the packet has: a trade's cost asks for each of them.
+    pub(in crate::game) fn decode_remote_stack_as_written(
+        &self,
+        stack: &Stack,
+    ) -> Option<ItemStack> {
         let r = self.client.remote.as_ref()?;
         if !sunrise_protocol::item::custom::permitted_with_names(
             stack,
@@ -1173,7 +1183,7 @@ impl crate::game::ClientGame<'_> {
             .filter_map(|(_, key, _)| {
                 let base = view.base(key)?;
                 let kind = super::replicas::replica_kind_name(base.kind)?;
-                kind.ends_with("minecart").then(|| {
+                is_minecart_kind(base.kind).then(|| {
                     let pos = if self.client.replicas.has_cart_lerp(key) {
                         base.position()
                     } else {

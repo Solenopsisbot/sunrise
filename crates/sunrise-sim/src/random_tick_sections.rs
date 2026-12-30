@@ -6,7 +6,6 @@ use crate::{
     fast_hash::FxHashMap,
     section_mask::SectionMask,
 };
-use std::rc::Rc;
 use std::sync::{Arc, Weak};
 use sunrise_core::position::BlockPos;
 use sunrise_world::{
@@ -102,10 +101,7 @@ struct Cached {
     sections: Sections,
     /// Each ticking section's [`RandomTickMask`], built after the section stays
     /// unchanged past its first tick and dropped when the section is read again.
-    /// `Rc`, not `Arc`: the tick thread hands one out per ticking section per
-    /// tick, and an atomic count on a mask out of cache stalled the whole
-    /// random tick loop.
-    masks: Vec<Option<Rc<RandomTickMask>>>,
+    masks: Vec<Option<RandomTickMask>>,
     /// Ticking sections that have already survived one unchanged tick since
     /// load or edit; deferring mask construction until the second unchanged
     /// tick avoids scanning all 4,096 blocks on actively mutating sections.
@@ -168,7 +164,7 @@ impl RandomTickSections {
     }
     /// Refreshes `chunk` once and borrows its ticking-section bitmask and
     /// per-section [`RandomTickMask`] slice directly (avoiding per-section
-    /// refreshes and `Rc` refcount traffic).
+    /// refreshes).
     ///
     /// For a ticking section in `from_y..max_y` whose mask is absent: on the
     /// first tick after load or edit, leaves the slot `None` so the caller
@@ -182,7 +178,7 @@ impl RandomTickSections {
         mut candidate: impl FnMut(u32) -> bool,
         from_y: i32,
         max_y: i32,
-    ) -> (Sections, &[Option<Rc<RandomTickMask>>]) {
+    ) -> (Sections, &[Option<RandomTickMask>]) {
         let cached = self.refresh(key, chunk, &mut |id| {
             facts.get(BlockStateId(id)).random_ticks
         });
@@ -198,10 +194,8 @@ impl RandomTickSections {
                 }
                 if cached.masks[i].is_none() {
                     if cached.warm.contains(i) {
-                        cached.masks[i] = Some(Rc::new(Self::candidate_mask(
-                            &chunk.sections[i],
-                            &mut candidate,
-                        )));
+                        cached.masks[i] =
+                            Some(Self::candidate_mask(&chunk.sections[i], &mut candidate));
                         cached.built.insert(i);
                     } else {
                         cached.warm.insert(i);
@@ -253,7 +247,7 @@ impl RandomTickSections {
                 let pos = ticks.block_random_pos(min_x, min_y, min_z, 15);
                 draws.drawn += 1;
                 let at = crate::chunk::index(pos.x, pos.y, pos.z);
-                let hit = match masks[index].as_deref() {
+                let hit = match &masks[index] {
                     Some(mask) => mask.may_tick(pos).then(|| BlockStateId(blocks.get(at))),
                     None => {
                         let state = BlockStateId(blocks.get(at));
@@ -313,7 +307,7 @@ impl RandomTickSections {
         );
         for ((key, i, _), mask) in todo.into_iter().zip(masks) {
             if let Some(cached) = self.existing(&key) {
-                cached.masks[i] = Some(Rc::new(mask));
+                cached.masks[i] = Some(mask);
                 cached.built.insert(i);
             }
         }
@@ -324,7 +318,7 @@ impl RandomTickSections {
         // section: `candidate_bits` resolves it once per palette entry, not
         // once per block when an edited section rebuilds its mask.
         section.blocks.candidate_bits(&mut bits, candidate);
-        RandomTickMask(bits)
+        RandomTickMask::new(bits)
     }
     /// The chunk's entry index, without touching the map when it is the one
     /// the last call returned.
@@ -495,11 +489,32 @@ mod tests {
             assert_eq!(calls, 1);
             assert_eq!(
                 mask,
-                RandomTickMask(if answer { [u64::MAX; 64] } else { [0; 64] })
+                RandomTickMask::new(if answer { [u64::MAX; 64] } else { [0; 64] })
             );
         }
     }
 
+    #[test]
+    fn a_sparse_section_admits_only_its_candidates() {
+        const GRASS: u32 = 1;
+        let mut section = Section {
+            blocks: Section::from_blocks(&[0; 4096]),
+            ..Default::default()
+        };
+        // The first and last block, and two on either side of a 64-block boundary.
+        let grass = [0, 1983, 1984, 4095];
+        for at in grass {
+            section.set(at, GRASS);
+        }
+        let mask = RandomTickSections::candidate_mask(&section, |id| id == GRASS);
+        let admitted: Vec<usize> = (0..4096)
+            .filter(|&i| {
+                let (x, y, z) = (i & 15, i >> 8, i >> 4 & 15);
+                mask.may_tick(BlockPos::new(x as i32, y as i32, z as i32))
+            })
+            .collect();
+        assert_eq!(admitted, grass);
+    }
     #[test]
     fn a_tall_chunk_ticks_its_sections_near_the_top() {
         let layout = crate::chunk::ColumnLayout::new(-64, 2096).unwrap();
@@ -1055,7 +1070,7 @@ mod tick_parity {
         facts: &BlockFacts,
         candidate: impl Fn(u32) -> bool + Copy,
         index: usize,
-    ) -> Rc<RandomTickMask> {
+    ) -> RandomTickMask {
         for _ in 0..2 {
             cache.tick_chunk_view((0, 0), chunk, facts, candidate, MIN_Y, i32::MAX);
         }

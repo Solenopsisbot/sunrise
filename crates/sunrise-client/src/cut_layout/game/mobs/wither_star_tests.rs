@@ -94,8 +94,8 @@ fn a_withers_nether_star_lives_12000_ticks() {
             assert_eq!(age, -6000, "ItemEntity.setExtendedLifetime");
             assert_eq!(
                 [position.x, position.y, position.z],
-                [wither_at.x, wither_at.y + 0.5, wither_at.z],
-                "spawnAtLocation at the death drop's position"
+                [wither_at.x, wither_at.y, wither_at.z],
+                "spawnAtLocation, at the wither's feet"
             );
             let ordinary =
                 |_game: &sunrise_gameplay::game::ServerGame<'_>,
@@ -158,9 +158,13 @@ fn a_stars_negative_age_survives_item_nbt() {
     );
     let tag = sunrise_sim::entity_nbt::item_entity_to_nbt(&star, &base, None, &Default::default());
     assert_eq!(tag.get("Age"), Some(&Tag::Short(-6000)));
-    let loaded =
-        sunrise_sim::entity_nbt::item_entity_from_nbt(&tag, Vec3::new(4.5, 200.0, 4.5), 0.0)
-            .unwrap();
+    let loaded = sunrise_sim::entity_nbt::item_entity_from_nbt(
+        &tag,
+        Vec3::new(4.5, 200.0, 4.5),
+        0.0,
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(loaded.age, -6000);
     assert_eq!(&*loaded.stack.item, "minecraft:nether_star");
 }

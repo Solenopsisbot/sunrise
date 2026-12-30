@@ -47,7 +47,7 @@ pub trait Hooks {
     /// kind in the game's entity lists (items, orbs, mobs, boats, minecarts,
     /// armor stands, primed TNT, falling blocks, projectiles, rockets,
     /// tridents, end crystals, the dragon, cushions, paintings, item frames,
-    /// block/item/text displays, markers and interactions),
+    /// block/item/text displays, markers, interactions and cast fishing hooks (`minecraft:fishing_bobber`, told at cast or transaction commit),
     /// once each; check `kind`. A drop, an orb, a mob, a `/summon` and a chunk's
     /// entities are told at once. Arrows and projectiles in the same spawn list
     /// (including thrown potions and fireballs) are told at spawn with their owner
@@ -80,7 +80,7 @@ pub trait Hooks {
         contract = "cancel",
         out = "canceled",
         neoforge = "EntityJoinLevelEvent",
-        version = 5
+        version = 6
     )]
     fn entity_join_level(
         dimension: &str,

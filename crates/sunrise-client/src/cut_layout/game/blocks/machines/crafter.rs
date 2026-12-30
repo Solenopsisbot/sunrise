@@ -59,7 +59,7 @@ pub(crate) mod part_remainder_tests {
                         .lv
                         .world
                         .block_entities
-                        .insert((0, 100, 0), BlockEntity::Crafter(crafter));
+                        .insert((0, 100, 0), BlockEntity::Crafter(Box::new(crafter)));
                     lp.common.lv.bodies.items = Default::default();
                     game.crafter_dispense(lp, pos, state).unwrap();
                     let output: Vec<_> = lp

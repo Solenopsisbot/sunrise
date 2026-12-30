@@ -232,7 +232,7 @@ impl ClientGame<'_> {
                     u32::MAX,
                 );
             }
-            if let Some(b) = offer.cost_b() {
+            if let Some(b) = offer.cost_b(self.items()) {
                 self.draw_item(lp, batch, &b, ox + SHIFT + 40.0, y);
             }
             let arrow = if offer.out_of_stock() {
@@ -256,7 +256,7 @@ impl ClientGame<'_> {
                 offer_tooltip = if rel < 20.0 {
                     Some(cost_a)
                 } else if rel > 30.0 && rel < 50.0 {
-                    offer.cost_b()
+                    offer.cost_b(self.items())
                 } else if rel > 65.0 {
                     Some(offer.result.clone())
                 } else {
@@ -525,6 +525,14 @@ impl ClientGame<'_> {
             .as_ref()
             .map_or([0.0; 3], |p| [p.position.x, p.position.y, p.position.z]);
         let mut offers = Vec::new();
+        let loot = match merchant::DetachedLoot::new(self.items(), &self.stations().trades, origin)
+        {
+            Ok(loot) => loot,
+            Err(error) => {
+                log::error!("the trades have no preview: {error}");
+                return;
+            }
+        };
         for l in 1..=level {
             let set = self.stations().trades.set_for(&profession, l);
             if let Some(sequence) = self.stations().trades.sequence(&set) {
@@ -533,8 +541,7 @@ impl ClientGame<'_> {
                     items: self.items(),
                     enchantments: &self.stations().enchantments,
                     variant: &variant,
-                    origin,
-                    maps: None,
+                    loot: &loot,
                 };
                 offers.extend(
                     self.stations()

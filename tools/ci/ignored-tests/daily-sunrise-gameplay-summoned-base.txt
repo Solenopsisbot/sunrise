@@ -1,0 +1,1 @@
+sunrise-gameplay game::server_side::commands::data::summoned_base_tests::a_summoned_cloud_and_item_spawner_keep_their_tags_and_name lib daily resources

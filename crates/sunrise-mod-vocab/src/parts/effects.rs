@@ -41,10 +41,137 @@ pub(crate) fn resolved_effects() -> &'static OnceLock<sunrise_mod_runtime::regis
     installed().map_or(&EMPTY, |installed| &installed.effects)
 }
 
+/// Native declaration of a mob (status) effect.
+///
+/// Mirrors the content declaration `data/<ns>/sunrise/mob_effect/<path>.json`.
+/// Behaviour attaches via `Registrar::mob_effect_part`. Instant effects are not
+/// part of this definition (no engine field; content JSON has none either).
+/// The icon is `assets/<ns>/textures/mob_effect/<path>.png` and the name is
+/// `effect.<ns>.<path>`, as for content effects.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(sunrise_mod_api_macros::Wire)]
+pub struct MobEffectDefinition {
+    /// Effect category: beneficial, harmful, or neutral.
+    pub category: crate::EffectCategory,
+    /// RGB color in `0x000000..=0xFFFFFF`.
+    pub color: u32,
+    /// Optional sort order among effects. `None` leaves the default.
+    pub sort_order: Option<i32>,
+    /// Attribute modifiers applied while the effect is active.
+    pub attribute_modifiers: Vec<MobEffectAttributeModifier>,
+}
+
+impl MobEffectDefinition {
+    /// A definition with `category` and `color`, no sort order, and no modifiers.
+    pub fn new(category: crate::EffectCategory, color: u32) -> Self {
+        Self {
+            category,
+            color,
+            sort_order: None,
+            attribute_modifiers: Vec::new(),
+        }
+    }
+
+    /// Sets the sort order.
+    pub fn with_sort_order(mut self, sort_order: i32) -> Self {
+        self.sort_order = Some(sort_order);
+        self
+    }
+
+    /// Appends an attribute modifier.
+    pub fn with_attribute_modifier(mut self, modifier: MobEffectAttributeModifier) -> Self {
+        self.attribute_modifiers.push(modifier);
+        self
+    }
+}
+
+/// One attribute modifier carried by a declared mob effect.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(sunrise_mod_api_macros::Wire)]
+pub struct MobEffectAttributeModifier {
+    /// Attribute id as `namespace:path`.
+    pub attribute: String,
+    /// Modifier id as `namespace:path`.
+    pub id: String,
+    /// Amount at amplifier 0, scaled by `amplifier + 1`.
+    pub amount: f64,
+    /// How `amount` combines with the attribute's base value.
+    pub operation: crate::AttributeOperation,
+}
+
+impl MobEffectAttributeModifier {
+    /// A modifier for `attribute` with `id`, `amount`, and `operation`.
+    pub fn new(
+        attribute: impl Into<String>,
+        id: impl Into<String>,
+        amount: f64,
+        operation: crate::AttributeOperation,
+    ) -> Self {
+        Self {
+            attribute: attribute.into(),
+            id: id.into(),
+            amount,
+            operation,
+        }
+    }
+}
+
+/// Engine-side record of a declared mob effect.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct MobEffectDeclaration {
+    /// Declaring mod id.
+    pub mod_id: &'static str,
+    /// Qualified effect id (`namespace:path`).
+    pub id: String,
+    /// Declared definition.
+    pub definition: MobEffectDefinition,
+}
+
+impl MobEffectDeclaration {
+    /// The declaration of effect `id` by mod `mod_id`.
+    pub fn new(mod_id: &'static str, id: String, definition: MobEffectDefinition) -> Self {
+        Self {
+            mod_id,
+            id,
+            definition,
+        }
+    }
+}
+
+/// Installed mob effect declarations, in registration order.
+pub fn mob_effect_declarations() -> &'static [MobEffectDeclaration] {
+    installed().map_or(&[], |installed| &installed.mob_effects)
+}
+
 /// Registrar operations for effects.
 pub trait EffectsRegistrar {
     /// Request an effect by registry ID. A missing effect in the complete registry refuses load.
     fn effect_key(&mut self, id: &str) -> crate::EffectKey;
+    /// Declare a mob effect: a bare `path` uses the calling mod's namespace, while an
+    /// explicit `namespace:path` keeps that namespace.
+    ///
+    /// Registration is allowed only during [`Hooks::register`](crate::Hooks::register).
+    /// Ids freeze before worlds open and join `minecraft:mob_effect` after vanilla.
+    /// Those ids are network ids, so only `side = "both"` packages may declare,
+    /// including a served namespace supplier.
+    ///
+    /// A duplicate (from any mod), a `minecraft:` id, an invalid id, a color above
+    /// `0xFFFFFF`, or a malformed, duplicate-attribute, or non-finite modifier
+    /// refuses with [`DeclarationError`](crate::DeclarationError) and refuses
+    /// installation even if the returned error is ignored.
+    ///
+    /// Returns the [`EffectKey`](crate::EffectKey) that [`effect_key`](Self::effect_key)
+    /// gives for the same id, for [`Registrar::mob_effect_part`](crate::Registrar::mob_effect_part).
+    /// Declaring the same id also in content JSON refuses at content load. The
+    /// translation key is `effect.<ns>.<path>`, like vanilla.
+    fn declare_mob_effect(
+        &mut self,
+        path: &str,
+        definition: MobEffectDefinition,
+    ) -> Result<crate::EffectKey, crate::DeclarationError>;
     /// Attach first-insertion and tick behaviour to an effect declared by this package, by a content package it
     /// serves (`served_by`), or by an active dependency.
     /// An absent package with an active optional dependency row skips its Parts; other unknown
@@ -199,82 +326,135 @@ pub(crate) fn optional_provider_lost(
         && !provider_admitted(namespace)
 }
 
-/// Run each effect Part's cadence and action as one pair, sharing the holder snapshots.
-/// Queued writes remain deferred until this entire dispatch returns.
-pub fn dispatch_mob_effect_tick<'a>(
-    host: &dyn Host,
+/// Whether the resolved Parts attached to `key` subscribe to `hook`.
+pub fn effect_key_listens(hook: HookId, key: crate::EffectKey) -> bool {
+    if !has_part_hook(hook) {
+        return false;
+    }
+    let Some(resolved) = installed().and_then(|installed| installed.effect_ticks.0.get()) else {
+        return false;
+    };
+    match hook {
+        HookId::ShouldApplyEffectTickThisTick => resolved
+            .ticks
+            .get(key.0 as usize)
+            .is_some_and(|parts| !parts.is_empty()),
+        HookId::ApplyEffectTick => resolved.ticks.get(key.0 as usize).is_some_and(|parts| {
+            parts.iter().any(|part| {
+                part.part
+                    .effect_subscribed()
+                    .iter()
+                    .flatten()
+                    .any(|subscribed| *subscribed as usize == HookId::ApplyEffectTick as usize)
+            })
+        }),
+        HookId::OnEffectAdded => resolved
+            .added
+            .get(key.0 as usize)
+            .is_some_and(|parts| !parts.is_empty()),
+        _ => false,
+    }
+}
+
+/// Run each effect Part's cadence and action in one pass with a journaled writable server host per Part.
+pub fn dispatch_mob_effect_tick(
+    host: &mut dyn crate::ServerHost,
     tick_count: i32,
-    effect: crate::EffectKey,
-    amplifier: i32,
-    make_call: impl FnOnce(crate::EffectKey, i32) -> crate::__private::ApplyEffectTickCall<'a>,
+    call: crate::__private::ApplyEffectTickCall<'_>,
 ) {
     let Some(resolved) = installed().and_then(|installed| installed.effect_ticks.0.get()) else {
         return;
     };
     let Some(attached) = resolved
         .ticks
-        .get(effect.0 as usize)
+        .get(call.effect.0 as usize)
         .filter(|parts| !parts.is_empty())
     else {
         return;
     };
-    let mut due = crate::entered_parts(
+    let crate::__private::ApplyEffectTickCall {
+        effect,
+        dimension,
+        entity,
+        amplifier,
+        holder,
+        health,
+        max_health,
+        food,
+        active_effects,
+        changes,
+        keep,
+    } = call;
+    for (mod_id, part) in crate::entered_parts(
         HookId::ShouldApplyEffectTickThisTick,
         attached,
         "should_apply_effect_tick_this_tick",
-    )
-    .filter(|&(mod_id, part)| {
+    ) {
         let mut should = crate::ShouldApplyEffectTickThisTickEvent {
             effect,
             tick_count,
             amplifier,
             apply: false,
         };
-        crate::runtime::invoke(
+        let apply = crate::runtime::invoke(
             HookId::ShouldApplyEffectTickThisTick,
             "should_apply_effect_tick_this_tick",
             mod_id,
             || {
-                part.should_apply_effect_tick_this_tick(host, &mut should);
+                part.should_apply_effect_tick_this_tick(&*host, &mut should);
                 should.apply
             },
         )
-        .unwrap_or_default()
-    });
-    let Some(first) = due.next() else {
-        return;
-    };
-    let call = make_call(effect, amplifier);
-    for (mod_id, part) in std::iter::once(first).chain(due) {
+        .unwrap_or_default();
+        if !apply {
+            continue;
+        }
         if crate::runtime::poisoned(HookId::ApplyEffectTick, mod_id) {
             continue;
         }
-        let changes_len = call.changes.len();
+        let changes_len = changes.len();
+        // Open the host transaction inside invoke so any unwind rolls back host writes before the panic fence.
         match crate::runtime::invoke(HookId::ApplyEffectTick, "apply_effect_tick", mod_id, || {
-            let mut event = crate::ApplyEffectTickEvent {
-                effect: call.effect,
-                dimension: call.dimension,
-                entity: call.entity,
-                amplifier: call.amplifier,
-                holder: call.holder,
-                health: call.health,
-                max_health: call.max_health,
-                food: call.food,
-                active_effects: call.active_effects,
-                changes: &mut *call.changes,
-                keep: *call.keep,
-            };
-            part.apply_effect_tick(host, &mut event);
-            event.keep
+            match crate::HostTransaction::transaction(
+                &mut *host,
+                |host, _| -> Result<bool, core::convert::Infallible> {
+                    let mut event = crate::ApplyEffectTickEvent {
+                        effect,
+                        dimension,
+                        entity,
+                        amplifier,
+                        holder,
+                        health,
+                        max_health,
+                        food,
+                        active_effects,
+                        changes: &mut *changes,
+                        keep: *keep,
+                    };
+                    part.apply_effect_tick(host, &mut event);
+                    Ok(event.keep)
+                },
+            ) {
+                Ok(answered) => Some(answered),
+                Err(crate::TransactionError::Aborted(never)) => match never {},
+                Err(
+                    error @ (crate::TransactionError::InvalidContext
+                    | crate::TransactionError::Unavailable
+                    | crate::TransactionError::CommitRefused),
+                ) => {
+                    log::warn!("mod {mod_id}: apply_effect_tick callback refused: {error:?}");
+                    None
+                }
+            }
         }) {
-            Some(keep) => {
-                *call.keep = keep;
-                if !*call.keep {
+            Some(Some(answered)) => {
+                *keep = answered;
+                if !*keep {
                     break;
                 }
             }
-            None => {
-                call.changes.truncate(changes_len);
+            Some(None) | None => {
+                changes.truncate(changes_len);
             }
         }
     }

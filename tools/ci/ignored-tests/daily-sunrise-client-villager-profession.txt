@@ -1,0 +1,1 @@
+sunrise-client cut_layout::game::remote::tests::client_vanilla_reads_tests::a_client_reads_a_villagers_profession_and_level lib daily resources

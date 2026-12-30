@@ -112,7 +112,7 @@ pub trait PickEntityCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         } else if let Some(b) = key.and_then(|key| lv.bodies.boats.get(key)) {
             b.entity_type()
         } else if let Some(c) = key.and_then(|key| lv.bodies.carts.get(key)) {
-            c.kind.item().to_owned()
+            c.cart_type().pick_item().to_owned()
         } else if key.is_some_and(|key| lv.bodies.armor_stands.contains(key)) {
             "minecraft:armor_stand".to_owned()
         } else if let Some(c) = key.and_then(|key| lv.bodies.cushions.get(key)) {

@@ -71,11 +71,16 @@ fn peaceful_drops_an_iron_golems_existing_player_target() {
     });
 }
 
-/// The enderman's and zombified piglin's persistent anger is the target they hold: a dying player they are angry at takes it (and the last hurt by) with them, as `NeutralMob.playerDied` does through `stopBeingAngry`.
+/// A dying player that a polar bear, an enderman or a zombified piglin is angry at takes their target (and the last hurt by) with them, as `NeutralMob.playerDied` does through `stopBeingAngry`.
 #[test]
 fn a_target_anger_at_the_dying_player_ends() {
-    for species in [Species::Enderman, Species::ZombifiedPiglin] {
+    for species in [
+        Species::PolarBear,
+        Species::Enderman,
+        Species::ZombifiedPiglin,
+    ] {
         let (mut m, base, _) = mob(species);
+        m.extra.angry_at = Some(Who::Player);
         m.ai.target = Some(Who::Player);
         m.ai.last_hurt_by = Some(Who::Player);
         forgive_dead_player(&mut m, &base);
@@ -83,6 +88,7 @@ fn a_target_anger_at_the_dying_player_ends() {
         assert_eq!(m.ai.last_hurt_by, None, "{species:?}");
         // Anger at something else is not the dying player's to end.
         let (mut m, base, _) = mob(species);
+        m.extra.angry_at = Some(Who::Mob(7));
         m.ai.target = Some(Who::Mob(7));
         forgive_dead_player(&mut m, &base);
         assert_eq!(m.ai.target, Some(Who::Mob(7)), "{species:?}");

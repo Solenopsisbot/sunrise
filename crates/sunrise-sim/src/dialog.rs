@@ -1074,9 +1074,11 @@ impl Reader<'_> {
                 .ok_or_default()
         };
         let (id, count, components) = if t.is_map() {
+            let id = required(t, "id", item)?;
+            let ceiling = sunrise_world::item_defaults::stack_ceiling(&id);
             (
-                required(t, "id", item)?,
-                optional(t, "count", |v| ranged(v, 1, 99))?.unwrap_or(1),
+                id,
+                optional(t, "count", |v| ranged(v, 1, ceiling))?.unwrap_or(1),
                 // The persistent component patch itself is not decoded yet.
                 optional(t, "components", |v| {
                     v.is_map().then(|| v.tag()).ok_or_default()

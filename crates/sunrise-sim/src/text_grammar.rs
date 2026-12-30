@@ -190,7 +190,9 @@ fn hover(event: &Map<String, Value>, ctx: &Grammar<'_>) -> Option<Value> {
             }
             let mut out = json!({"action":action,"id":id});
             if let Some(v) = present(event, "count") {
-                let count = v.as_i64().filter(|n| (1..=99).contains(n))?;
+                let count = v
+                    .as_i64()
+                    .filter(|&n| sunrise_world::item_defaults::stack_count_in_range(&id, n))?;
                 if count != 1 {
                     out["count"] = count.into();
                 }

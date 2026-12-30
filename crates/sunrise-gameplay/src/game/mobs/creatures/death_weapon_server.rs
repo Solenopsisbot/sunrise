@@ -372,29 +372,51 @@ impl crate::game::ServerGame<'_> {
             .ui
             .rules
             .bool_at(sunrise_game_data::gamerules::vanilla::MOB_DROPS);
-        let damage = m.last_damage.map(|(d, _)| d);
+        let damage = m.last_damage.map(|hit| hit.damage);
         let hurt = accepted.as_ref().map(|hit| hit.source()).or_else(|| {
             source.map(|(damage_type, causing)| {
                 let mut hit = death_hurt_source(damage_type, causing);
                 hit.position = damage.and_then(|damage| damage.from);
+                if let Some(blow) = m.last_damage.and_then(|blow| blow.source) {
+                    hit.causing = blow.causing;
+                    hit.direct = blow.direct;
+                    hit.direct_type = damage.and_then(|damage| damage.direct);
+                }
                 hit
             })
         });
-        // An arrow, a thrown trident or a fireball with no owner is its own causing entity, so the blow is direct.
-        let own_cause = damage.is_some_and(|d| {
-            d.attacker.is_none() && d.direct.is_some_and(|kind| OWN_CAUSE.contains(&kind))
-        });
-        let projectile = damage
-            .and_then(|d| d.direct)
-            .and(hurt.map(|hit| hit.direct))
-            .filter(|&direct| direct != 0)
-            .and_then(|direct| self.level_entity(lp, direct));
-        let attacker_target = match damage.and_then(|d| d.attacker) {
-            Some(Who::Player) => killer,
-            Some(Who::Mob(attacker)) => Some(Target::Mob(attacker)),
-            None => projectile.filter(|_| own_cause),
+        let committed = m.last_damage.and_then(|blow| blow.source);
+        let target = |wire: i32| {
+            use crate::game::server_side::lan_actions_server::CombatPlayer;
+            if wire == 0 {
+                return None;
+            }
+            match self.combat_player(lp, wire as u32) {
+                Some(CombatPlayer::Actor) => Some(Target::Player),
+                Some(CombatPlayer::Home {
+                    row: Some(guest), ..
+                }) => Some(Target::Guest(guest.conn)),
+                Some(CombatPlayer::Home { row: None, .. }) => {
+                    killer.filter(|&t| self.network_entity_id(lp, t) == Some(wire))
+                }
+                None => self.level_entity(lp, wire),
+            }
         };
-        let direct_target = projectile.or(attacker_target);
+        let attacker_target = match committed {
+            Some(hit) if hit.causing != 0 => target(hit.causing),
+            Some(_) if !matches!(damage.and_then(|d| d.attacker), Some(Who::Player)) => None,
+            _ => match damage.and_then(|d| d.attacker) {
+                Some(Who::Player) => killer,
+                Some(Who::Mob(attacker)) => Some(Target::Mob(attacker)),
+                None => None,
+            },
+        };
+        let direct_target = match committed {
+            Some(hit) if hit.direct_entity.is_some() => None,
+            Some(hit) if hit.direct != 0 && hit.direct == hit.causing => attacker_target,
+            Some(hit) => target(hit.direct),
+            None => attacker_target.filter(|_| damage.is_some_and(|d| d.direct.is_none())),
+        };
         // Creeper.killedEntity: a charged creeper's victim drops its head, also after the creeper left the level.
         let charged = mob_drops
             && match damage.and_then(|d| d.attacker) {
@@ -405,8 +427,16 @@ impl crate::game::ServerGame<'_> {
                 _ => false,
             };
         let this = self.loot_subject(lp, Target::Mob(id));
-        let attacker = attacker_target.and_then(|t| self.loot_subject(lp, t));
-        let direct = direct_target.and_then(|t| self.loot_subject(lp, t));
+        let attacker = self.damage_subject(
+            lp,
+            attacker_target,
+            committed.and_then(|hit| hit.cause_entity),
+        );
+        let direct = self.damage_subject(
+            lp,
+            direct_target,
+            committed.and_then(|hit| hit.direct_entity),
+        );
         let credited = killer
             .filter(|_| player_killed && player_uuid.is_some())
             .and_then(|t| self.loot_subject(lp, t));
@@ -649,14 +679,6 @@ impl crate::game::ServerGame<'_> {
 }
 
 use sunrise_gameplay_common::game::player_identity::PlayerIdentityGameExt1 as _;
-
-const OWN_CAUSE: [&str; 5] = [
-    "minecraft:arrow",
-    "minecraft:spectral_arrow",
-    "minecraft:trident",
-    "minecraft:fireball",
-    "minecraft:small_fireball",
-];
 
 fn raider_stack(raider: bool, stack: ItemStack) -> ItemStack {
     if raider && &*stack.item == sunrise_sim::mobs::raider::BANNER {

@@ -272,6 +272,25 @@ impl PackRegistryDefinitions {
             )
     }
 
+    /// The sorted ids of every registry [`Self::entries`] holds whole, the game's own entries with the packs'.
+    pub fn whole_ids(&self) -> BTreeMap<&'static str, Vec<String>> {
+        let mut found = BTreeMap::<_, Vec<_>>::new(); // LOOKUP
+        // ORDER-FREE: each list is sorted below
+        for (registry, id, admitted) in self.entries() {
+            let whole = super::SYNCHRONIZED.contains(&registry)
+                || Self::includes_prepared_entries(registry);
+            if whole && admitted {
+                found.entry(registry).or_default().push(id);
+            }
+        }
+        // ORDER-FREE: each list is sorted by itself
+        for ids in found.values_mut() {
+            ids.sort_unstable();
+            ids.dedup();
+        }
+        found
+    }
+
     /// RegistryDataLoader's collected errors: try every winning definition,
     /// then refuse the entire load and report each failure by registry and id.
     pub(super) fn load(
@@ -375,6 +394,12 @@ impl PackRegistryDefinitions {
                         .entry(registry)
                         .or_default()
                         .insert(id.to_owned(), error.clone());
+                }
+            }
+            for id in overlay.hidden(kind) {
+                if let Ok(id) = Identifier::parse(id) {
+                    let key = (id.namespace().to_owned(), id.path().to_owned());
+                    entries.entry(key).or_insert(None);
                 }
             }
             for (id, files) in overlay.kind(kind) {
@@ -1199,6 +1224,10 @@ pub(super) fn bind_registry_tags<T: Clone + Ord>(
                 .or_default()
                 .push(bytes);
         }
+    }
+    for id in overlay.hidden_tags(kind) {
+        let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", &id));
+        files.remove(&(format!("{path}.json"), namespace.to_owned()));
     }
     for (id, versions) in overlay.tag_kind(kind) {
         let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", &id));
@@ -2488,7 +2517,7 @@ mod tests {
                         panic!("{name}: expected item body")
                     };
                     // The exact stack reader the renderer uses. Status reads the same id.
-                    let stack = sunrise_items::item_nbt::item_from_nbt(item).unwrap();
+                    let stack = sunrise_items::item_nbt::item_from_nbt_as_written(item).unwrap();
                     let id = stack.item.as_ref().to_owned();
                     let count = stack.count;
                     assert_eq!(

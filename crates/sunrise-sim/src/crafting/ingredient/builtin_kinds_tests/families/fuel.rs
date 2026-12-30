@@ -712,7 +712,6 @@ fn food_codec_compiles_recipes_and_matches_borrowed_values() {
         Some(&Tag::compound([
             ("nutrition", Tag::Int(4)),
             ("saturation", Tag::Float((-2.5_f32).to_bits())),
-            ("can_always_eat", Tag::Byte(0)),
         ])),
     );
     let mut grid = [Some(ItemStack::new("minecraft:apple", 1))];

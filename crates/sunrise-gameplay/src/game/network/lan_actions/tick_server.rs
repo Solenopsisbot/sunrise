@@ -163,6 +163,9 @@ impl crate::game::ServerGame<'_> {
         };
         self.attack_mob(lp, targets[index].0);
         if let Some(p) = lp.common.pl.player.as_mut() {
+            if p.auto_spin_attack_ticks > 0 {
+                lp.pl.presence.living_flags_dirty = true;
+            }
             p.auto_spin_attack_ticks = 0;
             p.auto_spin_attack_dmg = 0.0;
             p.velocity = p.velocity.scale(-0.2);
@@ -259,6 +262,14 @@ impl crate::game::ServerGame<'_> {
             );
         }
         self.guest_sleep_tick(lp, gi, body);
+        let gi = if body {
+            let Some(current) = self.guest_running_effects(lp, gi, conn) else {
+                return;
+            };
+            current
+        } else {
+            gi
+        };
         let Some(host) = self.server.lan.as_ref() else {
             return;
         };

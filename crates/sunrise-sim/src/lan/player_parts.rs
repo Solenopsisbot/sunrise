@@ -44,6 +44,20 @@ pub struct PlayerPartsRef<'a> {
 }
 
 impl<'a> PlayerParts<'a> {
+    /// `ItemStack::settle` on every saved stack, read without the item catalog.
+    pub fn settle_stacks(&mut self, items: &crate::items::Items) {
+        let held = self
+            .items
+            .inventory
+            .iter_mut()
+            .chain(&mut *self.items.armor);
+        let held = held
+            .chain([&mut *self.items.offhand])
+            .chain(self.items.equipment.iter_mut());
+        for stack in held.chain(&mut *self.ender).flatten() {
+            stack.settle(items);
+        }
+    }
     pub fn reborrow(&mut self) -> PlayerParts<'_> {
         PlayerParts {
             items: ItemsMut {

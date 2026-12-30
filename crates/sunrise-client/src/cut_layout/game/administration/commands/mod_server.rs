@@ -29,8 +29,6 @@ pub(crate) mod peaceful_tests {
     fn a_persisted_mod_type_despawns_when_difficulty_switches_to_peaceful() {
         with_types(ExecutionRole::IntegratedServer, |game| {
             game.with_turn(|game, lp| {
-                // Restoring a saved entity still works in Peaceful. Its own
-                // despawn check, not the save loader, enforces the type's rule.
                 let saved = Tag::compound([
                     ("id", Tag::String(TRADER.into())),
                     (
@@ -44,6 +42,9 @@ pub(crate) mod peaceful_tests {
                     ("PersistenceRequired", Tag::Byte(1)),
                     ("NoAI", Tag::Byte(1)),
                 ]);
+                // The loader itself refuses the type while the world is Peaceful.
+                assert_eq!(game.load_mob(lp, saved.clone(), None), None);
+                game.set_difficulty_forced(lp, 2);
                 let id = game.load_mob(lp, saved, None).unwrap();
                 let trader = lp
                     .common
@@ -69,7 +70,6 @@ pub(crate) mod peaceful_tests {
                         ..Default::default()
                     }));
 
-                game.set_difficulty_forced(lp, 2);
                 game.tick_creature_entities(lp).unwrap();
                 assert!(
                     entity_key(lp, id).is_some_and(|key| lp.common.lv.bodies.mobs.contains(key))

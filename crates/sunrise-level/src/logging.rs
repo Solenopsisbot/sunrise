@@ -326,13 +326,16 @@ impl Writer {
                     stderr: echo,
                 } => {
                     if let Echo::Plain(message) = &echo {
-                        let _ = writeln!(stderr, "{message}");
+                        // One write: `writeln!` sends the newline on its own, and another
+                        // thread's stdout line can land before it on a shared pipe.
+                        let _ = stderr.write_all(format!("{message}\n").as_bytes());
                     }
                     if date != self.date {
                         if let Some(latest) = &mut self.file
                             && let Err(e) = roll(&mut latest.file, &self.dir, self.date)
                         {
-                            let _ = writeln!(stderr, "Sunrise: could not roll over the log: {e}");
+                            let line = format!("Sunrise: could not roll over the log: {e}\n");
+                            let _ = stderr.write_all(line.as_bytes());
                         }
                         self.date = date;
                     }
@@ -719,7 +722,7 @@ impl Logger<'_> {
         })) = result
         {
             // No writer (it could not start): the terminal still gets Sunrise's messages.
-            eprintln!("{message}");
+            let _ = io::stderr().write_all(format!("{message}\n").as_bytes());
         }
     }
 }
@@ -852,6 +855,40 @@ pub fn newest_crash_report(home: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_message_is_one_write_with_its_newline() {
+        struct Writes(Vec<String>);
+        impl Write for Writes {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.push(String::from_utf8_lossy(bytes).into_owned());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let tap = Tap::new();
+        let writer = Writer {
+            file: None,
+            dir: PathBuf::new(),
+            date: day(14),
+        };
+        let (logger, receive) = writer.channel(&tap, "Server thread", Vec::new());
+        logger.send(
+            "Server thread",
+            log::Level::Info,
+            "",
+            Echo::Plain("Sunrise: capturing".to_owned()),
+        );
+        drop(logger);
+        let mut stderr = Writes(Vec::new());
+        writer.run(receive, &mut stderr);
+        assert_eq!(
+            stderr.0.first().map(String::as_str),
+            Some("Sunrise: capturing\n")
+        );
+    }
 
     #[test]
     fn the_tap_keeps_lines_while_on_and_skips_untapped_ones() {

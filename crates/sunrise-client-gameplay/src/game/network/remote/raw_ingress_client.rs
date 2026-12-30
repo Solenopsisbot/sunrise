@@ -693,20 +693,25 @@ impl crate::game::ClientGame<'_> {
 
 impl Remote {
     pub(in crate::game) fn receive_credited_backlog(&mut self, events: &mut VecDeque<Received>) {
-        // Chunk packets start decoding now; the frame that reaches one in
-        // order inserts its column. Packets inside a delimited bundle stay
-        // inline so the entire bundle dispatches atomically in one turn.
         for receipt in self.session.poll() {
-            let (event, credit) = receipt.into_parts();
-            events.push_back(match event {
-                Event::Packet(p) if matches!(*p, C::LevelChunkWithLight(_)) => {
-                    match self.decoder.submit(self.chunk_format.clone(), p) {
-                        None => Received::Chunk(self.chunk_format.clone(), credit),
-                        Some(p) => Received::Event(Event::Packet(p), credit),
-                    }
+            events.push_back(self.credited(receipt));
+        }
+    }
+
+    /// Starts decoding a chunk packet now, for the frame that reaches it in order; a bundle's stay inline, so it dispatches in one turn.
+    pub(super) fn credited(
+        &mut self,
+        receipt: sunrise_client::net::ingress::OwnedReceipt<Event>,
+    ) -> Received {
+        let (event, credit) = receipt.into_parts();
+        match event {
+            Event::Packet(p) if matches!(*p, C::LevelChunkWithLight(_)) => {
+                match self.decoder.submit(self.chunk_format.clone(), p) {
+                    None => Received::Chunk(self.chunk_format.clone(), credit),
+                    Some(p) => Received::Event(Event::Packet(p), credit),
                 }
-                event => Received::Event(event, credit),
-            });
+            }
+            event => Received::Event(event, credit),
         }
     }
 }

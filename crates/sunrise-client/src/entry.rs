@@ -234,6 +234,10 @@ pub fn start(
         std::process::exit(101)
     });
     if let Err(error) = outcome {
+        if game::dedicated::is_datapacks_refusal(error.as_ref()) {
+            logging::flush();
+            std::process::exit(0);
+        }
         // A bad command line is the caller's mistake, not a crash: no report.
         let missing_mods = game::dedicated::is_missing_mods_refusal(error.as_ref());
         let usage = error.is::<game::UsageError>() || missing_mods;

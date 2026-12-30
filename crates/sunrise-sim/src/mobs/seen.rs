@@ -456,3 +456,12 @@ pub(crate) fn solid_kind(species: Species) -> crate::entity_solids::SolidKind {
         _ => SolidKind::Mob,
     }
 }
+
+impl Seen {
+    /// `LivingEntity.canBeSeenAsEnemy` of a living mob: nothing hunts one that cannot be hurt, nor an
+    /// axolotl that plays dead.
+    #[inline]
+    pub fn seen_as_enemy(&self) -> bool {
+        !self.invulnerable && !self.playing_dead
+    }
+}

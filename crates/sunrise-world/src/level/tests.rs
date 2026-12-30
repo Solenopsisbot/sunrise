@@ -4167,7 +4167,7 @@ fn update_shape_hook_can_answer_for_the_block() {
             self.inner.emit(event);
         }
         fn before_update_shape(
-            &self,
+            &mut self,
             ticks: &mut Ticks,
             pos: BlockPos,
             state: BlockStateId,

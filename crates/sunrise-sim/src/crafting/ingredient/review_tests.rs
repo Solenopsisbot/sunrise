@@ -12,7 +12,7 @@ fn difference_keeps_default_sword_and_tests_concrete_damage() {
     let items = Items::empty();
     let json = serde_json::json!({"type":"neoforge:difference","base":"minecraft:diamond_sword","subtracted":{"type":"neoforge:components","items":"minecraft:diamond_sword","components":{"minecraft:damage":5}}});
     let ingredient = Ingredient::parse(&json, &items).unwrap();
-    assert_eq!(ingredient.order, ["minecraft:diamond_sword"]);
+    assert_eq!(*ingredient.order, ["minecraft:diamond_sword"]);
     assert!(!ingredient.is_simple());
     let load = context();
     let ctx = load.loop_context(LoopSide::Server, []);

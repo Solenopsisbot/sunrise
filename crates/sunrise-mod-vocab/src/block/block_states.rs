@@ -325,6 +325,9 @@ macro_rules! impl_block_states_without_tables {
                 fn block_state_is_solid_render(&self, _: BlockState) -> Option<bool> {
                     None
                 }
+                fn block_state_can_occlude(&self, _: BlockState) -> Option<bool> {
+                    None
+                }
                 fn block_state_is_solid(&self, _: BlockState) -> Option<bool> {
                     None
                 }
@@ -655,6 +658,14 @@ impl BlockStates<'_> {
     pub fn is_solid_render(&self, state: BlockState) -> Option<bool> {
         self.backend.block_state_is_solid_render(state)
     }
+    /// Whether `state` can occlude (vanilla's `canOcclude()`): `true` for full opaque cubes and
+    /// for partial occluders such as lecterns and slabs that do not pass `is_solid_render`,
+    /// `false` for non-occluding blocks such as air, glass, leaves and torches (or a mod block
+    /// declared with `occludes: false`). Answers for any registered block state, vanilla or
+    /// modded. None as for `replaceable`.
+    pub fn can_occlude(&self, state: BlockState) -> Option<bool> {
+        self.backend.block_state_can_occlude(state)
+    }
     /// `BlockState.isSolid()`: vanilla's cached `legacySolid`, decided once per state by
     /// `BlockStateBase.calculateSolid`: `true` for a block with
     /// `BlockBehaviour.Properties.forceSolidOn` (cobweb, signs, shulker boxes), `false` for one
@@ -817,6 +828,7 @@ mod tests {
         let facts = Double.block_states();
         let state: BlockState = crate::__private::block_state_from_ordinal(crate::BlockKey(0), 0);
         assert_eq!(facts.replaceable(state), None);
+        assert_eq!(facts.can_occlude(state), None);
         assert_eq!(facts.is_fire(state), None);
         assert_eq!(facts.destroy_speed(state), None);
         assert_eq!(

@@ -2,7 +2,7 @@
 
 #[test]
 #[ignore = "daily"]
-fn cave_air_above_a_water_source_is_open_water_and_catches_treasure() {
+fn cave_air_above_a_water_source_is_open_water() {
     let mut resources = None;
     let mut fixture = sunrise_gameplay::game::game_tests::tests::server_game(&mut resources);
     let game = fixture.game_mut();

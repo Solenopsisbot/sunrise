@@ -59,23 +59,14 @@ impl crate::game::ServerGame<'_> {
         });
         let _ = self.server_process_level_events(lp);
     }
-    /// `CrafterBlockEntity.serverTick` of the crafter at `pos`, and the
-    /// powered flag following the block state.
+    /// `CrafterBlockEntity.serverTick` of the crafter at `pos`.
     pub(in crate::game) fn tick_crafter(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         pos: Pos,
     ) {
-        let state = lp.common.lv.world.block(pos.0, pos.1, pos.2);
-        let triggered = self.containers(lp).prop(state, "triggered") == Some("true");
         let mut finished = false;
         if let Some(BlockEntity::Crafter(c)) = lp.common.lv.world.block_entities.get_mut(&pos) {
-            // CrafterBlock.neighborChanged sets the flag with the state; a
-            // loaded crafter keeps its saved flag until then.
-            if c.state_triggered.is_some_and(|t| t != triggered) {
-                c.triggered = i32::from(triggered);
-            }
-            c.state_triggered = Some(triggered);
             let remaining = c.crafting_ticks - 1;
             if remaining >= 0 {
                 c.crafting_ticks = remaining;
@@ -345,7 +336,7 @@ pub(in crate::game) mod tests {
                 .lv
                 .world
                 .block_entities
-                .insert(key, BlockEntity::Crafter(crafter));
+                .insert(key, BlockEntity::Crafter(Box::new(crafter)));
             crate::game::server_side::native_item_places::tests::open_to_lan(game, lp);
             let (mut player, _output) =
                 sunrise_gameplay_common::game::server_side::native_sound_refs::tests::guest(
@@ -366,6 +357,7 @@ pub(in crate::game) mod tests {
                 drag: None,
                 sent_data: vec![],
                 reported_unsent_data_len: None,
+                attachments: None,
                 blockless_data: Vec::new(),
                 mod_type: None,
                 craft: None,
@@ -437,6 +429,105 @@ pub(in crate::game) mod tests {
             "minecraft:crafter"
         ));
         assert!(recipe_matches(&Value::Null, "minecraft:crafter"));
+    }
+    /// A game taking commands, on empty ticking chunks, with a score for their results.
+    fn with_command_game(
+        test: impl FnOnce(&mut crate::game::ServerGame<'_>, &mut crate::game::server_side::ServerTurn),
+    ) {
+        use crate::game::native_entity_refs::tests::{
+            prepare_entity_ticking_neighborhood, with_game_at,
+        };
+        use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;
+        let root = crate::prepared_test_root::prepared_root(&[
+            sunrise_core::prepared_test_support::SERVER_INPUTS,
+        ]);
+        with_game_at(root, |game| {
+            game.with_turn(|game, lp| {
+                let origin = sunrise_core::position::ChunkPos::new(0, 0);
+                prepare_entity_ticking_neighborhood(game, lp, origin);
+                game.set_allow_commands(true);
+                game.build_registries();
+                command(game, lp, "scoreboard objectives add lg dummy");
+                test(game, lp);
+            });
+        });
+    }
+    fn command(
+        game: &mut crate::game::ServerGame<'_>,
+        lp: &mut crate::game::server_side::ServerTurn,
+        line: &str,
+    ) {
+        assert!(game.run_command(lp, line), "{line}");
+    }
+    /// What `data get block` answers for `triggered` of the block at 8 64 8.
+    fn saved_triggered(
+        game: &mut crate::game::ServerGame<'_>,
+        lp: &mut crate::game::server_side::ServerTurn,
+    ) -> i32 {
+        command(game, lp, "scoreboard players set r lg 31");
+        command(
+            game,
+            lp,
+            "execute store result score r lg run data get block 8 64 8 triggered",
+        );
+        let score = game.score.board.score("r", "lg");
+        score.expect("a stored result").value
+    }
+    /// `CrafterBlock.neighborChanged` and `newBlockEntity` write the saved `triggered`
+    /// with the block state, not on the crafter's next tick.
+    #[test]
+    #[ignore = "daily"]
+    fn a_crafter_saves_triggered_in_the_same_tick_as_its_state() {
+        with_command_game(|game, lp| {
+            command(game, lp, "setblock 8 64 8 minecraft:crafter");
+            assert_eq!(saved_triggered(game, lp), 0);
+            command(game, lp, "setblock 9 64 8 minecraft:redstone_block");
+            assert_eq!(saved_triggered(game, lp), 1, "powered, not yet ticked");
+            command(game, lp, "setblock 9 64 8 minecraft:air");
+            assert_eq!(saved_triggered(game, lp), 0, "unpowered, not yet ticked");
+            // A new block entity takes the flag of the state it is made for.
+            command(game, lp, "setblock 8 64 8 minecraft:air");
+            command(
+                game,
+                lp,
+                "setblock 8 64 8 minecraft:crafter[triggered=true]",
+            );
+            assert_eq!(saved_triggered(game, lp), 1, "created, not yet ticked");
+        });
+    }
+    /// `CrafterBlockEntity.loadAdditional`: a saved `triggered` unlike the state's stays
+    /// through ticks and block updates until the power changes.
+    #[test]
+    #[ignore = "daily"]
+    fn a_loaded_crafter_keeps_its_saved_triggered_until_power_changes() {
+        with_command_game(|game, lp| {
+            let pos = (8, 64, 8);
+            // Powered, yet saved as untriggered.
+            command(game, lp, "setblock 9 64 8 minecraft:redstone_block");
+            command(
+                game,
+                lp,
+                "setblock 8 64 8 minecraft:crafter[triggered=true]{triggered:0}",
+            );
+            game.tick_crafter(lp, pos);
+            command(game, lp, "setblock 7 64 8 minecraft:stone");
+            assert_eq!(saved_triggered(game, lp), 0, "the power has not changed");
+            command(game, lp, "setblock 9 64 8 minecraft:air");
+            assert_eq!(saved_triggered(game, lp), 0);
+            command(game, lp, "setblock 9 64 8 minecraft:redstone_block");
+            assert_eq!(saved_triggered(game, lp), 1);
+            // Unpowered, yet saved as triggered.
+            command(game, lp, "setblock 9 64 8 minecraft:air");
+            command(game, lp, "setblock 8 64 8 minecraft:air");
+            command(game, lp, "setblock 8 64 8 minecraft:crafter{triggered:1}");
+            game.tick_crafter(lp, pos);
+            command(game, lp, "setblock 7 64 8 minecraft:air");
+            assert_eq!(saved_triggered(game, lp), 1, "the power has not changed");
+            command(game, lp, "setblock 9 64 8 minecraft:redstone_block");
+            assert_eq!(saved_triggered(game, lp), 1);
+            command(game, lp, "setblock 9 64 8 minecraft:air");
+            assert_eq!(saved_triggered(game, lp), 0);
+        });
     }
     fn clear_vehicles(
         game: &mut crate::game::ServerGame<'_>,

@@ -93,7 +93,8 @@ impl crate::game::ServerGame<'_> {
         id: u32,
         seat: Seat,
     ) {
-        let at = seat.player_seat();
+        let scale = lp.common.pl.player.as_ref().map_or(1.0, |p| p.scale);
+        let at = seat.player_seat(scale);
         let guest = self.server.players.actor_conn().is_some();
         if let Some(player) = lp.common.pl.player.as_mut() {
             // A guest keeps the origin until the hub samples its ticket chunk and teleports it to the seat.
@@ -168,7 +169,8 @@ impl crate::game::ServerGame<'_> {
             let slot = self.general_type_slot(lp, key)?;
             self.rider_position_override(lp, slot, vehicle, self.own_entity_id(lp) as u32)
         });
-        let at = overridden.unwrap_or_else(|| seat.player_seat());
+        let scale = lp.common.pl.player.as_ref().map_or(1.0, |p| p.scale);
+        let at = overridden.unwrap_or_else(|| seat.player_seat(scale));
         if let Some(p) = lp.common.pl.player.as_mut() {
             self.common.previous_position = p.position;
             p.position = at;
@@ -209,7 +211,7 @@ mod tests {
             attachment: [0.0; 3],
             yaw: 0.0,
         };
-        assert_eq!(display.player_seat(), Vec3::new(1.5, 63.4, -2.5));
+        assert_eq!(display.player_seat(1.0), Vec3::new(1.5, 63.4, -2.5));
         assert_eq!(display.dismount(), Vec3::new(1.5, 64.0, -2.5));
         // An armor stand: its passenger point on top of its 1.975 box.
         let stand = Seat {
@@ -219,7 +221,10 @@ mod tests {
             attachment: [0.0, 1.975, 0.0],
             yaw: 0.0,
         };
-        assert!((stand.player_seat().y - 65.375).abs() < 1e-9);
+        assert!((stand.player_seat(1.0).y - 65.375).abs() < 1e-9);
+        // The rider's vehicle attachment scales with it, the vehicle's passenger point does not.
+        assert!((stand.player_seat(2.0).y - 64.775).abs() < 1e-9);
+        assert!((stand.player_seat(0.5).y - 65.675).abs() < 1e-9);
         assert!((stand.dismount().y - 65.975).abs() < 1e-9);
     }
 

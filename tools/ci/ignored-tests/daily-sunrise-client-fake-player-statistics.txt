@@ -1,0 +1,2 @@
+# A fake player leaves the statistics file of the player whose UUID it borrows alone (#8320).
+sunrise-client cut_layout::game::server_side::lan::owner_attachment_connected_statistics_save_tests::connected_statistics_save_exclusion_tests::a_fake_players_record_writes_no_statistics_file lib daily resources

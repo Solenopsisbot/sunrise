@@ -1,0 +1,2 @@
+sunrise-gameplay game::server_side::machines::crafter::tests::a_crafter_saves_triggered_in_the_same_tick_as_its_state lib daily resources
+sunrise-gameplay game::server_side::machines::crafter::tests::a_loaded_crafter_keeps_its_saved_triggered_until_power_changes lib daily resources

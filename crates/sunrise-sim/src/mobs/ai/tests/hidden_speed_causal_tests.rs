@@ -90,14 +90,14 @@ fn native_cancellation_drops_the_whole_chain_before_promotion() {
             _: MobSyncedRef<'_>,
             count: i32,
             amp: i32,
-        ) -> crate::mobs::ModEffectTick {
+        ) -> crate::mobs::ModEffectAnswer {
             assert_eq!((m.extra.effects[0].id, amp), ("h202:cancel", 1));
             assert!(count == 1 || count == 17);
             self.0.set(self.0.get() + 1);
-            crate::mobs::ModEffectTick {
+            crate::mobs::ModEffectAnswer::Answered(crate::mobs::ModEffectTick {
                 keep: false,
                 actions: Vec::new(),
-            }
+            })
         }
     }
     for duration in [1, -1] {
@@ -107,17 +107,7 @@ fn native_cancellation_drops_the_whole_chain_before_promotion() {
         if duration == -1 {
             // A loaded subtree can accompany an infinite active instance.
             m.extra.effects[0].duration = -1;
-            let h = crate::effects::EffectInstance {
-                id: "h202:cancel",
-                registry_index: Some(0),
-                client_blend: (false, false),
-                duration: 200,
-                amplifier: 0,
-                ambient: false,
-                visible: true,
-                show_icon: true,
-                hidden: None,
-            };
+            let h = crate::effects::EffectInstance::from_resolved("h202:cancel", Some(0), 200, 0);
             m.extra.effects[0].amplifier = 1;
             m.extra.effect_chains.push(h);
         } else {

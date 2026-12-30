@@ -7,7 +7,6 @@ pub use sunrise_assets::{item_model::ItemModels, resource_source::ResourceRoot};
 use sunrise_world::{
     block_render::FaceVisibility,
     item_defaults::{ItemData, ItemDefaults},
-    registry::BlockRegistry,
 };
 
 pub trait CorePresentation {
@@ -26,10 +25,7 @@ pub trait CorePresentation {
         early: &mut Self::Early,
         emissive_sprites: &[mod_api::Answered<mod_api::EmissiveSpriteRegistration>],
     ) -> std::result::Result<Self::Visual, String>;
-    fn visibility(
-        root: &Path,
-        registry: &'static BlockRegistry,
-    ) -> std::result::Result<FaceVisibility, String>;
+    fn visibility(root: &Path, assets: &Assets) -> std::result::Result<FaceVisibility, String>;
     fn biomes(resources: &ResourceRoot) -> std::result::Result<Biomes, String>;
     fn finish(
         resources: &ResourceRoot,
@@ -62,10 +58,7 @@ impl CorePresentation for ServerCorePresentation {
     ) -> std::result::Result<(), String> {
         Ok(())
     }
-    fn visibility(
-        _: &Path,
-        _: &'static BlockRegistry,
-    ) -> std::result::Result<FaceVisibility, String> {
+    fn visibility(_: &Path, _: &Assets) -> std::result::Result<FaceVisibility, String> {
         Ok(FaceVisibility::empty())
     }
     fn biomes(resources: &ResourceRoot) -> std::result::Result<Biomes, String> {
@@ -318,7 +311,7 @@ pub fn load_core<P: CorePresentation>(
     captured: sunrise_world::native_load_context::SettingsCapture,
     parallel: bool,
     progress: &Progress,
-    launch_world: Option<&str>,
+    launch_world: Option<&Path>,
 ) -> std::result::Result<std::result::Result<(CoreTables, P::Output), String>, String> {
     let role = load_role.execution;
     let root = resources.prepared();
@@ -349,7 +342,7 @@ pub fn load_core<P: CorePresentation>(
                 ))
             });
             let visibility = Step::spawn(scope, parallel, "visibility", || {
-                P::visibility(root, registry)
+                P::visibility(root, assets)
             });
             let biomes = Step::spawn(scope, parallel, "biomes", || {
                 let biomes = Arc::new(startup::time("core.biomes", || P::biomes(resources))?);
@@ -725,7 +718,7 @@ pub fn prepare_core(
     additional_data: &[Arc<sunrise_level::datapack::DataPack>],
     conditions: &sunrise_world::conditions::LoadConditions,
     role: crate::game::execution_role::ExecutionRole,
-    launch_world: Option<&str>,
+    launch_world: Option<&Path>,
     started: Instant,
 ) -> Result<(PreparedCore, Option<sunrise_level::spans::startup::Step>)> {
     // The same prepared gameplay root supplies entity keys and spawner facts,

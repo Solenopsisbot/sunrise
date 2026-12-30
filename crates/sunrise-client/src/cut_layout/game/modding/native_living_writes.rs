@@ -283,7 +283,6 @@ pub(crate) mod tests {
                 // (#7325).
                 let rod = sunrise_items::items::ItemStack::new("minecraft:fishing_rod", 1);
                 assert!(game.living_set_riptiding(lp, spinner, 20, 8.0, Some(&rod)));
-                game.lan_living_flags();
                 sync_guests(game, lp);
                 assert_eq!(spin_flag(&packets(&observer)), Some(true));
                 game.tick_guests(lp);
@@ -299,7 +298,6 @@ pub(crate) mod tests {
                 .unwrap();
                 // Ended by a write: the damage and the stack go with it, and the flag.
                 assert!(game.living_set_riptiding(lp, spinner, 0, 8.0, Some(&rod)));
-                game.lan_living_flags();
                 sync_guests(game, lp);
                 assert_eq!(spin_flag(&packets(&observer)), Some(false));
                 game.as_player(lp, 12, |_game, lp| {
@@ -604,6 +602,302 @@ pub(crate) mod tests {
                     }
                 }
                 assert_eq!(sent, [1, 0, 0]);
+            });
+        });
+    }
+
+    /// Two admitted players whose clients already hold the starting chunk.
+    fn item_use_guests(
+        game: &mut sunrise_gameplay::game::ServerGame<'_>,
+        lp: &mut sunrise_gameplay::game::server_side::ServerTurn,
+    ) -> [std::sync::mpsc::Receiver<sunrise_sim::lan::Out>; 2] {
+        use sunrise_gameplay::game::native_guest_turn_tests::{
+            add_fixture_guest_listening, admit_fixture_guests,
+        };
+
+        let players = [12, 13];
+        let receivers = players.map(|conn| add_fixture_guest_listening(game, conn));
+        let hub = &mut game.server.lan.as_mut().unwrap().hub;
+        for conn in players {
+            hub.update_guest(conn, |guest| {
+                guest.loaded = true;
+                guest.loading = false;
+                guest.load_timeout = 0;
+                guest.dimension = lp.common.lv.dim().id().to_owned();
+                guest.sent_chunks.insert((0, 0));
+            })
+            .unwrap();
+        }
+        admit_fixture_guests(game, lp, &players);
+        receivers
+    }
+
+    /// Stopping a player's item use syncs metadata index 8 to self and observers and stops the client's animation.
+    #[test]
+    #[ignore = "daily"]
+    fn a_stopped_player_syncs_living_flags_to_self_client_and_observers() {
+        use sunrise_protocol::{
+            entity_data::Value,
+            packets::play::{self, Clientbound as C},
+        };
+        let index8_packets = |sent: &[C], entity_id: i32| -> Vec<play::SetEntityData> {
+            sent.iter()
+                .filter_map(|p| match p {
+                    C::SetEntityData(data)
+                        if data.id == entity_id && data.values.iter().any(|(i, _, _)| *i == 8) =>
+                    {
+                        Some(data.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let last_flag = |sent: &[play::SetEntityData]| -> Option<i8> {
+            sent.last().and_then(|p| {
+                p.values.iter().find_map(|v| match v {
+                    (8, _, Value::Byte(flags)) => Some(*flags),
+                    _ => None,
+                })
+            })
+        };
+        let mut self_packets_by_case = Vec::new();
+        // Cover both singleplayer (integrated owner) and LAN guest, with off-hand shield and main-hand bow.
+        for owner in [true, false] {
+            for (hand, item, expected_flag) in [
+                (Hand::Off, "minecraft:shield", 3_i8),
+                (Hand::Main, "minecraft:bow", 1_i8),
+            ] {
+                with_game(|game| {
+                    game.with_turn(|game, lp| {
+                        guest_server(game, lp, false, owner);
+                        let [self_rx, observer_rx] = item_use_guests(game, lp);
+                        let target = game.living(lp, game.entity(lp, 12).unwrap()).unwrap();
+                        game.as_player(lp, 12, |_, lp| match hand {
+                            Hand::Off => lp.common.pl.offhand = Some(ItemStack::new(item, 1)),
+                            Hand::Main => {
+                                let slot = lp.common.pl.selected;
+                                lp.common.pl.inventory[slot] = Some(ItemStack::new(item, 1));
+                            }
+                        })
+                        .unwrap();
+
+                        game.tick_lan(lp, false);
+                        let _ = packets(&self_rx);
+                        let _ = packets(&observer_rx);
+                        assert!(game.living_start_using_item(lp, target, hand));
+
+                        game.tick_lan(lp, false);
+                        let self_start = index8_packets(&packets(&self_rx), 12);
+                        let obs_start = index8_packets(&packets(&observer_rx), 12);
+                        assert_eq!(last_flag(&self_start), Some(expected_flag));
+                        assert_eq!(last_flag(&obs_start), Some(expected_flag));
+                        assert!(game.living_stop_using_item(lp, target));
+                        assert_eq!(game.living_used_item_hand(lp, target), None);
+
+                        game.tick_lan(lp, false);
+                        let self_stop = index8_packets(&packets(&self_rx), 12);
+                        let obs_stop = index8_packets(&packets(&observer_rx), 12);
+                        assert_eq!(last_flag(&self_stop), Some(0));
+                        assert_eq!(last_flag(&obs_stop), Some(0));
+                        // Same-tick start + stop before sync still emits (8, 0) to cancel client prediction.
+                        assert!(game.living_start_using_item(lp, target, hand));
+                        assert!(game.living_stop_using_item(lp, target));
+
+                        game.tick_lan(lp, false);
+                        let self_same_tick = index8_packets(&packets(&self_rx), 12);
+                        assert_eq!(last_flag(&self_same_tick), Some(0));
+                        self_packets_by_case.push((hand, item, self_start, self_stop));
+                    })
+                });
+            }
+        }
+        let _ = &self_packets_by_case;
+        #[cfg(feature = "client")]
+        {
+            use super::super::native_entity_refs::tests::with_client_game;
+            use sunrise_gameplay_common::game::held_items::OFFHAND_SLOT;
+            use sunrise_protocol::connection::Pipe;
+            // Apply the server's self-directed metadata packets to a real ClientGame with unchanged slot.
+            with_client_game(|client| {
+                client.with_here(|client, lp| {
+                    let (pipe_client, _pipe_server) = Pipe::pair();
+                    client
+                        .connect_local(lp, pipe_client, "stop-self-client")
+                        .unwrap();
+                    use crate::game::remote::abilities::gamemode_split_tests::{
+                        login_packet, position_packet,
+                    };
+                    client.client.remote.as_mut().unwrap().profile = 12;
+                    client.handle_packet(lp, login_packet(12, 0, None)).unwrap();
+                    client
+                        .handle_packet(lp, position_packet(1, [3.0, 64.0, 5.0]))
+                        .unwrap();
+                    client.client.remote.as_mut().unwrap().loaded_sent = true;
+                    for (hand, item, start_pkts, stop_pkts) in self_packets_by_case {
+                        let stack = ItemStack::new(item, 1);
+                        let slot = match hand {
+                            Hand::Off => {
+                                lp.common.pl.offhand = Some(stack.clone());
+                                OFFHAND_SLOT
+                            }
+                            Hand::Main => {
+                                let s = lp.common.pl.selected;
+                                lp.common.pl.inventory[s] = Some(stack.clone());
+                                s
+                            }
+                        };
+                        lp.common.pl.using = Some((slot, 5));
+                        lp.common.pl.use_duration = 72_000;
+                        lp.common.pl.use_start =
+                            sunrise_gameplay_common::game::item_use_common::UseStart::of(
+                                stack.clone(),
+                            );
+                        // Server's start flag does not clobber normal client-initiated item use.
+                        for pkt in start_pkts {
+                            client.handle_packet(lp, C::SetEntityData(pkt)).unwrap();
+                        }
+                        assert_eq!(lp.common.pl.using, Some((slot, 5)));
+                        // Server's stop flag clears client active item use cleanly against the unchanged slot.
+                        for pkt in stop_pkts {
+                            client.handle_packet(lp, C::SetEntityData(pkt)).unwrap();
+                        }
+                        assert_eq!(lp.common.pl.using, None);
+                        assert!(lp.common.pl.use_start.item.is_none());
+                        assert_eq!(client.common.stack_in(&lp.common, slot), Some(&stack));
+                    }
+                })
+            });
+        }
+    }
+
+    /// Stopping a guest in another dimension routes `item_interact_finish` to their level or refuses if unavailable.
+    #[test]
+    #[ignore = "daily"]
+    fn stopping_a_guest_in_another_dimension_routes_vibration_to_their_level() {
+        use mod_api::{
+            Flow, Hooks, HostSide, ItemPart, ModEntry, OnStopUsingEvent, Registrar,
+            VanillaGameEventEvent,
+        };
+        use std::sync::{Arc, Mutex};
+        use sunrise_gameplay_common::game::Dim;
+        #[derive(Default)]
+        struct Seen {
+            vibrations: Vec<(String, String, [f64; 3])>,
+            on_stops: Vec<(Option<i32>, Hand, i32)>,
+        }
+        #[derive(Clone)]
+        struct StopPart(Arc<Mutex<Seen>>);
+        #[mod_api::sunrise_part]
+        impl ItemPart for StopPart {
+            fn on_stop_using(&self, _: HostSide, event: &mut OnStopUsingEvent<'_>) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .on_stops
+                    .push((event.entity, event.hand, event.time_left));
+            }
+        }
+        struct Probe(Arc<Mutex<Seen>>);
+        #[mod_api::__subscriptions]
+        impl Hooks for Probe {
+            fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
+                let bow = r.item_key("minecraft:bow");
+                r.item_part(bow, StopPart(self.0.clone()));
+            }
+            fn vanilla_game_event(
+                &self,
+                _: &mut dyn mod_api::ServerHost,
+                event: &mut VanillaGameEventEvent<'_>,
+            ) -> Flow {
+                if event.event == "minecraft:item_interact_finish" {
+                    self.0.lock().unwrap().vibrations.push((
+                        event.dimension.to_owned(),
+                        event.event.to_owned(),
+                        event.pos,
+                    ));
+                }
+                Flow::Continue
+            }
+        }
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let mods: mod_api::Mods = vec![ModEntry::new(
+            "cross_dim_stop",
+            Box::new(Probe(seen.clone())),
+        )]
+        .into();
+        sunrise_gameplay_common::game::api_values::install_parts(&mods).unwrap();
+        mod_platform::testing::with_mods(mods, || {
+            with_game(|game| {
+                game.with_turn(|game, lp| {
+                    guest_server(game, lp, false, true);
+                    game.test_admit_dim(lp, Dim::Nether);
+                    let _guests = item_use_guests(game, lp);
+                    let nether_pos = [10.0, 65.0, 20.0];
+                    game.as_player(lp, 13, |_, lp| {
+                        let slot = lp.common.pl.selected;
+                        lp.common.pl.inventory[slot] = Some(ItemStack::new("minecraft:bow", 1));
+                    })
+                    .unwrap();
+                    assert!(
+                        game.teleport_across(
+                            lp,
+                            sunrise_gameplay::game::commands::Target::Guest(13),
+                            Dim::Nether,
+                            nether_pos,
+                            None,
+                            false,
+                            sunrise_gameplay::game::vehicle_teleport::TeleportMotion::Stop
+                        )
+                        .unwrap()
+                    );
+                    game.run_level_teleports(lp);
+                    let nether_guest = game.living(lp, game.entity(lp, 13).unwrap()).unwrap();
+                    // Stop from Overworld both outside any turn and inside Overworld guest 12's turn.
+                    for inside_outer_turn in [false, true] {
+                        assert!(game.living_start_using_item(lp, nether_guest, Hand::Main));
+                        seen.lock().unwrap().vibrations.clear();
+                        seen.lock().unwrap().on_stops.clear();
+                        let stopped = if inside_outer_turn {
+                            game.as_player(lp, 12, |g, lp| {
+                                g.living_stop_using_item(lp, nether_guest)
+                            })
+                            .unwrap()
+                        } else {
+                            game.living_stop_using_item(lp, nether_guest)
+                        };
+                        assert!(stopped, "inside_outer_turn={inside_outer_turn}");
+                        assert_eq!(lp.common.lv.dim(), Dim::Overworld);
+                        assert_eq!(game.living_used_item_hand(lp, nether_guest), None);
+                        let s = seen.lock().unwrap();
+                        assert_eq!(
+                            s.vibrations,
+                            [(
+                                "minecraft:the_nether".to_owned(),
+                                "minecraft:item_interact_finish".to_owned(),
+                                nether_pos,
+                            )]
+                        );
+                        assert_eq!(s.on_stops, [(Some(13), Hand::Main, 72_000)]);
+                    }
+                    // Unavailable dimension (End never opened/parked) refuses cleanly without mutating.
+                    assert!(game.living_start_using_item(lp, nether_guest, Hand::Main));
+                    game.server
+                        .lan
+                        .as_mut()
+                        .unwrap()
+                        .hub
+                        .update_guest(13, |g| g.dimension = "minecraft:the_end".into())
+                        .unwrap();
+                    seen.lock().unwrap().vibrations.clear();
+                    seen.lock().unwrap().on_stops.clear();
+                    assert!(!game.living_stop_using_item(lp, nether_guest));
+                    assert_eq!(
+                        game.living_used_item_hand(lp, nether_guest),
+                        Some(Hand::Main)
+                    );
+                    assert!(seen.lock().unwrap().vibrations.is_empty());
+                    assert!(seen.lock().unwrap().on_stops.is_empty());
+                })
             });
         });
     }

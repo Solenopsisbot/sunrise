@@ -146,6 +146,8 @@ READERS = {
     "sunrise-server": [
         "crates/sunrise-theme/fonts", "crates/sunrise-theme/icons", "docs/api/server-reference.md",
     ],
+    # The config test compares the hosting guide's server.toml block with the defaults.
+    "sunrise-server-launch": ["docs/hosting.md"],
     # Its daily stable-release test drives the release gate's Python through the real surface differ.
     "sunrise-stage": [
         "tests/stable_mod_api_integration.py", "tests/test_stable_mod_api.py", "tools/ci/nightly.py",
@@ -174,6 +176,8 @@ NOT_READS = {
     # The retained-SDK test writes a synthetic render.rs into its temporary archive, not this checkout.
     "cargo-sunrise-mod": {"crates/sunrise-mod-render/src/render.rs"},
     "sunrise-mod-vocab": {"."}, "sunrise-port-pack": {"mods"}, "sunrise-prepare": {"crates"},
+    # A world folder name the config refuses, beside its walk to the checkout root.
+    "sunrise-server-launch": {"crates"},
     # A package's source-file names (`package::source_files`), never this checkout's lock.
     "sunrise-mod-source": {"Cargo.lock"},
     # shader_fuzz's `..` path parts, in the packs it writes and reads, beside its own seed pack.

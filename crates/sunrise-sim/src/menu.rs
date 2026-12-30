@@ -17,6 +17,7 @@ use crate::{
     items::{ItemStack, Items},
 };
 pub use mod_api::item::menu::{LogicalSide, MenuButtonContext};
+use sunrise_world::item_defaults::VANILLA_STACK_CEILING;
 use sunrise_world::native_load_context::{LoopContext, LoopSide};
 mod models;
 pub use models::{
@@ -546,8 +547,11 @@ pub(crate) const PLAYER: usize = 0;
 pub(crate) const MAIN: usize = 1;
 const GRID: usize = 2;
 const RESULT: usize = 3;
-/// `Container.getMaxStackSize`.
-const CONTAINER_MAX: u32 = 99;
+/// `Container.getMaxStackSize` (vanilla's 99) for an item stacking to `item_max`, which a native
+/// mod may raise past it.
+fn container_max(item_max: u32) -> u32 {
+    item_max.max(VANILLA_STACK_CEILING as u32)
+}
 /// `Inventory.SLOT_OFFHAND`: the off hand's slot in the player's inventory.
 pub const OFFHAND: usize = 40;
 
@@ -792,7 +796,7 @@ fn vanilla_may_place_for_role(
     }
 }
 
-fn vanilla_slot_max_for_role(kind: Kind, slot: Slot, stack: &ItemStack) -> u32 {
+fn vanilla_slot_max_for_role(kind: Kind, slot: Slot, stack: &ItemStack, item_max: u32) -> u32 {
     match slot.role {
         Role::Armor(_)
         | Role::MountEquip(_)
@@ -802,7 +806,7 @@ fn vanilla_slot_max_for_role(kind: Kind, slot: Slot, stack: &ItemStack) -> u32 {
         // The lectern's bookAccess holds one.
         Role::Plain if kind == Kind::Lectern && slot.container == MAIN => 1,
         Role::Fuel if Menu::is_bucket(stack) => 1,
-        Role::Mod | Role::ModResult => CONTAINER_MAX,
+        Role::Mod | Role::ModResult => container_max(item_max),
         // `Container.getMaxStackSize` is vanilla's 99, which no data pack's
         // item reaches; a native mod's item may, and its own size is the cap.
         _ => u32::MAX,
@@ -1656,6 +1660,13 @@ impl Menu {
         self.state.containers[slot.container][slot.index] = stack;
     }
 
+    /// Loads a stack the client's menu already holds: what the menu derives from the slot
+    /// follows, but no insertion limit applies, since nothing is written to the slot.
+    pub fn sync_slot(&mut self, env: &Env, i: usize, mut stack: Option<ItemStack>) {
+        tidy(&mut stack);
+        self.store(env, i, stack);
+    }
+
     /// Sets a slot as a test fixture does (`Slot.set`).
     pub fn set_slot(&mut self, env: &Env, i: usize, stack: Option<ItemStack>) {
         self.touch();
@@ -1678,7 +1689,9 @@ impl Menu {
     /// A mod menu's container slots from its block entity, in slot order.
     /// `shown` is the menu's authoritative result for this grid (`Some(None)`
     /// for an empty result). With no current result, prepare from the whole
-    /// grid once; loading each cell is not itself a change to the grid.
+    /// grid once; loading each cell is not itself a change to the grid. A slot
+    /// reads its stack as stored: only `Container.setItem` limits a count, so
+    /// one over its stack size stays whole until the slot is written.
     pub fn load_container(
         &mut self,
         env: &Env,
@@ -1691,13 +1704,9 @@ impl Menu {
             if Some(k) == result {
                 continue;
             }
-            if self.state.slots[k].container == GRID {
-                let mut stack = stack.clone();
-                tidy(&mut stack);
-                self.load_slot(k, stack);
-            } else {
-                self.put(env, k, stack.clone());
-            }
+            let mut stack = stack.clone();
+            tidy(&mut stack);
+            self.load_slot(k, stack);
         }
         if let Some((slot, stack)) = result.zip(shown) {
             self.load_slot(slot, stack);
@@ -1755,10 +1764,6 @@ impl Menu {
 
     fn max_stack(env: &Env, stack: &ItemStack) -> u32 {
         item_max_stack(env.items, stack)
-    }
-
-    fn damageable(env: &Env, stack: &ItemStack) -> bool {
-        env.items.get(&stack.item).is_some_and(|i| i.max_damage > 0)
     }
 
     /// `ItemStack.isStackable`.
@@ -1980,7 +1985,8 @@ impl Menu {
         stack: &ItemStack,
     ) -> (bool, bool, u32) {
         let place = self.vanilla_may_place_with(env, can_equip, s, stack);
-        let (max, item_max) = (self.vanilla_slot_max(s, stack), Self::max_stack(env, stack));
+        let item_max = Self::max_stack(env, stack);
+        let max = vanilla_slot_max_for_role(self.state.kind, self.state.slots[s], stack, item_max);
         let Some(id) = self.registry_id() else {
             return (place, true, max.min(item_max));
         };
@@ -2006,10 +2012,6 @@ impl Menu {
         // Capacity does not invoke the separate IItemExtension.canEquip predicate.
         let max = self.slot_rules_with(env, None, s, stack).2;
         self.limit_slot_max(s, max)
-    }
-
-    fn vanilla_slot_max(&self, s: usize, stack: &ItemStack) -> u32 {
-        vanilla_slot_max_for_role(self.state.kind, self.state.slots[s], stack)
     }
 
     /// `Container.setItem` (a grid change recomputes the result).
@@ -2040,6 +2042,13 @@ impl Menu {
         {
             self.state.data[slot.index] = 0;
         }
+        self.store(env, s, stack);
+    }
+
+    /// Stores a slot's stack as it is and updates what the menu derives from it.
+    fn store(&mut self, env: &Env, s: usize, stack: Option<ItemStack>) {
+        self.touch();
+        let slot = self.state.slots[s];
         self.state.containers[slot.container][slot.index] = stack;
         if slot.container == GRID {
             self.recompute(env);
@@ -3238,14 +3247,14 @@ impl Menu {
     pub fn merchant_removed(&mut self, env: &Env, drop_payment: bool) {
         self.touch();
         if let Some(mut carried) = self.state.carried.take() {
-            self.place_back(env, &mut carried);
+            self.place_back(env.items, &mut carried, |_, _| {});
         }
         for slot in [0usize, 1] {
             if let Some(mut stack) = self.state.containers[MAIN][slot].take() {
                 if drop_payment {
                     self.dropped.push(stack);
                 } else {
-                    self.place_back(env, &mut stack);
+                    self.place_back(env.items, &mut stack, |_, _| {});
                 }
             }
         }
@@ -3301,6 +3310,51 @@ pub(crate) mod tests {
             // longer lets the click merge them.
             assert_eq!(menu.slot(9).map(|s| s.count), Some(1));
             assert_eq!(menu.carried.as_ref().map(|s| s.count), Some(1));
+        });
+    }
+
+    /// A chest's and a mod menu's clicks and shift-clicks fill a slot to a mod's raised size,
+    /// and a vanilla item's size still holds.
+    #[test]
+    fn a_raised_stack_moves_whole_through_a_menu() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("data/minecraft/loot_table")).unwrap();
+        std::fs::write(
+            root.path().join("items.json"),
+            r#"{"minecraft:stick": {"minecraft:max_stack_size": 64},
+                "minecraft:stone": {"minecraft:max_stack_size": 64}}"#,
+        )
+        .unwrap();
+        let defaults = sunrise_world::item_defaults::read(root.path()).unwrap();
+        let mut items = Items::catalog(root.path(), &PackOverlay::NONE, &defaults).unwrap();
+        std::sync::Arc::make_mut(&mut items.items)
+            .get_mut("minecraft:stick")
+            .unwrap()
+            .max_stack = 500;
+        bare_env(|env| {
+            let env = &Env {
+                items: &items,
+                ..*env
+            };
+            let count = |menu: &Menu, slot: usize| menu.slot(slot).map(|s| s.count);
+            for (kind, hotbar) in [(Kind::Chest(3), 54), (mod_menu(), 31)] {
+                let mut menu = Menu::new(kind);
+                menu.set_slot(env, 0, stack("stick", 300));
+                menu.set_slot(env, hotbar, stack("stick", 450));
+                menu.click(env, hotbar as i32, 0, Input::QuickMove).unwrap();
+                assert_eq!((count(&menu, 0), count(&menu, 1)), (Some(500), Some(250)));
+                assert_eq!(count(&menu, hotbar), None);
+                menu.click(env, 0, 0, Input::Pickup).unwrap();
+                assert_eq!(menu.carried.as_ref().map(|s| s.count), Some(500));
+                menu.click(env, 1, 0, Input::Pickup).unwrap();
+                assert_eq!(count(&menu, 1), Some(500));
+                assert_eq!(menu.carried.take().map(|s| s.count), Some(250));
+
+                menu.set_slot(env, 2, stack("stone", 60));
+                menu.set_slot(env, hotbar, stack("stone", 64));
+                menu.click(env, hotbar as i32, 0, Input::QuickMove).unwrap();
+                assert_eq!((count(&menu, 2), count(&menu, 0)), (Some(64), Some(60)));
+            }
         });
     }
 
@@ -5238,6 +5292,7 @@ pub(crate) mod tests {
     }
 
     mod crafted_stat_tests;
+    mod mod_container_tests;
     mod mod_grid_tests;
     mod server_stonecutter_tests;
 

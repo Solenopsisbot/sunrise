@@ -1528,34 +1528,25 @@ fn armor_stand_render_state(
         pose: mod_api::Pose::Standing,
         bed_orientation: None,
     };
-    mod_api::__private::built::EntityRenderState {
-        id: wire,
-        partial,
-        age: game_time as f32 + partial,
-        yaw: body_rot,
-        pitch: pose.pitch,
-        position: at,
-        size: if a.small {
-            [0.25, 0.9875]
-        } else {
-            [0.5, 1.975]
-        },
-        eye_height: if a.small { 0.8875 } else { 1.775 },
-        distance_to_camera_sq: (glam::DVec3::from_array(at) - camera).length_squared(),
-        living: Some(living.into()),
-        tnt_fuse: None,
-        orb_value: None,
-        painting: None,
-        item_frame: None,
-        attachments: None,
-        equipment: super::native_mob_draw::extract_worn_equipment([
+    mod_api::EntityRenderStateBuilder::new(wire, partial, at, camera.to_array())
+        .age(game_time as f32 + partial)
+        .rotation(body_rot, pose.pitch)
+        .size(
+            if a.small {
+                [0.25, 0.9875]
+            } else {
+                [0.5, 1.975]
+            },
+            if a.small { 0.8875 } else { 1.775 },
+        )
+        .payload(mod_api::EntityRenderPayload::Living(living.into()))
+        .equipment(super::native_mob_draw::extract_worn_equipment([
             a.equipment[5].as_ref(),
             a.equipment[4].as_ref(),
             a.equipment[3].as_ref(),
             a.equipment[2].as_ref(),
-        ]),
-    }
-    .into()
+        ]))
+        .build()
 }
 
 #[cfg(test)]

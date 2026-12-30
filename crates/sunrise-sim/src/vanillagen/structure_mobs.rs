@@ -692,7 +692,9 @@ mod tests {
             let unbound = unbound.get("components").unwrap();
             assert!(unbound.get("!minecraft:food").is_some());
             assert_eq!(unbound.get("minecraft:damage"), Some(&Tag::Int(0)));
-            villager::ext_mut(&mut villager).inventory.push(patched);
+            villager::ext_mut(&mut villager)
+                .inventory
+                .set(0, Some(patched));
             let mut tool = ItemStack::new("minecraft:diamond_pickaxe", 1);
             tool.damage = 12;
             villager.extra.trade = Some(Box::new(Trader {

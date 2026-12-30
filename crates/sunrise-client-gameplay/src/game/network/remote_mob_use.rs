@@ -87,15 +87,40 @@ fn pet_client_outcome(
     }
 }
 
+/// What `Player.interactOn` answered on a mob: its own `Mob.interact` result, or SUCCESS from the stack's own equip-on-interact.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MobAnswer {
+    Equip,
+    Mob(mod_api::InteractionResult),
+}
+impl MobAnswer {
+    pub fn result(self) -> mod_api::InteractionResult {
+        match self {
+            Self::Equip => mod_api::InteractionResult::Success,
+            Self::Mob(result) => result,
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MobItemEffect {
+    None,
+    UsePlayerItem,
+    Consume,
+}
+#[derive(Clone, Copy)]
+enum MobInteraction {
+    Taken,
+    Explicit(mod_api::InteractionResult, MobItemEffect),
+}
+
 impl ClientGame<'_> {
-    /// Whether mob `i` takes a right click with `hand`'s item on this
-    /// client (`Mob.interact`'s result consumes the action).
+    /// What takes a right click on mob `key` with `hand`'s item on this client, if anything does.
     pub fn remote_mob_takes(
         &mut self,
         lp: &mut crate::game::ClientTurn,
         key: EntityKey,
         hand: Hand,
-    ) -> bool {
+    ) -> Option<MobAnswer> {
         self.remote_mob_answers(lp, key, hand, true)
     }
 
@@ -107,7 +132,7 @@ impl ClientGame<'_> {
         key: EntityKey,
         hand: Hand,
     ) -> bool {
-        self.remote_mob_answers(lp, key, hand, false)
+        self.remote_mob_answers(lp, key, hand, false).is_some()
     }
 
     fn remote_mob_answers(
@@ -116,18 +141,61 @@ impl ClientGame<'_> {
         key: EntityKey,
         hand: Hand,
         act: bool,
-    ) -> bool {
-        let Some((m, synced)) = lp
+    ) -> Option<MobAnswer> {
+        if let Some(interaction) = self.remote_mob_interaction(lp, key, hand, act) {
+            let (result, effect) = match interaction {
+                MobInteraction::Taken => {
+                    let result = if self.remote_mob_swings(lp, key, hand) {
+                        mod_api::InteractionResult::Success
+                    } else {
+                        mod_api::InteractionResult::Consume
+                    };
+                    (result, MobItemEffect::None)
+                }
+                MobInteraction::Explicit(result, effect) => (result, effect),
+            };
+            if act && effect != MobItemEffect::None {
+                let stack = match hand {
+                    Hand::Main => self
+                        .common
+                        .stack_in(&lp.common, lp.common.pl.selected)
+                        .cloned(),
+                    Hand::Off => lp.common.pl.offhand.clone(),
+                };
+                if let Some(stack) = stack {
+                    self.with_hand(lp, hand, |game, lp| match effect {
+                        MobItemEffect::UsePlayerItem => game.client_use_player_item(lp, &stack),
+                        MobItemEffect::Consume => {
+                            if !lp.common.pl.creative {
+                                game.consume_held(lp);
+                            }
+                        }
+                        MobItemEffect::None => {}
+                    });
+                }
+            }
+            return Some(MobAnswer::Mob(result));
+        }
+        self.equips_on_interact(lp, key, hand)
+            .then_some(MobAnswer::Equip)
+    }
+
+    fn remote_mob_interaction(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+        key: EntityKey,
+        hand: Hand,
+        act: bool,
+    ) -> Option<MobInteraction> {
+        let (m, synced) = lp
             .common
             .lv
             .bodies
             .mobs
             .get(key)
             .zip(mob_synced_ref(&self.client.replica_store, key))
-            .filter(|(_, synced)| synced.alive())
-        else {
-            return false;
-        };
+            .filter(|(_, synced)| synced.alive())?;
+        let mut explicit = None;
         let (age_locked, health) = (synced.age_locked(), synced.health());
         let sheared = synced.species().and_then(|s| s.sheared()) == Some(true);
         let stack = match hand {
@@ -138,13 +206,13 @@ impl ClientGame<'_> {
         let shears = stack.is_some_and(|s| self.stack_shears(lp, s, ability::SHEARS_HARVEST));
         let baby = m.is_baby();
         if important_interaction(m, stack) {
-            return true;
+            return Some(MobInteraction::Taken);
         }
         // Armadillo.mobInteract: a rolled-up armadillo fails before
         // AgeableMob/Animal.mobInteract, so food and age lock are not taken.
         // A brush still reaches brushOffScute below.
         if m.species() == Species::Armadillo && armadillo::client_rejects_food(m, item) {
-            return false;
+            return None;
         }
         // Panda.mobInteract: a scared panda passes and one lying on its back
         // takes any item (it gets up on the server). Its bamboo is taken on a
@@ -152,22 +220,25 @@ impl ClientGame<'_> {
         // need a ServerLevel, so the click passes to the item.
         if m.species() == Species::Panda {
             if panda::scared(m) {
-                return false;
+                return None;
             }
             if panda::is_on_back(m) {
-                return true;
+                return Some(MobInteraction::Taken);
             }
             if m.kind.food.iter().any(|f| f.as_str() == item) {
-                return baby && !age_locked;
+                return (baby && !age_locked).then_some(MobInteraction::Taken);
             }
         }
         // AgeableMob.mobInteract: a golden dandelion on a baby that can be age
         // locked is SUCCESS on a client too (the server sets the lock).
         if self.age_lock_takes(m, item) {
-            return true;
+            return Some(MobInteraction::Taken);
         }
         if matches!(m.species(), Species::Wolf | Species::Cat) {
-            return self.remote_pet_interaction(m, synced, stack).is_some();
+            return self
+                .remote_pet_interaction(m, synced, stack)
+                .is_some()
+                .then_some(MobInteraction::Taken);
         }
         // Animal.mobInteract: its food is CONSUME on a client. A nautilus
         // overrides mobInteract, and an untamed one only takes its taming
@@ -176,10 +247,10 @@ impl ClientGame<'_> {
             && !matches!(m.species(), Species::Nautilus | Species::ZombieNautilus)
             && m.kind.food.iter().any(|f| f.as_str() == item)
         {
-            return true;
+            return Some(MobInteraction::Taken);
         }
         let sneaking = self.held_mapping(Action::Sneak);
-        match m.species() {
+        let taken = match m.species() {
             // Villager.mobInteract: trading, or a baby's head shake. A sleeping
             // villager falls back to super.mobInteract, which passes.
             Species::Villager => item != "minecraft:villager_spawn_egg" && !villager::sleeping(m),
@@ -206,8 +277,18 @@ impl ClientGame<'_> {
             }
             // HappyGhast.mobInteract: a harnessed adult is ridden.
             Species::HappyGhast => !baby && m.extra.body_id().is_some(),
-            // TamableAnimal parrot on a client: CONSUME/SUCCESS once tame.
-            Species::Parrot => m.extra.tame,
+            // TamableAnimal parrot on a client: CONSUME/SUCCESS once tame; poisonous food answers SUCCESS and consumes one.
+            Species::Parrot => {
+                if self.parrot_poisonous(item) {
+                    explicit = Some(MobInteraction::Explicit(
+                        mod_api::InteractionResult::Success,
+                        MobItemEffect::UsePlayerItem,
+                    ));
+                    true
+                } else {
+                    m.extra.tame
+                }
+            }
             // Allay.mobInteract: gives an item or takes it back.
             Species::Allay if !act => self.allay_would_take(lp, key, hand, stack.cloned()),
             Species::Allay => self.predict_allay_interaction(lp, key, hand, stack.cloned()),
@@ -260,14 +341,46 @@ impl ClientGame<'_> {
             | Species::TropicalFish
             | Species::Pufferfish
             | Species::Axolotl => item == "minecraft:water_bucket",
-            // SulfurCube.mobInteract ends in Bucketable.bucketMobPickup, which
-            // also runs on a client: an empty bucket on an unprimed adult
-            // (its swallowable items and shears are answered before that).
+            // SulfurCube.mobInteract answers swallowable items, shears and priming before the bucket.
             Species::SulfurCube => {
-                item == "minecraft:bucket"
-                    && !baby
-                    && !sunrise_sim::mobs::sulfur_cube::primed(m)
-                    && !sunrise_sim::mobs::sulfur_cube::swallowable(m, item)
+                let swallowable = self.sulfur_cube_swallowable(item);
+                if baby {
+                    self.sulfur_cube_food(item) && sunrise_sim::mobs::ai::can_age_up(m, synced)
+                } else if sunrise_sim::mobs::sulfur_cube::primed(m) {
+                    false
+                } else if sunrise_sim::mobs::sulfur_cube::archetype(m)
+                    .is_some_and(|a| a.explosion.is_some())
+                    && matches!(item, "minecraft:flint_and_steel" | "minecraft:fire_charge")
+                {
+                    explicit = Some(MobInteraction::Explicit(
+                        mod_api::InteractionResult::SuccessServer,
+                        if item == "minecraft:fire_charge" {
+                            MobItemEffect::Consume
+                        } else {
+                            MobItemEffect::None
+                        },
+                    ));
+                    true
+                } else if item == "minecraft:shears" && sunrise_sim::mobs::sulfur_cube::has_body(m)
+                {
+                    explicit = Some(MobInteraction::Explicit(
+                        mod_api::InteractionResult::Success,
+                        MobItemEffect::None,
+                    ));
+                    true
+                } else if swallowable {
+                    if m.extra.body_id() == Some(item) {
+                        false
+                    } else {
+                        explicit = Some(MobInteraction::Explicit(
+                            mod_api::InteractionResult::SuccessServer,
+                            MobItemEffect::Consume,
+                        ));
+                        true
+                    }
+                } else {
+                    item == "minecraft:bucket"
+                }
             }
             // Tadpole.mobInteract: frog food (not while age locked), else the bucket.
             Species::Tadpole => {
@@ -304,7 +417,71 @@ impl ClientGame<'_> {
                         || !m.extra.off_hand_id().is_some_and(|o| self.piglin_loved(o)))
             }
             _ => false,
+        };
+        if let Some(outcome) = explicit {
+            return Some(outcome);
         }
+        taken.then_some(MobInteraction::Taken)
+    }
+    fn equip_on_interact_result(
+        &self,
+        stack: Option<&ItemStack>,
+        m: &Mob,
+        synced: MobSyncedRef<'_>,
+    ) -> bool {
+        use sunrise_sim::mobs::equipment_slot::{Slot, mob_equippable_in_slot, mob_slot_item};
+        let Some(equippable) = stack
+            .and_then(|s| sunrise_sim::mobs::equip::equippable(self.items(), s))
+            .filter(|e| e.equip_on_interact)
+        else {
+            return false;
+        };
+        let Some(slot) = Slot::from_name(equippable.slot) else {
+            return false;
+        };
+        let item = stack.map_or("", |s| &*s.item);
+        synced.alive()
+            && mob_equippable_in_slot(
+                m,
+                synced,
+                slot,
+                item,
+                equippable.allows(m.kind.id.as_str()),
+                self.items(),
+            )
+            && mob_slot_item(m, slot).is_none()
+    }
+    fn equips_on_interact(&self, lp: &crate::game::ClientTurn, key: EntityKey, hand: Hand) -> bool {
+        let Some((m, synced)) = lp
+            .common
+            .lv
+            .bodies
+            .mobs
+            .get(key)
+            .zip(mob_synced_ref(&self.client.replica_store, key))
+        else {
+            return false;
+        };
+        let stack = match hand {
+            Hand::Main => self.common.stack_in(&lp.common, lp.common.pl.selected),
+            Hand::Off => lp.common.pl.offhand.as_ref(),
+        };
+        self.equip_on_interact_result(stack, m, synced)
+    }
+    fn parrot_poisonous(&self, item: &str) -> bool {
+        self.items()
+            .item_tags
+            .get("minecraft:parrot_poisonous_food")
+            .is_some_and(|tag| tag.contains(item))
+    }
+    fn sulfur_cube_swallowable(&self, item: &str) -> bool {
+        sunrise_sim::mobs::sulfur_cube::swallowable_in(self.items(), item)
+    }
+    fn sulfur_cube_food(&self, item: &str) -> bool {
+        self.items()
+            .item_tags
+            .get("minecraft:sulfur_cube_food")
+            .is_some_and(|tag| tag.contains(item))
     }
     /// Whether that answer is `InteractionResult.SUCCESS`, the only result that
     /// swings the hand: `CONSUME` ends the click without one. An adult animal's
@@ -452,6 +629,10 @@ impl ClientGame<'_> {
 }
 
 use sunrise_gameplay_common::game::tables::GameItems as _;
+
+use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
+
+use sunrise_gameplay_common::game::item_use_stacks::ItemUseStacksGameExt1 as _;
 
 use sunrise_gameplay_common::game::creatures::ModGameExt1 as _;
 

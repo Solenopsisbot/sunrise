@@ -1,0 +1,10 @@
+# PlayerRef::place_item_back: slot packets, overflow, transactions and refusals.
+sunrise-gameplay game::server_side::native_place_item_back_tests::a_guest_is_sent_each_filled_slot_only_when_asked lib daily resources
+sunrise-gameplay game::server_side::native_place_item_back_tests::a_guest_killed_in_the_transaction_still_tosses_the_overflow lib daily child-process
+sunrise-gameplay game::server_side::native_place_item_back_tests::a_suspended_guest_killed_in_the_transaction_still_tosses_the_overflow lib daily child-process
+sunrise-gameplay game::server_side::native_place_item_back_tests::each_refusal_places_nothing lib daily resources
+sunrise-gameplay game::server_side::native_place_item_back_tests::overflow_drops_in_the_players_own_level lib daily resources
+sunrise-gameplay game::server_side::native_place_item_back_tests::overflow_is_an_ordinary_drop lib daily resources
+sunrise-gameplay game::server_side::native_place_item_back_tests::packets_and_the_drop_wait_for_the_outermost_commit lib daily resources
+sunrise-gameplay game::server_side::native_place_item_back_tests::the_local_host_killed_in_the_transaction_still_tosses_the_overflow lib daily child-process
+sunrise-gameplay game::server_side::native_place_item_back_tests::the_local_host_places_and_drops lib daily resources

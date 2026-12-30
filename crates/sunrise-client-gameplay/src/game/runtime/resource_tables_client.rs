@@ -158,6 +158,53 @@ impl UiResources {
     ) -> Result<Self> {
         Self::load_with_limit(root, vanilla, sunrise_client::hud::MAX_ATLAS_SIZE)
     }
+    /// The game's own light texture shaders, `core/screenquad` and `core/lightmap`.
+    #[cfg(test)]
+    pub const GAME_LIGHTMAP: [&str; 2] = [
+        "assets/minecraft/shaders/core/screenquad.vsh",
+        "assets/minecraft/shaders/core/lightmap.fsh",
+    ];
+    /// [`Self::load`] of a made-up `pack` stacked as the game stacks packs: over the game's own
+    /// lightmap pair from its resources at `game` where `pack` replaces neither file, since a
+    /// game's renderer needs a lightmap shader. The vanilla folder the atlas tells the pack's
+    /// shaders from holds that pair alone, so the pack's other core shaders load as with none.
+    #[cfg(test)]
+    pub fn load_over_game_lightmap(
+        pack: &sunrise_assets::resource_source::ResourceSource,
+        game: &Path,
+    ) -> Result<Self> {
+        use sunrise_assets::resource_source::{Resource, ResourceSource};
+        let game = ResourceSource::directory(game.into());
+        let vanilla = std::env::temp_dir().join(format!(
+            "sunrise-game-lightmap-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        for name in Self::GAME_LIGHTMAP {
+            let bytes = game
+                .read(name)
+                .unwrap_or_else(|e| panic!("the game's {name}: {e}"));
+            let path = vanilla.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let own = Self::GAME_LIGHTMAP
+            .into_iter()
+            .filter(|name| !pack.contains(name))
+            .map(|name| {
+                (
+                    name.to_owned(),
+                    Resource::file(game.clone(), name.to_owned()),
+                )
+            })
+            .collect();
+        let loaded = Self::load(&pack.extended(own), &vanilla);
+        let _ = std::fs::remove_dir_all(&vanilla);
+        loaded
+    }
     /// Build the title resources within the supplied device texture dimension.
     pub fn load_with_limit(
         root: &sunrise_assets::resource_source::ResourceSource,
@@ -242,12 +289,13 @@ pub(in crate::game) fn load_animate_tables(
     root: &Path,
     registry: &sunrise_world::registry::BlockRegistry,
     biomes: &Biomes,
+    block_tags: &std::collections::BTreeMap<String, Vec<String>>,
 ) -> Result<(
     sunrise_client::animate_tick::AnimateTables,
     sunrise_client::fog::FogTables,
 )> {
     let _step = startup::step("rest.animate_fog");
-    let animate = sunrise_client::animate_tick::AnimateTables::load(root, registry)?;
+    let animate = sunrise_client::animate_tick::AnimateTables::load(root, registry, block_tags)?;
     Ok((animate, sunrise_client::fog::FogTables::load(root, biomes)))
 }
 

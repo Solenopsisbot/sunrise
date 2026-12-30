@@ -170,6 +170,48 @@ mod blocked_hit_use_tests {
             assert_eq!(lp.common.pl.stats.get("used", "minecraft:shield"), 2);
         });
     }
+
+    /// `ServerPlayer.onEquippedItemBroken` is the only award of `minecraft:broken`.
+    #[test]
+    #[ignore = "daily"]
+    fn a_shield_broken_by_a_block_counts_as_broken_once() {
+        let mut game_resources = None;
+        let mut fixture = server_game(&mut game_resources);
+        let game = fixture.game_mut();
+        game.with_turn(|game, lp| {
+            game.build_registries();
+            let mut shield = ItemStack::new("minecraft:shield", 1);
+            shield.damage = game.items().get(&shield.item).unwrap().max_damage - 1;
+            lp.common.pl.offhand = Some(shield);
+            lp.common.pl.using = Some((OFFHAND_SLOT, 0));
+            assert_eq!(lp.common.pl.stats.get("broken", "minecraft:shield"), 0);
+            game.after_block(
+                lp,
+                BlockOutcome {
+                    blocking_item_used: true,
+                    hurt: false,
+                    blocked: 5.0,
+                    shield_damage: 1,
+                    fully_blocked: true,
+                    sound: false,
+                    knockback: false,
+                    canceled: false,
+                    dealt: 0.0,
+                },
+                (None, false),
+                HurtSource {
+                    damage_type: "minecraft:mob_attack",
+                    causing: 1,
+                    direct: 1,
+                    position: None,
+                    direct_type: None,
+                },
+                &sunrise_sim::health::NO_ATTACK,
+            );
+            assert!(lp.common.pl.offhand.is_none());
+            assert_eq!(lp.common.pl.stats.get("broken", "minecraft:shield"), 1);
+        });
+    }
 }
 
 #[cfg(test)]

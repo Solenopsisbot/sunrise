@@ -37,6 +37,7 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         for s in &mut chunk.sections {
             Arc::make_mut(s).compact();
         }
+        self.settle_decoded_songs(&mut chunk.block_entities);
         self.load_disk_entities(&mut chunk);
         Some(chunk)
     }
@@ -190,7 +191,9 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         &self,
         entries: &[(&sunrise_level::chunk_streamer::Proto, &[([i32; 3], u32)])],
     ) -> Vec<((i32, i32, i32), crate::chunk::block_entity::BlockEntity)> {
-        self.inner.final_block_entities(entries)
+        let mut made = self.inner.final_block_entities(entries);
+        self.settle_decoded_songs(&mut made);
+        made
     }
     fn decorate(
         &self,
@@ -209,6 +212,7 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
     }
     fn finish(&self, proto: sunrise_level::chunk_streamer::Proto) -> Chunk {
         let mut chunk = self.inner.finish(proto);
+        self.settle_decoded_songs(&mut chunk.block_entities);
         // EntityStorage is independent of terrain: a newly generated column
         // can already have a saved entity section.
         self.load_disk_entities(&mut chunk);
@@ -217,6 +221,24 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
 }
 
 impl<G> Persistent<G> {
+    /// `JukeboxBlockEntity.loadAdditional` sets no finished song, so none decoded from saved data is ever published.
+    fn settle_decoded_songs(
+        &self,
+        decoded: &mut [((i32, i32, i32), crate::chunk::block_entity::BlockEntity)],
+    ) {
+        use crate::chunk::block_entity::BlockEntity;
+        for (pos, entity) in decoded {
+            if !matches!(entity, BlockEntity::Jukebox(j) if j.song_clock_present) {
+                continue;
+            }
+            match self.save.items_for_save() {
+                Ok(items) => settle_loaded_song(entity, None, items),
+                Err(_) => log::warn!(
+                    "Sunrise: jukebox at {pos:?} keeps its saved song clock unchecked: no item catalog is loaded"
+                ),
+            }
+        }
+    }
     /// The column's saved entity roots and the generation they were read at; a failed read leaves none.
     fn load_disk_entities(&self, chunk: &mut Chunk) {
         (chunk.disk_entities_gen, chunk.disk_entities) = self

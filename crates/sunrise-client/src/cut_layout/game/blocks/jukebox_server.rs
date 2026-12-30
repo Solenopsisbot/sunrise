@@ -228,7 +228,6 @@ pub(crate) mod jukebox_component_tests {
                 ticks: 0,
                 song_clock_present: true,
                 playing: true,
-                loaded_clock: false,
             }),
         );
         jukebox_signals(

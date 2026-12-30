@@ -242,10 +242,12 @@ pub(crate) mod registered_slot_source_preservation_tests {
             directory.path().join("slot-source-player-this-world"),
         );
         let game = fixture.game_mut();
-        game.with_turn(|game, lp| {lp.common.pl.player.set_live(sunrise_sim::motion::PlayerMotion::new(
+        game.with_turn(|game, lp| {
+        let body = sunrise_sim::motion::PlayerMotion::new(
             game.motion,
             sunrise_core::geometry::Vec3::new(0.5, 101.0, 0.5),
-        ));
+        );
+        game.hold_console_body(lp, Box::new(body));
         assert!(game.server.command_source.is_none());
         assert!(game.run_command(
             lp, r#"item replace entity @s {type:"slot_range",source:"this",slots:"weapon.mainhand"} with minecraft:stone"#

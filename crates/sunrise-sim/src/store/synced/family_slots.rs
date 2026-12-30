@@ -1,9 +1,9 @@
 use super::super::classes_generated::{
     AbstractArrowSlots, AbstractBoatSlots, AbstractChestedHorseSlots, AbstractCubeMobSlots,
-    AbstractFishSlots, AbstractHorseSlots, AbstractMinecartSlots, AbstractNautilusSlots,
-    AbstractPiglinSlots, AbstractVillagerSlots, AgeableMobSlots, AllaySlots, ArmadilloSlots,
-    ArmorStandSlots, ArmorStandSyncedSlots, ArrowSlots, AvatarSlots, AxolotlSlots, BatSlots,
-    BeeSlots, BlazeSlots, BlockDisplaySlots, BoatSyncedSlots, BoggedSlots, CamelSlots,
+    AbstractFishSlots, AbstractHorseSlots, AbstractMinecartC, AbstractMinecartSlots,
+    AbstractNautilusSlots, AbstractPiglinSlots, AbstractVillagerSlots, AgeableMobSlots, AllaySlots,
+    ArmadilloSlots, ArmorStandSlots, ArmorStandSyncedSlots, ArrowSlots, AvatarSlots, AxolotlSlots,
+    BatSlots, BeeSlots, BlazeSlots, BlockDisplaySlots, BoatSyncedSlots, BoggedSlots, CamelSlots,
     CartBaseSyncedSlots, CatSlots, ChickenSlots, CopperGolemSlots, CowSlots, CreakingSlots,
     CreeperSlots, CushionSlots, CushionSyncedSlots, DolphinSlots, EndCrystalSlots,
     EndCrystalSyncedSlots, EndermanSlots, ExperienceOrbSlots, ExperienceOrbSyncedSlots,
@@ -3079,6 +3079,8 @@ pub enum MinecartExtraSlots {
 pub struct MinecartBody {
     synced: CartBaseSyncedSlots,
     extra: MinecartExtraSlots,
+    /// What `defineSynchedData` gave `DATA_ID_DISPLAY_OFFSET`: `getDefaultDisplayOffset`.
+    default_display_offset: i32,
     pub latch_flags: u32,
 }
 
@@ -3121,6 +3123,7 @@ impl MinecartBody {
                 },
             },
             extra,
+            default_display_offset: display_offset,
             latch_flags: 0,
         }
     }
@@ -3204,6 +3207,12 @@ impl MinecartBody {
         self
     }
 
+    /// The body of a class whose `getDefaultDisplayOffset` is `offset`.
+    pub fn with_default_display_offset(mut self, offset: i32) -> Self {
+        self.default_display_offset = offset;
+        self.with_display_offset(offset)
+    }
+
     pub fn with_fuel(mut self, fuel: bool) -> Self {
         if let MinecartExtraSlots::Furnace(slots) = &mut self.extra {
             slots.data_id_fuel = fuel;
@@ -3273,8 +3282,9 @@ impl MinecartBody {
         self.read_plain(index)
     }
 
-    pub fn is_default_identified(&self, _index: u8) -> Option<bool> {
-        None
+    pub fn is_default_identified(&self, index: u8) -> Option<bool> {
+        (index == AbstractMinecartC::DATA_ID_DISPLAY_OFFSET.index())
+            .then(|| self.display_offset() == self.default_display_offset)
     }
 }
 

@@ -16,18 +16,15 @@
 //!
 //! ## Input tolerances
 //!
-//! These are compatibility decisions, not an oversight: clients in the wild send them, and
-//! tightening any of them would change the wire, so it is a protocol decision rather than a
-//! refactor. Pinned by the tests in `tests/wire_contract.rs`.
+//! Request envelopes are checked before dispatch: `jsonrpc` must be `"2.0"`, `method` must be
+//! a string, a present `id` must be a string or integer, and present `params` must be an object.
+//! Malformed envelopes receive `-32600`; they never reach an application tool callback. Missing
+//! `params` becomes `{}`. A well-formed message without an `id` is a notification and gets no
+//! response. JSON-RPC batches are silently ignored.
 //!
-//! - `jsonrpc` is ignored: a request is served whether the field is missing or invalid.
-//! - `id` is only rejected when it is `null`. Any other JSON value (string, boolean, object,
-//!   array, float) is echoed back unchanged.
-//! - A message that is not an object (array, string, number) has no accessible `id`, so it is
-//!   treated as a notification and gets no reply. JSON-RPC batches are silently ignored.
-//! - A response object (`{"jsonrpc":"2.0","id":1,"result":...}`) is not recognised as such:
-//!   its `id` makes it a request, and the absent method yields `-32601`.
-//! - Missing `params` becomes `{}`; a non-object `params` is passed to the application as-is.
+//! The remaining input compatibility decisions are pinned by the tests in
+//! `tests/wire_contract.rs`.
+//!
 //! - Client capabilities are checked for presence only: `null`, `0` and `"x"` all pass.
 //! - `initialize` and `server/discover` bypass the version check: `initialize` answers legacy
 //!   even when `_meta` names the modern revision, and `discover` answers even for a version we
@@ -187,9 +184,10 @@ impl<'a> Server<'a> {
     /// [`Server::serve`], on injected streams.
     ///
     /// Input accepts LF and CRLF. Each reply is compact JSON followed by exactly one LF and
-    /// is flushed before the next request is handled. Blank lines and notifications produce
-    /// no output. A malformed JSON line produces a `-32700` reply with a null ID, then the
-    /// loop continues. A read error (including invalid UTF-8) ends the loop without a reply.
+    /// is flushed before the next request is handled. Blank lines, batches and valid
+    /// notifications produce no output. A malformed JSON line produces a `-32700` reply with a
+    /// null ID; a malformed request envelope produces a `-32600` reply. The loop then continues.
+    /// A read error (including invalid UTF-8) ends the loop without a reply.
     ///
     /// # Errors
     ///
@@ -216,9 +214,11 @@ impl<'a> Server<'a> {
         Ok(())
     }
 
-    /// Handle one JSON message, returning its reply as a value, or `None` for a notification.
+    /// Handle one JSON message, returning its reply as a value, or `None` for a notification or
+    /// unsupported batch.
     ///
-    /// Malformed JSON produces a `-32700` parse error with a null ID.
+    /// Malformed JSON produces a `-32700` parse error with a null ID. A malformed request
+    /// envelope produces a `-32600` invalid-request error.
     pub fn handle_line<F>(&self, line: &str, app: &mut F) -> Option<Value>
     where
         F: FnMut(&str, &Value) -> Result<Value, (i64, String)>,
@@ -233,9 +233,42 @@ impl<'a> Server<'a> {
     where
         F: FnMut(&str, &Value) -> Result<Value, (i64, String)>,
     {
-        // A request has an id, a notification has none and gets no reply.
-        let id = match message.get(wire::KEY_ID) {
+        // Batches are not supported by this one-message-per-line server.
+        if message.is_array() {
+            return None;
+        }
+        let Some(object) = message.as_object() else {
+            return Some(invalid_request(message, "A request must be a JSON object"));
+        };
+
+        if object.get(wire::KEY_JSONRPC).and_then(Value::as_str) != Some(wire::PROTOCOL_JSONRPC) {
+            return Some(invalid_request(
+                message,
+                "The jsonrpc field must be \"2.0\"",
+            ));
+        }
+
+        let Some(method) = object.get(wire::KEY_METHOD).and_then(Value::as_str) else {
+            return Some(invalid_request(
+                message,
+                "The method field must be a string",
+            ));
+        };
+
+        if object
+            .get(wire::KEY_PARAMS)
+            .is_some_and(|params| !params.is_object())
+        {
+            return Some(invalid_request(
+                message,
+                "The params field must be an object",
+            ));
+        }
+
+        // A request has a valid id, while a well-formed notification has none and gets no reply.
+        let id = match object.get(wire::KEY_ID) {
             None => return None,
+            Some(id) if valid_id(id) => id.clone(),
             Some(Value::Null) => {
                 return Some(error(
                     Value::Null,
@@ -244,13 +277,15 @@ impl<'a> Server<'a> {
                     None,
                 ));
             }
-            Some(id) => id.clone(),
+            Some(_) => {
+                return Some(invalid_request(
+                    message,
+                    "A request's id must be a string or an integer",
+                ));
+            }
         };
-        let method = message
-            .get(wire::KEY_METHOD)
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let params = message
+
+        let params = object
             .get(wire::KEY_PARAMS)
             .cloned()
             .unwrap_or_else(|| json!({}));
@@ -378,6 +413,21 @@ impl<'a> Server<'a> {
     fn capabilities(&self) -> Value {
         json!({ (wire::KEY_TOOLS): {} })
     }
+}
+
+/// Whether an id has a JSON-RPC 2.0 request-id type: string or integral number.
+fn valid_id(id: &Value) -> bool {
+    id.is_string() || id.as_i64().is_some() || id.as_u64().is_some()
+}
+
+/// A malformed request echoes a usable id; otherwise its response id is null.
+fn invalid_request(message: &Value, reason: &str) -> Value {
+    let id = message
+        .get(wire::KEY_ID)
+        .filter(|id| valid_id(id))
+        .cloned()
+        .unwrap_or(Value::Null);
+    error(id, wire::INVALID_REQUEST, reason.to_owned(), None)
 }
 
 /// A header of the request's `params`, whatever its type.

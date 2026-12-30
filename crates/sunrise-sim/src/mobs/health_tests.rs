@@ -406,3 +406,32 @@ fn resolve_damage_kind_maps_builtins_and_rejects_unknown_without_catalog() {
     );
     assert_eq!(resolve_damage_kind(None, "mod:unknown"), None);
 }
+
+#[test]
+fn only_a_successful_hit_replaces_the_direct_entity_without_listeners() {
+    use crate::mobs::{Damage, DamageKind, TestMob};
+    let mut level = TestLevel::new(0);
+    let mut mob = TestMob::new(
+        9202,
+        crate::mobs::sensor_scan_tests::kind(),
+        Default::default(),
+        0.0,
+    );
+    let attack = Attack {
+        projectile: Some(72),
+        ..Default::default()
+    };
+    assert!(mob.damage(
+        &mut level.level().attacked_by(&attack),
+        2.0,
+        Damage::of(DamageKind::Arrow)
+    ));
+    let committed = mob.last_damage.unwrap();
+    assert_eq!(committed.source.unwrap().direct, 72);
+    assert!(mob.accepted_hit.is_none());
+    assert!(!mob.damage(&mut level.level(), 1.0, Damage::fall()));
+    assert_eq!(mob.last_damage, Some(committed));
+    mob.invulnerable = 0;
+    assert!(mob.damage(&mut level.level(), 1.0, Damage::fall()));
+    assert_eq!(mob.last_damage.unwrap().source.unwrap().direct, 0);
+}

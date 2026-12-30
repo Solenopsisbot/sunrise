@@ -1,0 +1,2 @@
+# PACKAGE TEST TARGET daily REASON; exact logical libtest identities, sorted.
+sunrise-client-gameplay game::client_side::viewed_worlds::switch::level_random_tests::each_client_level_starts_its_own_level_random lib daily resources

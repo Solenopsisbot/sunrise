@@ -44,7 +44,7 @@ pub fn builtin_registries(root: &std::path::Path) -> Option<Arc<Builtin>> {
     if let Some((_, builtin)) = cache.iter().find(|(cached, _)| cached == root) {
         return Some(builtin.clone());
     }
-    let builtin = Arc::new(sunrise_sim::lan::data::with_custom_stats(
+    let builtin = Arc::new(sunrise_sim::lan::data::with_declared_builtin_entries(
         Builtin::find(root).and_then(|p| Builtin::load(&p).ok())?,
     ));
     cache.push((root.to_owned(), builtin.clone()));

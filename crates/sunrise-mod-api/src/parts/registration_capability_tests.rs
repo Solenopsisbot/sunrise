@@ -462,7 +462,7 @@ mod tests {
                         crate::ModContainerInsertRule::Any,
                     ],
                     menu: None,
-                    items_path: Vec::new(),
+                    ..Default::default()
                 },
             ),
         ];
@@ -574,7 +574,7 @@ mod tests {
                 outputs: vec![255],
                 insert_rules: Vec::new(),
                 menu: None,
-                items_path: Vec::new(),
+                ..Default::default()
             },
         );
         let tank = (&mut registrar as &mut dyn Registrar).block_key("bad_storage:valid_tank");

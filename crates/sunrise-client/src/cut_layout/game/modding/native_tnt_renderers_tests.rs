@@ -433,8 +433,8 @@ fn a_registered_tnt_draws_its_renderer_in_place_of_the_cube() {
                 assert_eq!(state.age, 6.5);
                 assert_eq!(state.yaw, 90.0);
                 assert_eq!(state.pitch, -10.0);
-                assert_eq!(state.living, None);
-                assert_eq!(state.tnt_fuse, Some(80.5));
+                assert_eq!(state.living(), None);
+                assert_eq!(state.tnt_fuse(), Some(80.5));
             });
         },
     );

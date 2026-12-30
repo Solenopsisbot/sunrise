@@ -8,6 +8,9 @@ const GOOD_RECIPE: &str = r#"{"type":"minecraft:crafting_shapeless","ingredients
 const UNKNOWN_RESULT: &str = r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:stone"],"result":{"id":"refused_test:no_such_item"}}"#;
 const MISSING_CRITERION: &str =
     r#"{"criteria":{"a":{"trigger":"minecraft:tick"}},"requirements":[["ghost"]]}"#;
+const MISSING_RECIPE: &str = r#"{"criteria":{"a":{"trigger":"crafter_recipe_crafted","conditions":{"recipes":"refused_test:none"}}}}"#;
+const MISSING_LOOT: &str =
+    r#"{"criteria":{"a":{"trigger":"minecraft:tick"}},"rewards":{"loot":["refused_test:none"]}}"#;
 
 struct Files(Arc<AtomicBool>, &'static str, &'static str);
 #[mod_api::__subscriptions]
@@ -75,7 +78,7 @@ fn an_unknown_loot_function_fails_reload_and_keeps_the_old_tables() {
                 game.load_world(lp, request(scratch.path())).unwrap();
                 let old = game.server.world_tables.0.as_ref().map(std::ptr::from_ref);
                 enabled.store(true, Ordering::SeqCst);
-                assert!(!game.run_command(lp, "reload"));
+                assert!(game.reload_refused_by(lp, "reload"));
                 assert_eq!(
                     old,
                     game.server.world_tables.0.as_ref().map(std::ptr::from_ref)
@@ -97,7 +100,7 @@ fn an_advancement_requiring_a_missing_criterion_refuses_the_load() {
                 let scratch = tempfile::tempdir().unwrap();
                 game.load_world(lp, request(scratch.path())).unwrap();
                 enabled.store(true, Ordering::SeqCst);
-                assert!(!game.run_command(lp, "reload"));
+                assert!(game.reload_refused_by(lp, "reload"));
             });
         },
     );
@@ -132,7 +135,7 @@ fn a_recipe_with_an_unknown_result_item_fails_reload_and_keeps_the_old_recipes()
                 game.load_world(lp, request(scratch.path())).unwrap();
                 let old = game.server.world_tables.0.as_ref().map(std::ptr::from_ref);
                 enabled.store(true, Ordering::SeqCst);
-                assert!(!game.run_command(lp, "reload"));
+                assert!(game.reload_refused_by(lp, "reload"));
                 assert_eq!(
                     old,
                     game.server.world_tables.0.as_ref().map(std::ptr::from_ref)
@@ -140,4 +143,21 @@ fn a_recipe_with_an_unknown_result_item_fails_reload_and_keeps_the_old_recipes()
             });
         },
     );
+}
+
+#[test]
+#[ignore = "daily"]
+fn an_advancement_naming_a_missing_recipe_or_loot_table_refuses_world_open() {
+    for (json, named) in [
+        (MISSING_RECIPE, "registry recipe: [refused_test:none]"),
+        (MISSING_LOOT, "registry loot_table: [refused_test:none]"),
+    ] {
+        with_bad_file(true, "advancement/refused_test:ghost", json, |game, _| {
+            game.with_turn(|game, lp| {
+                let scratch = tempfile::tempdir().unwrap();
+                let error = game.load_world(lp, request(scratch.path())).unwrap_err();
+                assert!(error.to_string().contains(named), "{error}");
+            });
+        });
+    }
 }

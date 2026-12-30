@@ -4,6 +4,7 @@ use mod_api::__private::entity_types as vt;
 use sunrise_core::by_id::ById;
 use sunrise_protocol::entity_data::Value;
 use sunrise_protocol::registry::Builtin;
+use sunrise_sim::minecart_types::behavior_spec;
 #[cfg(test)]
 use sunrise_sim::mobs::villager::VILLAGER_TYPES;
 use sunrise_sim::mobs::{
@@ -12,9 +13,7 @@ use sunrise_sim::mobs::{
     tame, zombie_villager,
 };
 use sunrise_sim::store::base::EntityBase;
-use sunrise_sim::store::classes_generated::{
-    AgeableMobC, ClassId, PiglinC, ZoglinC, ZombieC, kind_spec,
-};
+use sunrise_sim::store::classes_generated::{AgeableMobC, ClassId, PiglinC, ZoglinC, ZombieC};
 use sunrise_sim::store::entity_store::EntityStore;
 use sunrise_sim::store::key::EntityKey;
 use sunrise_sim::store::occupant::ClientOccupant;
@@ -668,7 +667,7 @@ impl ClientGame<'_> {
 
 /// Whether `values` carry `AbstractCubeMob.ID_SIZE`, whose update turns the body to the head (`setYRot(yHeadRot)`).
 fn is_cube_size_entry(m: &Mob, values: &[(u8, i32, Value)]) -> bool {
-    kind_spec(m.kind.type_key).is_some_and(|k| k.has_class(ClassId::AbstractCubeMob))
+    behavior_spec(m.kind.type_key).is_some_and(|k| k.has_class(ClassId::AbstractCubeMob))
         && values
             .iter()
             .any(|(index, _, value)| *index == slot::CUBE_SIZE && matches!(value, Value::Int(_)))
@@ -688,7 +687,7 @@ pub(in crate::game) fn client_defaults(m: &mut Mob) {
         bat::set_resting(m, false);
     }
     // A horse's jump strength until the server syncs its own: the type's (llamas are not ridden-jumped).
-    if kind_spec(m.kind.type_key)
+    if behavior_spec(m.kind.type_key)
         .is_some_and(|k| k.has_class(ClassId::AbstractHorse) && !k.has_class(ClassId::Llama))
     {
         m.extra.vector[0] = m.kind.jump_strength;

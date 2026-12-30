@@ -46,6 +46,54 @@ impl ServerGame<'_> {
         self.mark_block_entity_updated(lp, (pos[0], pos[1], pos[2]));
         Some(changed)
     }
+    /// Whether the block at `pos` is a decorated pot, whose one slot
+    /// (`ContainerSingleItem`) is in its saved tag and not in the level's
+    /// block entities.
+    pub(in crate::game::server_side) fn is_decorated_pot(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        pos: [i32; 3],
+    ) -> bool {
+        let state = lp.common.lv.world.block(pos[0], pos[1], pos[2]);
+        &*self.common.res.facts().get(state).name == "minecraft:decorated_pot"
+    }
+    /// `DecoratedPotBlockEntity.getTheItem`: pending loot is rolled into the
+    /// slot first.
+    pub(in crate::game::server_side) fn pot_slot_get(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        pos: [i32; 3],
+    ) -> Option<ItemStack> {
+        let pending = spill::saved_entity(&lp.common.lv.world, pos)?
+            .get("LootTable")
+            .is_some();
+        let tag = self.pot_tag(lp, pos)?;
+        let item = tag
+            .get("item")
+            .and_then(|item| save::item_from_nbt(item, self.common.res.items()))
+            .filter(|stack| stack.count > 0);
+        if pending {
+            spill::put_saved_entity(&mut lp.common.lv.world, pos, tag);
+        }
+        item
+    }
+    /// `DecoratedPotBlockEntity.setTheItem`, after rolling pending loot. It
+    /// doesn't call `setChanged`, so a comparator keeps its reading; the chunk is still saved.
+    pub(in crate::game::server_side) fn pot_slot_set(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        pos: [i32; 3],
+        item: Option<ItemStack>,
+    ) -> bool {
+        let Some(mut tag) = self.pot_tag(lp, pos) else {
+            return false;
+        };
+        Self::set_pot_slot(self.common.res.items(), &mut tag, item);
+        let world = &mut lp.common.lv.world;
+        spill::put_saved_entity(world, pos, tag);
+        world.modified.insert((pos[0] >> 4, pos[2] >> 4));
+        true
+    }
     /// The pot's saved tag at `pos` with its loot unpacked (a new one for a
     /// pot without), or None when no pot is there.
     pub(in crate::game) fn pot_tag(
@@ -53,8 +101,7 @@ impl ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
         pos: [i32; 3],
     ) -> Option<Tag> {
-        let state = lp.common.lv.world.block(pos[0], pos[1], pos[2]);
-        if &*self.common.res.facts().get(state).name != "minecraft:decorated_pot" {
+        if !self.is_decorated_pot(lp, pos) {
             return None;
         }
         let mut tag = spill::saved_entity(&lp.common.lv.world, pos).unwrap_or_else(|| {
@@ -241,7 +288,9 @@ impl ServerGame<'_> {
         let Some(mut tag) = self.pot_tag(lp, pos) else {
             return Some(Answer::Pass);
         };
-        let mut pot_item = tag.get("item").and_then(save::item_from_nbt);
+        let mut pot_item = tag
+            .get("item")
+            .and_then(|tag| save::item_from_nbt(tag, self.common.res.items()));
         let insertable = held.filter(|stack| match &pot_item {
             None => true,
             Some(p) => p.same_item_same_components(stack) && p.count < self.common.max_stack(p),

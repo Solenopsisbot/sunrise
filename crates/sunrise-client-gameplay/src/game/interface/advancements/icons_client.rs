@@ -18,6 +18,9 @@ impl crate::game::ClientGame<'_> {
             icon.removed.clear();
             icon.wire = Default::default();
         }
-        sunrise_sim::item_sync::from_network(&icon, &remote.builtin, &remote.registries)
+        let mut stack =
+            sunrise_sim::item_sync::from_network(&icon, &remote.builtin, &remote.registries);
+        stack.settle(self.common.res.items());
+        stack
     }
 }

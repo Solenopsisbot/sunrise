@@ -34,7 +34,7 @@ use sunrise_game_data::Result;
 use sunrise_items::blocks::Fluid;
 use sunrise_level::spans::startup;
 use sunrise_level::{containers::BlockEntity, spans};
-use sunrise_sim::store::classes_generated::kind_spec;
+use sunrise_sim::minecart_types::behavior_spec;
 use sunrise_sim::store::family::Family;
 use sunrise_sim::store::key::EntityKey;
 use sunrise_sim::store::occupant::ClientOccupant;
@@ -774,7 +774,7 @@ impl crate::game::ClientGame<'_> {
         alpha: f64,
     ) -> Option<Vec3> {
         let base = self.client.replica_store.base(key)?;
-        if kind_spec(base.kind)?.family != Family::Cart {
+        if behavior_spec(base.kind)?.family != Family::Cart {
             return None;
         }
         let old = self.client.replicas.old_living(key)?;
@@ -4402,7 +4402,7 @@ impl crate::game::ClientGame<'_> {
                     kind: "note_custom_sound",
                     ..
                 } => {}
-                LevelEvent::ContainerLootTable { .. }
+                LevelEvent::ContainerLoaded { .. }
                 | LevelEvent::CreakingHeartRemoved { .. }
                 | LevelEvent::SculkShriekerRemoved { .. }
                 | LevelEvent::FallingBlock { .. }
@@ -4481,8 +4481,7 @@ impl crate::game::ClientGame<'_> {
                     || bodies.projectiles.contains(key)
                     || general_rows.is_some_and(|rows| rows.contains_key(&(base.id.get() as i32)))
                     || matches!(
-                        sunrise_sim::store::classes_generated::kind_spec(base.kind)
-                            .map(|spec| spec.family),
+                        behavior_spec(base.kind).map(|spec| spec.family),
                         Some(F::Item | F::Boat | F::Cart | F::ArmorStand)
                     );
                 if base.is_removed() || !pushable {
@@ -5169,6 +5168,8 @@ impl crate::game::ClientGame<'_> {
         };
         let mut sky = environment.sample_with_clock(
             &sunrise_level::environment::Sample {
+                // Only the overworld skybox draws the sun, moon and stars.
+                level: self.overworld_skybox(lp).then(|| lp.common.lv.dim().id()),
                 day_time: self.common.day_time(&lp.common.lv),
                 rain,
                 thunder,

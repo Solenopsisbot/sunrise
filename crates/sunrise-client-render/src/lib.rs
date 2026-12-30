@@ -81,6 +81,7 @@ pub use sunrise_level::light_border;
 #[cfg(test)]
 mod light_storage_tests;
 pub use sunrise_level::logging;
+pub mod creative_page_sprites;
 pub mod mark_sprite;
 pub mod menu_blur;
 pub mod menu_style;

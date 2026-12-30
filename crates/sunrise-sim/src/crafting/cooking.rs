@@ -26,7 +26,7 @@ impl Recipes {
             let mut index = CookIndex::default();
             for (i, c) in self.cooking.iter().enumerate() {
                 let of_kind = index.entry(c.kind.clone()).or_default();
-                for item in &c.ingredient.items {
+                for item in c.ingredient.items.iter() {
                     of_kind.entry(item.clone()).or_default().push(i);
                 }
                 if !c.ingredient.is_simple() {

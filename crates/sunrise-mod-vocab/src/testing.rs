@@ -286,13 +286,14 @@ pub struct FakeHost {
     pub commands: FakeCommands,
     /// The message service.
     pub messages: FakeMessages,
-    /// The transaction journal over players, level, opened menus, payload sends, and attachments.
+    /// The transaction journal over players, level, opened menus, payload sends, and active and parked levels' attachments.
     pub journal: FakeJournal<(
         FakePlayers,
         FakeLevel,
         FakeMenus,
         Vec<FakePayload>,
         sunrise_mod_runtime::attachments::Attachments,
+        std::collections::HashMap<LevelRef, sunrise_mod_runtime::attachments::Attachments>,
     )>,
     /// The sounds played in the level, in order. Like the game's, they are sent as they are
     /// played: an aborted transaction does not take them back.
@@ -301,12 +302,28 @@ pub struct FakeHost {
     pub game_events: Vec<FakeGameEvent>,
     /// Queued payload sends in order (one per bundle entry), rolled back on transaction abort.
     pub payloads: Vec<FakePayload>,
-    /// The holders' attachments: a lone map answers for any holder.
+    /// The holders' attachments: a lone map answers for any holder, and is the map of the level
+    /// in place (`Holder::Level`) for `LevelRef`'s attachment methods.
     pub attachments: sunrise_mod_runtime::attachments::Attachments,
+    /// The levels not in place, each with its own map: `LevelRef`'s attachment methods answer
+    /// from these, so a test can tell one level's data from another's.
+    pub level_attachments:
+        std::collections::HashMap<LevelRef, sunrise_mod_runtime::attachments::Attachments>,
     /// What the backend reports as the count of aborts that restored anything; a test moves it to model one.
     pub transaction_abort_epoch: u64,
     /// Whether this fake is the client's host (`Host::is_client_side`); a server's by default.
     pub client_side: bool,
+    /// Identity of the fake's open screen instance, read through
+    /// `ScreensClientHost::current_screen_instance`; `None` while no fake
+    /// screen is open. Mint and close it with [`FakeHost::open_screen_instance`],
+    /// [`FakeHost::open_overlay_instance`] and [`FakeHost::close_screen_instance`]
+    /// so a mod test sees the game's mint, stable-read, and invalidation
+    /// semantics.
+    pub screen_instance: Option<crate::ScreenInstanceId>,
+    /// Next raw screen instance identity the fake mints.
+    next_screen_instance: u64,
+    /// Identities under the open fake overlays, the topmost last.
+    covered_screen_instances: Vec<Option<crate::ScreenInstanceId>>,
     /// Open world folder returned by [`crate::prelude::ConfigServerHost::world_dir`] (`None` until set; never created on disk).
     pub world_dir: Option<std::path::PathBuf>,
     scratch: scratch::FakeScratch,
@@ -316,6 +333,34 @@ impl FakeHost {
     /// A host with an empty overworld, no players and no mods loaded.
     pub fn new() -> Self {
         Self::default()
+    }
+    /// Open a fake screen, minting a fresh instance identity distinct from
+    /// every earlier opening, and return it. Opening over an open fake
+    /// screen or overlay replaces it, as the game's screen transition does.
+    pub fn open_screen_instance(&mut self) -> crate::ScreenInstanceId {
+        self.covered_screen_instances.clear();
+        self.mint_screen_instance()
+    }
+
+    /// Open a fake overlay over what is open, minting its own identity; closing
+    /// it gives the covered screen its original identity back.
+    pub fn open_overlay_instance(&mut self) -> crate::ScreenInstanceId {
+        self.covered_screen_instances.push(self.screen_instance);
+        self.mint_screen_instance()
+    }
+
+    fn mint_screen_instance(&mut self) -> crate::ScreenInstanceId {
+        self.next_screen_instance = self.next_screen_instance.wrapping_add(1);
+        let instance = crate::ScreenInstanceId::from_raw(self.next_screen_instance);
+        self.screen_instance = Some(instance);
+        instance
+    }
+
+    /// Close the fake screen or topmost overlay, invalidating its identity:
+    /// `current_screen_instance` reads the covered screen's original value, or
+    /// `None` until the next opening, which mints a different value.
+    pub fn close_screen_instance(&mut self) {
+        self.screen_instance = self.covered_screen_instances.pop().flatten();
     }
     /// Freeze the current load's entity-type table after declaring the fake world's entities.
     /// Includes requested mod keys, the player type and every kind in this host's level.
@@ -400,9 +445,18 @@ impl FakeHost {
         items.slots.get(slot)?.as_ref()
     }
     fn max_stack(&self, resource: &crate::ItemResource) -> u32 {
-        match resource.value_id(self, "minecraft:max_stack_size") {
-            Some(Tag::Int(size)) if (1..=99).contains(&size) => size as u32,
-            None => 1,
+        let Some(value) = resource.value_id(self, "minecraft:max_stack_size") else {
+            return 1;
+        };
+        // Vanilla's 99, or the item's default a mod raised past it.
+        let ceiling = crate::prelude::ItemsHost::max_stack_size(self, resource.item())
+            .unwrap_or(0)
+            .max(99);
+        match value {
+            Tag::Int(size) => u32::try_from(size)
+                .ok()
+                .filter(|size| (1..=ceiling).contains(size))
+                .unwrap_or(0),
             _ => 0,
         }
     }
@@ -468,14 +522,16 @@ impl FakeHost {
                     host.menus.clone(),
                     host.payloads.clone(),
                     host.attachments.clone(),
+                    host.level_attachments.clone(),
                 )
             },
-            |host, (players, level, menus, payloads, attachments)| {
+            |host, (players, level, menus, payloads, attachments, level_attachments)| {
                 host.players = players;
                 host.level.restore_snapshot(level);
                 host.menus = menus;
                 host.payloads = payloads;
                 host.attachments = attachments;
+                host.level_attachments = level_attachments;
             },
             |host, tx| run(host, tx, slot),
         )?;
@@ -727,6 +783,29 @@ impl crate::host::mod_state::ModStateHost for FakeHost {
     fn attachments(&mut self) -> &mut dyn mod_api::AttachmentStore {
         &mut self.attachments
     }
+    fn attachments_read(&self) -> &dyn mod_api::AttachmentStoreRead {
+        &self.attachments
+    }
+}
+impl crate::prelude::ModStateBackendMut for FakeHost {
+    fn level_attachments(
+        &mut self,
+        level: LevelRef,
+        visit: &mut dyn FnMut(&mut dyn mod_api::AttachmentStore),
+    ) -> Result<(), mod_api::AttachmentError> {
+        // FakeLevel models one world open and no runtime level generations.
+        let active = self.level.level();
+        if level.epoch() != active.epoch() || level.generation() != 0 {
+            return Err(mod_api::AttachmentError::MissingHolder);
+        }
+        let map = if level == active {
+            &mut self.attachments
+        } else {
+            self.level_attachments.entry(level).or_default()
+        };
+        visit(map);
+        Ok(())
+    }
 }
 impl crate::prelude::ModStateServerHost for FakeHost {
     fn transaction_lifecycle(&self) -> crate::TransactionLifecycle {
@@ -757,7 +836,12 @@ impl crate::prelude::ConfigServerHost for FakeHost {
 }
 crate::impl_server_host_areas!(FakeHost, except(config, mod_state, payloads, services));
 impl ClientHost for FakeHost {}
-crate::impl_client_host_areas!(FakeHost);
+impl crate::prelude::ScreensClientHost for FakeHost {
+    fn current_screen_instance(&self) -> Option<crate::ScreenInstanceId> {
+        self.screen_instance
+    }
+}
+crate::impl_client_host_areas!(FakeHost, except(screens));
 
 impl Backend for FakeHost {}
 impl crate::LevelHost for FakeHost {
@@ -1011,11 +1095,13 @@ impl crate::prelude::FluidsEnergyBackend for FakeHost {
         let standing = self.level.standing(at.level, at.pos)?;
         standing.tanks.get(tank)?.held.clone()
     }
-    fn fluid_tank_capacity(&self, at: BlockSide, tank: usize, _: Option<&FluidStack>) -> u32 {
+    fn fluid_tank_capacity(&self, at: BlockSide, tank: usize, _: Option<&FluidStack>) -> i64 {
         let standing = self.level.standing(at.level, at.pos);
-        standing
-            .and_then(|standing| standing.tanks.get(tank))
-            .map_or(0, |tank| tank.capacity)
+        i64::from(
+            standing
+                .and_then(|standing| standing.tanks.get(tank))
+                .map_or(0, |tank| tank.capacity),
+        )
     }
     fn energy_amount(&self, at: BlockSide) -> Option<u32> {
         let energy = self.level.standing(at.level, at.pos)?.energy.as_ref()?;
@@ -1042,6 +1128,18 @@ impl crate::prelude::EntityIdentityBackend for FakeHost {
             return Some(player.level);
         }
         Some(self.level.entity_at(entity.id().get())?.level)
+    }
+    fn entity_known_uuid(&self, entity: EntityRef) -> Option<u128> {
+        if entity.epoch() != WorldEpoch::new(FAKE_EPOCH)
+            || entity.incarnation() != Incarnation::ENTITY
+        {
+            return None;
+        }
+        let uuid = match self.players.by_entity(entity.id().get()) {
+            Some((uuid, _)) => uuid,
+            None => self.level.entity_at(entity.id().get())?.uuid,
+        };
+        (uuid != 0).then_some(uuid)
     }
 }
 impl crate::prelude::KeysBackend for FakeHost {
@@ -1173,6 +1271,25 @@ impl crate::prelude::LevelTickingBackendMut for FakeHost {
     fn with_level_random(&mut self, _: LevelRef, _: crate::RandomDraw<'_>) {}
 }
 impl crate::prelude::ItemsBackendMut for FakeHost {
+    fn container_set_stack_limit(
+        &mut self,
+        at: BlockSide,
+        limit: u32,
+        tx: &TransactionContext,
+    ) -> bool {
+        if !self.journal.matches(Some(tx)) || !(1..=99).contains(&limit) {
+            return false;
+        }
+        let Some(items) = self
+            .level
+            .standing_mut(at.level, at.pos)
+            .and_then(|standing| standing.items.as_mut())
+        else {
+            return false;
+        };
+        items.limit = limit;
+        true
+    }
     fn container_insert(
         &mut self,
         at: BlockSide,
@@ -1544,6 +1661,7 @@ crate::impl_backend_mut_areas!(
         level_effects,
         level_ticking,
         menus,
+        mod_state,
         payloads,
         player_menus,
         player_messages
@@ -1663,3 +1781,7 @@ mod player_authority_tests;
 #[cfg(test)]
 #[path = "testing/host_side_tests.rs"]
 mod host_side_tests;
+
+#[cfg(test)]
+#[path = "testing/screen_instance_tests.rs"]
+mod screen_instance_tests;

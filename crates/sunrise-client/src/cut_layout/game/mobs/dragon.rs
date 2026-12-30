@@ -539,6 +539,9 @@ pub(crate) mod tests {
 }
 
 #[cfg(test)]
+#[path = "dragon/part_order_tests.rs"]
+pub(crate) mod part_order_tests;
+#[cfg(test)]
 #[path = "dragon/residency_tests.rs"]
 pub(crate) mod residency_tests;
 #[cfg(test)]

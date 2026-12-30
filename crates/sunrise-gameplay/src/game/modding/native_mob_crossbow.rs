@@ -245,7 +245,10 @@ impl ServerGame<'_> {
             .target_sound_source(lp, Target::Mob(id))
             .ok_or(MobCrossbowError::Stale)?;
         // `ChargedProjectiles.EMPTY` is set before anything flies.
-        let charged = std::mem::take(&mut weapon.data_mut().charged);
+        let charged: Vec<_> = std::mem::take(&mut weapon.data_mut().charged)
+            .into_iter()
+            .map(|ammo| ammo.created(self.common.res.items()))
+            .collect();
         weapon.tidy();
         self.write_mob_hand(lp, id, slot, weapon.clone())?;
         let spread = self

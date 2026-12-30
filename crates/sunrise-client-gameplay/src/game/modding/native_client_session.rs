@@ -5,8 +5,9 @@ use core::ops::ControlFlow;
 #[cfg(test)]
 use mod_api::prelude::*;
 use mod_api::{
-    BlockBreakingState, BlockPos, ClientFrameStats, ClientServer, ClientSessionReadError,
-    ClientTabList, ClientTabListEntry, GameMode, PlayerRef, Text, TextFormError,
+    BlockBreakingState, BlockPos, ClientFrameStats, ClientPlayerInfoEntry, ClientServer,
+    ClientSessionReadError, ClientTabList, ClientTabListEntry, GameMode, PlayerRef, Text,
+    TextFormError,
 };
 use std::sync::Arc;
 use sunrise_client::tab_list::{name_for_display, sorted_players};
@@ -38,6 +39,64 @@ impl crate::game::ClientGame<'_> {
             is_lan: integrated.is_none() && self.server_is_lan(),
             save_folder: integrated.map(|server| server.save_folder.as_str()),
         })
+    }
+
+    /// The disconnect bound to the active Disconnected screen, if that screen still shows.
+    /// A reason the API cannot carry is returned as an error, never as plain words.
+    pub(in crate::game) fn native_client_last_disconnect(
+        &self,
+    ) -> Result<Option<mod_api::ClientDisconnect>, ClientSessionReadError> {
+        let Some(owner) = self.bound_disconnect() else {
+            return Ok(None);
+        };
+        Ok(Some(mod_api::ClientDisconnect::new(
+            owner.screen_reason.try_into_api()?,
+            owner
+                .server
+                .as_ref()
+                .map(|server| sunrise_client_lib::net::shown_address(&server.address)),
+            owner.kind,
+        )))
+    }
+
+    /// The owner only while its exact Disconnected screen is the active screen.
+    fn bound_disconnect(&self) -> Option<&crate::game::client_side::DisconnectOwner> {
+        let owner = self.client.disconnect_owner.as_ref()?;
+        let showing = matches!(
+            self.client.title.0.as_ref().map(|title| &title.mode),
+            Some(sunrise_client_lib::title::Mode::Multiplayer(
+                sunrise_client_lib::multiplayer::Screen::Disconnected { reason, .. }
+            )) if *reason == owner.screen_reason
+        );
+        showing.then_some(owner)
+    }
+
+    /// Queue a bounded reconnect to the bound screen's ordinary target.
+    pub(in crate::game) fn native_client_reconnect(&self) -> bool {
+        let Some(owner) = self.bound_disconnect() else {
+            return false;
+        };
+        if owner.transfer || owner.queued.get() {
+            return false;
+        }
+        let Some(server) = owner.server.as_ref() else {
+            return false;
+        };
+        if sunrise_client_lib::net::shown_address(&server.address) != server.address {
+            return false;
+        }
+        // Never override the Extras retry slot, and never queue before the shared due time.
+        let extras_busy = matches!(
+            self.client.title.0.as_ref().map(|title| &title.mode),
+            Some(sunrise_client_lib::title::Mode::Multiplayer(
+                sunrise_client_lib::multiplayer::Screen::Disconnected { retry: Some(_), .. }
+            ))
+        );
+        if extras_busy || owner.due.is_none_or(|due| std::time::Instant::now() < due) {
+            return false;
+        }
+        owner.queued.set(true);
+        true
     }
 
     /// A snapshot of the applied language code, not a pending options selection.
@@ -287,6 +346,20 @@ macro_rules! impl_client_tab_list {
                 )
             }
 
+            fn visit_all_player_infos(
+                &self,
+                visit: &mut dyn FnMut(&dyn ClientPlayerInfoEntry) -> ControlFlow<()>,
+            ) -> ControlFlow<()> {
+                visit_player_info_records(
+                    self.g
+                        .client
+                        .remote
+                        .iter()
+                        .flat_map(Remote::player_info_refs),
+                    visit,
+                )
+            }
+
             fn copy_header(&self) -> Result<Option<Text>, TextFormError> {
                 self.g
                     .client
@@ -322,6 +395,38 @@ fn visit_tab_entries<'a>(
     visit: &mut dyn FnMut(&dyn ClientTabListEntry) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
     sorted_players(players, board).try_for_each(|player| visit(&TabEntryView { player, board }))
+}
+
+fn visit_player_info_records<'a>(
+    players: impl IntoIterator<Item = &'a TabPlayer>,
+    visit: &mut dyn FnMut(&dyn ClientPlayerInfoEntry) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    players
+        .into_iter()
+        .try_for_each(|player| visit(&PlayerInfoView { player }))
+}
+
+struct PlayerInfoView<'a> {
+    player: &'a TabPlayer,
+}
+
+impl ClientPlayerInfoEntry for PlayerInfoView<'_> {
+    fn name(&self) -> &str {
+        &self.player.name
+    }
+
+    fn uuid(&self) -> u128 {
+        self.player.uuid
+    }
+
+    fn game_mode(&self) -> GameMode {
+        // `GameType.byId` returns survival for an unknown id.
+        GameMode::from_id(self.player.game_mode).unwrap_or(GameMode::Survival)
+    }
+
+    fn latency(&self) -> i32 {
+        self.player.latency
+    }
 }
 
 struct TabEntryView<'a> {
@@ -1135,31 +1240,73 @@ pub mod tests {
                     empty_list.visit_entries(&mut |_| panic!("new session's tab list is empty")),
                     ControlFlow::Continue(())
                 );
+                assert_eq!(
+                    empty_list.visit_all_player_infos(&mut |_| {
+                        panic!("new session's player-info table is empty")
+                    }),
+                    ControlFlow::Continue(())
+                );
                 assert_eq!(empty_list.copy_header(), Ok(None));
                 assert_eq!(empty_list.copy_footer(), Ok(None));
+                let mut entries: Vec<_> = (0..100i32)
+                    .map(|index| PlayerInfo {
+                        uuid: 1_000 + index as u128,
+                        name: Some(format!("Player{index:03}")),
+                        listed: Some(true),
+                        game_mode: Some(index % 3),
+                        latency: Some(index * 37),
+                        ..PlayerInfo::default()
+                    })
+                    .collect();
+                entries.push(PlayerInfo {
+                    uuid: 9_999,
+                    name: Some("Hidden".to_owned()),
+                    listed: Some(false),
+                    game_mode: Some(3),
+                    latency: Some(777),
+                    ..PlayerInfo::default()
+                });
                 game.apply_packet(
                     lp,
                     Clientbound::PlayerInfoUpdate(PlayerInfoUpdate {
-                        actions: 1 | 8,
-                        entries: vec![
-                            PlayerInfo {
-                                uuid: 1,
-                                name: Some("Hidden".to_owned()),
-                                listed: Some(false),
-                                ..PlayerInfo::default()
-                            },
-                            PlayerInfo {
-                                uuid: 2,
-                                name: Some("Listed".to_owned()),
-                                listed: Some(true),
-                                ..PlayerInfo::default()
-                            },
-                        ],
+                        actions: 1 | 4 | 8 | 16,
+                        entries,
                     }),
                 )
                 .unwrap();
                 let at = game.at_ref(lp);
                 let list = at.client_session().client_tab_list().unwrap().unwrap();
+                let mut player_infos = std::collections::HashMap::new();
+                assert_eq!(
+                    list.visit_all_player_infos(&mut |entry| {
+                        player_infos.insert(
+                            entry.uuid(),
+                            (entry.name().to_owned(), entry.game_mode(), entry.latency()),
+                        );
+                        ControlFlow::Continue(())
+                    }),
+                    ControlFlow::Continue(())
+                );
+                assert_eq!(player_infos.len(), 101, "all retained records are visited");
+                for index in 0..100i32 {
+                    let uuid = 1_000 + index as u128;
+                    assert_eq!(
+                        player_infos.remove(&uuid),
+                        Some((
+                            format!("Player{index:03}"),
+                            GameMode::from_id(index % 3).unwrap(),
+                            index * 37,
+                        )),
+                        "player-info fields are preserved for UUID {uuid}"
+                    );
+                }
+                assert_eq!(
+                    player_infos.remove(&9_999),
+                    Some(("Hidden".to_owned(), GameMode::Spectator, 777)),
+                    "an unlisted record remains available through the player-info visit"
+                );
+                assert!(player_infos.is_empty());
+
                 let mut listed = Vec::new();
                 assert_eq!(
                     list.visit_entries(&mut |entry| {
@@ -1170,8 +1317,8 @@ pub mod tests {
                 );
                 assert_eq!(
                     listed,
-                    [2],
-                    "only players the server marked listed are exposed"
+                    (1_000u128..1_080).collect::<Vec<_>>(),
+                    "the overlay still draws its first 80 listed players in profile-name order"
                 );
                 game.apply_packet(
                     lp,

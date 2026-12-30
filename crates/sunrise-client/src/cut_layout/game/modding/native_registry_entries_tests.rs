@@ -407,7 +407,7 @@ fn generic_entries_follow_real_server_tables_and_atomic_reload() {
                             .is_some()
                     );
                     write(&fire, "{bad json");
-                    assert!(!game.run_command(lp, "reload"));
+                    assert!(game.reload_refused_by(lp, "reload"));
                     assert_eq!(
                         host(&sunrise_gameplay::game::server_side::ServerAt { g: game, lp })
                             .registry_entry_in_tag(&held, "registry_entry_test:hot"),

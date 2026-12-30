@@ -1,0 +1,1 @@
+sunrise-gameplay game::server_side::block_items_server::locked_container_pick_tests::a_picked_container_keeps_its_lock_and_cooldown lib daily resources

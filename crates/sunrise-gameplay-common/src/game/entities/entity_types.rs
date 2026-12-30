@@ -12,7 +12,7 @@ use sunrise_sim::entities::{ArmorStand, ExperienceOrb, ItemEntity};
 use sunrise_sim::entity_rules::EntityRules;
 use sunrise_sim::mobs::{Mob, MobEntityMut, Species};
 use sunrise_sim::projectiles::Projectile;
-use sunrise_sim::store::base::EntityBase;
+use sunrise_sim::store::base::{BaseFlags, EntityBase};
 use sunrise_sim::store::entity_store::SyncBits;
 use sunrise_sim::thrown_trident::ThrownTrident;
 use sunrise_world::{
@@ -171,6 +171,10 @@ pub trait Entity: EntityRules {
     /// (`applyEffectsFromBlocks`). A kind that function sweeps another way, or
     /// whose tick skips that step, says no.
     fn sweeps_blocks_inside(&self) -> bool {
+        true
+    }
+    /// `Entity.isAffectedByBlocks` as this kind's last tick left it, for the portal passes that run after it.
+    fn is_affected_by_blocks(&self, _base: &EntityBase) -> bool {
         true
     }
     /// `Entity.thunderHit` for this kind.
@@ -579,6 +583,15 @@ impl Entity for ItemEntity {
     fn piston_slime_bounce(&mut self, velocity: &mut Vec3, movement: Direction) {
         ItemEntity::piston_slime_bounce(self, velocity, movement);
     }
+    /// `tick_item_body` presses the plates and tripwires itself.
+    fn sweeps_blocks_inside(&self) -> bool {
+        false
+    }
+    /// `ItemEntity.tick` sets `noPhysics` while the item's box meets a collision shape. An item
+    /// that has not ticked yet has not run `applyEffectsFromBlocks` either.
+    fn is_affected_by_blocks(&self, base: &EntityBase) -> bool {
+        base.tick_count > 0 && !base.flags.contains(BaseFlags::NO_PHYSICS)
+    }
 }
 
 impl Entity for ExperienceOrb {
@@ -615,6 +628,10 @@ impl Entity for ExperienceOrb {
         *velocity = piston_push::bounce_velocity(movement, *velocity);
         self.ground.on_ground = false;
         self.ground.clear_support();
+    }
+    /// `tick_orb_body` presses the plates and tripwires itself.
+    fn sweeps_blocks_inside(&self) -> bool {
+        false
     }
 }
 
@@ -656,6 +673,10 @@ impl Entity for Boat {
     fn bounds_at(&self, pos: Vec3) -> Aabb {
         Boat::bounds_at(self, pos)
     }
+    /// `boat_fire_passes` presses the plates and tripwires itself.
+    fn sweeps_blocks_inside(&self) -> bool {
+        false
+    }
     fn is_pickable(&self) -> bool {
         true
     }
@@ -674,7 +695,7 @@ impl Entity for Minecart {
         self.fall_distance = 0.0;
     }
     fn native_type(&self) -> Cow<'_, str> {
-        self.kind.id().into()
+        self.id().into()
     }
     fn is_vehicle(&self) -> bool {
         true
@@ -972,6 +993,10 @@ impl Entity for Projectile {
     fn bounds_at(&self, pos: Vec3) -> Aabb {
         Projectile::bounds_at(self, pos)
     }
+    /// `tick_projectile_body` presses the plates and tripwires itself.
+    fn sweeps_blocks_inside(&self) -> bool {
+        false
+    }
     /// An arrow's `AbstractArrow.noPhysics`; a shulker bullet's lives in `BaseFlags::NO_PHYSICS`.
     fn no_physics(&self) -> bool {
         self.arrow.as_ref().is_some_and(|a| a.no_physics)
@@ -1081,7 +1106,7 @@ impl Entity for ThrownTrident {
     fn piston_slime_bounce(&mut self, velocity: &mut Vec3, movement: Direction) {
         ThrownTrident::piston_slime_bounce(self, velocity, movement);
     }
-    /// `GameLevel::tick_blocks` sweeps tridents itself.
+    /// `tick_trident_body` sweeps a trident itself.
     fn sweeps_blocks_inside(&self) -> bool {
         false
     }

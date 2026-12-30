@@ -1141,7 +1141,7 @@ impl ClientGame<'_> {
                 &owned
             }
         };
-        let living = entity.living.as_ref()?;
+        let living = entity.living()?;
         let feet = replica_pose
             .old_pos
             .lerp(replica_pose.pos, f64::from(partial));

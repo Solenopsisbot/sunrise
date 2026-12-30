@@ -8,6 +8,7 @@ use sunrise_gameplay_common::game::general::general_type_catalog;
 use sunrise_gameplay_common::game::native_components::NativeComponentsGameExt1 as _;
 use sunrise_gameplay_common::game::native_entity_base::BuiltinKind;
 use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt1 as _;
+use sunrise_gameplay_common::game::native_entity_refs_common::NativeEntityRefsCommonGameExt4 as _;
 use sunrise_gameplay_common::game::native_entity_state_common::{
     Body, NativeEntityStateCommonGameExt1 as _,
 };
@@ -61,54 +62,50 @@ impl crate::game::ClientGame<'_> {
         entity: EntityRef,
         target: Target,
     ) -> Option<(i32, bool, Option<BuiltinKind>)> {
-        use sunrise_sim::projectiles::ProjectileKind;
-
         let _common = &self.common;
         let key = self.client_entity_key(entity);
         let base_fire = || Some(self.client.replica_store.base(key?)?.fire_ticks);
-        let (ticks, immune, kind) = match target {
+        let kind = self
+            .native_entity_kind_name(lp, target)
+            .and_then(BuiltinKind::from_type_id);
+        let (ticks, immune) = match target {
             Target::Player => {
                 let player = lp.common.pl.player.as_ref()?;
-                (player.fire_ticks, player.mod_fire_immune, None)
+                (player.fire_ticks, player.mod_fire_immune)
             }
             Target::Guest(_) => return None,
             Target::Mob(_) => {
                 let mob = lp.common.lv.bodies.mobs.get(key?)?;
-                (base_fire()?, mob.fire_immune(), None)
+                (base_fire()?, mob.fire_immune())
             }
             Target::Stand(_) => {
                 let stand = lp.common.lv.bodies.armor_stands.get(key?)?;
-                (base_fire()?, stand.mod_fire_immune, None)
+                (base_fire()?, stand.mod_fire_immune)
             }
             Target::Item(_) => {
                 let item = lp.common.lv.bodies.items.get(key?)?;
                 let immune =
                     self.stack_can_be_hurt_by(&item.stack, "minecraft:in_fire") == Some(false);
-                (base_fire()?, immune, None)
+                (base_fire()?, immune)
             }
-            Target::Orb(_) => (base_fire()?, false, None),
-            Target::Boat(_) => (base_fire()?, false, None),
+            Target::Orb(_) => (base_fire()?, false),
+            Target::Boat(_) => (base_fire()?, false),
             Target::Projectile(_) => {
                 let shot = lp.common.lv.bodies.projectiles.get(key?)?;
-                let kind = match shot.kind {
-                    ProjectileKind::WitherSkull { .. } => Some(BuiltinKind::WitherSkull),
-                    ProjectileKind::ShulkerBullet { .. } => Some(BuiltinKind::ShulkerBullet),
-                    _ => None,
-                };
                 let ticks = match shot.arrow.as_ref() {
                     Some(arrow) => arrow.fire_ticks,
                     None => base_fire()?,
                 };
-                (ticks, false, kind)
+                (ticks, false)
             }
-            Target::Trident(_) => (base_fire()?, false, None),
-            Target::Falling(_) => (base_fire()?, false, None),
-            Target::Crystal(_) => (base_fire()?, false, Some(BuiltinKind::EndCrystal)),
-            Target::Bolt(_) => (base_fire()?, false, None),
-            Target::Fangs(_) => (base_fire()?, false, None),
-            Target::Dragon(_) | Target::DragonPart(_) => (0, false, Some(BuiltinKind::EnderDragon)),
-            Target::Cloud(_) => (0, false, Some(BuiltinKind::AreaEffectCloud)),
-            Target::Tnt(_) => (0, false, Some(BuiltinKind::Tnt)),
+            Target::Trident(_) => (base_fire()?, false),
+            Target::Falling(_) => (base_fire()?, false),
+            Target::Crystal(_) => (base_fire()?, false),
+            Target::Bolt(_) => (base_fire()?, false),
+            Target::Fangs(_) => (base_fire()?, false),
+            Target::Dragon(_) | Target::DragonPart(_) => (0, false),
+            Target::Cloud(_) => (0, false),
+            Target::Tnt(_) => (0, false),
             Target::General(_) => {
                 let row = self
                     .client
@@ -117,9 +114,9 @@ impl crate::game::ClientGame<'_> {
                     .general
                     .rows
                     .get(&(entity.id().get() as i32))?;
-                (0, general_type_catalog().fire_immune(row.type_slot), None)
+                (0, general_type_catalog().fire_immune(row.type_slot))
             }
-            _ => (0, false, None),
+            _ => (0, false),
         };
         Some((
             ticks,
@@ -239,6 +236,42 @@ impl crate::game::ClientGame<'_> {
         } else {
             mod_api::MainHand::Right
         })
+    }
+
+    /// The villager replica a handle names, when it is a live villager this client holds.
+    fn client_villager<'a>(
+        &self,
+        lp: &'a crate::game::ClientTurn,
+        entity: EntityRef,
+    ) -> Option<&'a sunrise_sim::mobs::Mob> {
+        let mob = lp
+            .common
+            .lv
+            .bodies
+            .mobs
+            .get(self.client_live_key(entity)?)?;
+        (mob.species() == sunrise_sim::mobs::Species::Villager).then_some(mob)
+    }
+
+    pub(in crate::game) fn entity_villager_profession(
+        &self,
+        lp: &crate::game::ClientTurn,
+        entity: EntityRef,
+    ) -> Option<String> {
+        let mob = self.client_villager(lp, entity)?;
+        match &mob.extra.profession {
+            sunrise_sim::mobs::villager::ProfessionState::None => None,
+            profession => Some(profession.id()),
+        }
+    }
+
+    pub(in crate::game) fn entity_villager_level(
+        &self,
+        lp: &crate::game::ClientTurn,
+        entity: EntityRef,
+    ) -> Option<i32> {
+        let mob = self.client_villager(lp, entity)?;
+        Some(mob.extra.villager_level.max(1))
     }
 
     pub(in crate::game) fn entity_set_client_fire_immunity(
@@ -551,6 +584,23 @@ mod tests {
                             assert_eq!(game.entity_is_on_fire(lp, tracked_only), Some(burning));
                         }
                     }
+
+                    // A wither skull has no local body in this client replica. Its synced fire
+                    // flag is true, but `WitherSkull.isOnFire` overrides that to false.
+                    game.spawn_entity(lp, 14, "minecraft:wither_skull", [3.0, 64.0, 0.0], [0.0; 3]);
+                    game.handle_packet(
+                        lp,
+                        C::SetEntityData(play::SetEntityData {
+                            id: 14,
+                            values: vec![(0, 0, Value::Byte(1))],
+                        }),
+                    )
+                    .unwrap();
+                    let skull = game.client_entity_ref_by_wire(14).unwrap();
+                    assert_eq!(game.native_client_entity_target(lp, skull), None);
+                    assert!(game.tracked_entity_on_fire(14));
+                    assert_eq!(game.entity_fire_immune(lp, skull), Some(false));
+                    assert_eq!(game.entity_is_on_fire(lp, skull), Some(false));
                 })
             });
         });

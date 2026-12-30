@@ -960,7 +960,7 @@ impl crate::game::ServerGame<'_> {
                 on_ground: base.flags.contains(BaseFlags::ON_GROUND),
                 in_water: base.flags.contains(BaseFlags::IN_WATER),
                 species: m.species(),
-                damaged: m.last_damage.map(|(_, t)| t),
+                damaged: m.last_damage.map(|hit| hit.tick),
                 vehicle: view
                     .riding()
                     .vehicle_of(ServerOccupant::Entity(key))
@@ -1867,25 +1867,34 @@ impl crate::game::ServerGame<'_> {
         if species == Species::Allay {
             self.allay_listen(lp, key, event, pos, ctx);
             // Allay.JukeboxListener, its own listener beside the vibrations'.
-            let playing = match event {
-                "minecraft:jukebox_play" => Some(true),
-                "minecraft:jukebox_stop_play" => Some(false),
-                _ => None,
-            };
-            let Some(base) = lp.common.lv.store.base(key) else {
-                return;
-            };
-            let Some(synced) = sunrise_sim::mobs::mob_synced_ref(&lp.common.lv.store, key) else {
-                return;
-            };
-            let Some(m) = lp.common.lv.bodies.mobs.get_mut(key) else {
-                return;
-            };
-            if let Some(playing) = playing
-                && allay::hears_jukebox(m, base, pos)
-            {
-                let at = pos.map(|v| v.floor() as i32);
-                allay::set_jukebox_playing(m, base, synced, at, playing, server_damage_tags!(self));
+            if matches!(
+                event,
+                "minecraft:jukebox_play" | "minecraft:jukebox_stop_play"
+            ) {
+                let Some(dancing) = allay_jukebox_change(
+                    &lp.common.lv.store,
+                    &mut lp.common.lv.bodies.mobs,
+                    key,
+                    event,
+                    pos,
+                    server_damage_tags!(self),
+                ) else {
+                    return;
+                };
+                self.ensure_host_store_scope(lp);
+                let pin = self
+                    .server
+                    .levels
+                    .0
+                    .pin_lifetime(lp.common.lv.store.lifetime())
+                    .expect("installed level lifetime is open");
+                write_allay_dancing(
+                    &mut lp.common.lv.store,
+                    self.server.levels.0.directory_mut(),
+                    pin,
+                    key,
+                    dancing,
+                );
             }
         }
     }
@@ -1910,7 +1919,7 @@ impl crate::game::ServerGame<'_> {
     ) {
         if let Some(t) = mob_key(lp, id)
             .and_then(|key| lp.common.lv.bodies.mobs.get(key))
-            .and_then(|m| m.last_damage.map(|(_, t)| t))
+            .and_then(|m| m.last_damage.map(|hit| hit.tick))
         {
             lp.lv.sculk.damaged.insert(id, t);
         }
@@ -4012,7 +4021,10 @@ pub(in crate::game) mod tests {
                             .mobs
                             .get_mut(key)
                             .expect("pig is a mob")
-                            .last_damage = Some((Damage::of(DamageKind::Generic), tick));
+                            .last_damage = Some(sunrise_sim::health::CommittedBlow::synthetic(
+                            Damage::of(DamageKind::Generic),
+                            tick,
+                        ));
                     };
 
                     // Real VanillaGameEvent hook observes damage events and mod panics are contained cleanly.
@@ -4576,6 +4588,386 @@ pub mod item_use_event_fixture {
         if RECORDING.get() {
             EVENTS.with(|events| events.borrow_mut().push((event, pos, source)));
         }
+    }
+}
+
+/// `Allay.JukeboxListener.handleGameEvent` + `Allay.setJukeboxPlaying`: the new dance state, if it changed.
+fn allay_jukebox_change(
+    store: &sunrise_sim::store::entity_store::EntityStore<
+        sunrise_sim::store::occupant::ServerOccupant,
+    >,
+    mobs: &mut sunrise_sim::store::column::SlotColumn<sunrise_sim::mobs::Mob>,
+    key: EntityKey,
+    event: &str,
+    pos: [f64; 3],
+    tags: &sunrise_game_data::tags::TagGeneration,
+) -> Option<bool> {
+    let playing = match event {
+        "minecraft:jukebox_play" => true,
+        "minecraft:jukebox_stop_play" => false,
+        _ => return None,
+    };
+    let base = store.base(key)?;
+    let synced = sunrise_sim::mobs::mob_synced_ref(store, key)?;
+    let m = mobs.get_mut(key)?;
+    if !allay::hears_jukebox(m, base, pos) {
+        return None;
+    }
+    let before = m.extra.flag;
+    let at = pos.map(|v| v.floor() as i32);
+    allay::set_jukebox_playing(m, base, synced, at, playing, tags);
+    (m.extra.flag != before).then_some(m.extra.flag)
+}
+
+/// `Allay.setDancing`'s `entityData.set`: the next scheduled tracker pass sends it, without the allay's own tick.
+fn write_allay_dancing(
+    store: &mut sunrise_sim::store::entity_store::EntityStore<
+        sunrise_sim::store::occupant::ServerOccupant,
+    >,
+    directory: &mut sunrise_sim::store::owner::ServerDirectory,
+    pin: sunrise_sim::store::level_lifetime::LevelPin,
+    key: EntityKey,
+    dancing: bool,
+) {
+    let mut edit = store.edit_server(directory, pin);
+    if let Some(mut synced) = edit.synced(sunrise_sim::store::occupant::ServerOccupant::Entity(key))
+        && let Some(mut v) = synced.view::<sunrise_sim::store::classes_generated::AllayC>()
+    {
+        let _ = v.set(
+            sunrise_sim::store::classes_generated::AllayC::DATA_DANCING,
+            dancing,
+        );
+    }
+    edit.commit();
+}
+
+#[cfg(test)]
+mod allay_jukebox_dancing_tests {
+    use super::*;
+    use mod_api::EntityId;
+    use std::sync::Arc;
+    use sunrise_core::geometry::{Aabb, Vec3};
+    use sunrise_protocol::entity_data::Value;
+    use sunrise_sim::mobs::{Mob, MobType, MobTypes};
+    use sunrise_sim::store::base::{DEFAULT_MAX_AIR, EntityBase};
+    use sunrise_sim::store::classes_generated::AllayC;
+    use sunrise_sim::store::cold::ColdBase;
+    use sunrise_sim::store::column::SlotColumn;
+    use sunrise_sim::store::entity_store::EntityStore;
+    use sunrise_sim::store::level_lifetime::{LevelLives, LevelRegistryPin};
+    use sunrise_sim::store::occupant::ServerOccupant;
+    use sunrise_sim::store::owner::ServerDirectory;
+
+    fn allay_kind() -> Arc<MobType> {
+        let dir = sunrise_gameplay_common::game::test_fixtures::tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("entity-types.json"),
+            r#"{"minecraft:allay":{"width":0.35,"height":0.6,"eye_height":0.36,"category":"creature","fire_immune":false,"attributes":{"minecraft:max_health":20.0,"minecraft:flying_speed":0.1,"minecraft:movement_speed":0.1}}}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("items.json"), "{}").unwrap();
+        let attributes = Arc::new(
+            sunrise_world::attributes::entity::Catalog::from_json(&serde_json::json!({
+                "data_version": sunrise_world::DATA_VERSION,
+                "attributes": [],
+                "entities": {},
+            }))
+            .unwrap(),
+        );
+        let types = MobTypes::load_for_server(root, &attributes).unwrap();
+        Arc::new(types.types["minecraft:allay"].clone())
+    }
+
+    fn spawn_allay(
+        lives: &LevelLives,
+        dir: &mut ServerDirectory,
+        store: &mut EntityStore<ServerOccupant>,
+        mobs: &mut SlotColumn<Mob>,
+        kind: &Arc<MobType>,
+        id: u32,
+        pos: Vec3,
+    ) -> EntityKey {
+        let mut mob = Mob::new(Arc::clone(kind), 0.0);
+        mob.extra.allay = Some(Box::default());
+        let base = EntityBase::new(
+            EntityId::new(id).expect("nonzero"),
+            mod_api::__private::entity_types::ALLAY,
+            [2577, 0, 0, id as i32],
+            pos,
+            DEFAULT_MAX_AIR,
+        );
+        let pin = lives.pin(store.lifetime()).expect("open");
+        let key = store
+            .edit_server_direct(dir, pin)
+            .spawn(
+                base,
+                ColdBase::new(),
+                Aabb::new(
+                    Vec3::new(pos.x - 0.175, pos.y, pos.z - 0.175),
+                    Vec3::new(pos.x + 0.175, pos.y + 0.6, pos.z + 0.175),
+                ),
+                false,
+            )
+            .expect("spawn allay");
+        mobs.insert(key, mob);
+        key
+    }
+
+    fn synced_dancing(
+        lives: &LevelLives,
+        dir: &mut ServerDirectory,
+        store: &mut EntityStore<ServerOccupant>,
+        key: EntityKey,
+    ) -> bool {
+        let pin = lives.pin(store.lifetime()).expect("open");
+        store
+            .edit_server_direct(dir, pin)
+            .synced(ServerOccupant::Entity(key))
+            .expect("allay synced")
+            .view::<AllayC>()
+            .expect("allay class")
+            .get(AllayC::DATA_DANCING)
+    }
+
+    fn drain_dirty_dancing(
+        store: &mut EntityStore<ServerOccupant>,
+        key: EntityKey,
+    ) -> Option<bool> {
+        let mut out = Vec::new();
+        sunrise_sim::lan::track::pack_entity_dirty(store, key, &mut out);
+        let rest = store.level_at_rest().expect("at rest");
+        store.clear_synced_dirty_at_rest(ServerOccupant::Entity(key), &rest);
+        out.into_iter().find_map(|entry| match entry.to_wire() {
+            (16, _, Value::Bool(v)) => Some(v),
+            _ => None,
+        })
+    }
+
+    /// Reproduces the exact vanilla 26.3 timeline from
+    /// `tools/test_allay_jukebox_source_parity.py`:
+    /// - jukebox A & C start -> tick 1 `jukebox_play` sets `DATA_DANCING = true`
+    /// - jukebox B starts (tick 5), stops (tick 30), restarts (tick 40)
+    /// - jukebox A & C stop (tick 50, frozen) -> `DATA_DANCING = false` immediately before tick 51
+    /// - jukebox B's next `jukebox_play` (tick 61) -> allay 1 `DATA_DANCING = true` at tick 61.
+    #[test]
+    fn allay_jukebox_play_and_stop_sync_data_dancing_immediately_on_vanilla_timeline() {
+        let mut lives = LevelLives::default();
+        let life = lives.open(sunrise_core::LevelKey::OVERWORLD);
+        let mut dir = ServerDirectory::default();
+        let mut store = EntityStore::new(life);
+        let mut mobs = SlotColumn::new();
+        let kind = allay_kind();
+        let tags = sunrise_entity_data::damage::test_generation(&[]);
+
+        let y = 221.0;
+        let allay1 = spawn_allay(
+            &lives,
+            &mut dir,
+            &mut store,
+            &mut mobs,
+            &kind,
+            1,
+            Vec3::new(8.5, y, 8.5),
+        );
+        let allay2 = spawn_allay(
+            &lives,
+            &mut dir,
+            &mut store,
+            &mut mobs,
+            &kind,
+            2,
+            Vec3::new(40.5, y, 8.5),
+        );
+        let juke_a = [5.5, y + 0.5, 8.5];
+        let juke_b = [12.5, y + 0.5, 8.5];
+        let juke_c = [37.5, y + 0.5, 8.5];
+
+        // Clear initial spawn dirtiness.
+        drain_dirty_dancing(&mut store, allay1);
+        drain_dirty_dancing(&mut store, allay2);
+        assert!(!synced_dancing(&lives, &mut dir, &mut store, allay1));
+        assert!(!synced_dancing(&lives, &mut dir, &mut store, allay2));
+
+        let deliver = |store: &mut EntityStore<ServerOccupant>,
+                       dir: &mut ServerDirectory,
+                       mobs: &mut SlotColumn<Mob>,
+                       event: &str,
+                       pos: [f64; 3]| {
+            for key in [allay1, allay2] {
+                if let Some(dancing) = allay_jukebox_change(store, mobs, key, event, pos, &tags) {
+                    let pin = lives.pin(store.lifetime()).expect("open");
+                    write_allay_dancing(store, dir, pin, key, dancing);
+                }
+            }
+        };
+
+        // Tick 1: jukebox A and C emit jukebox_play at ticks == 0.
+        // Both allays must have DATA_DANCING = true and dirty immediately at tick 1.
+        deliver(
+            &mut store,
+            &mut dir,
+            &mut mobs,
+            "minecraft:jukebox_play",
+            juke_a,
+        );
+        deliver(
+            &mut store,
+            &mut dir,
+            &mut mobs,
+            "minecraft:jukebox_play",
+            juke_c,
+        );
+        assert!(
+            synced_dancing(&lives, &mut dir, &mut store, allay1),
+            "allay1 must dance at tick 1"
+        );
+        assert!(
+            synced_dancing(&lives, &mut dir, &mut store, allay2),
+            "allay2 must dance at tick 1"
+        );
+        assert_eq!(drain_dirty_dancing(&mut store, allay1), Some(true));
+        assert_eq!(drain_dirty_dancing(&mut store, allay2), Some(true));
+
+        // Tick 6: jukebox B emits jukebox_play; allay 1 already dances to A.
+        deliver(
+            &mut store,
+            &mut dir,
+            &mut mobs,
+            "minecraft:jukebox_play",
+            juke_b,
+        );
+        assert!(synced_dancing(&lives, &mut dir, &mut store, allay1));
+        assert_eq!(drain_dirty_dancing(&mut store, allay1), None);
+
+        // Tick 30: jukebox B stops; allay 1 still dances to A.
+        deliver(
+            &mut store,
+            &mut dir,
+            &mut mobs,
+            "minecraft:jukebox_stop_play",
+            juke_b,
+        );
+        assert!(synced_dancing(&lives, &mut dir, &mut store, allay1));
+        assert_eq!(drain_dirty_dancing(&mut store, allay1), None);
+
+        // Tick 41: restarted jukebox B emits jukebox_play; allay 1 still dances to A.
+        deliver(
+            &mut store,
+            &mut dir,
+            &mut mobs,
+            "minecraft:jukebox_play",
+            juke_b,
+        );
+        assert!(synced_dancing(&lives, &mut dir, &mut store, allay1));
+        assert_eq!(drain_dirty_dancing(&mut store, allay1), None);
+
+        // Tick 50 (a_stop, while frozen before tick 51): jukebox A and C stop.
+        // Both allays must stop dancing and mark DATA_DANCING = false dirty immediately.
+        deliver(
+            &mut store,
+            &mut dir,
+            &mut mobs,
+            "minecraft:jukebox_stop_play",
+            juke_a,
+        );
+        deliver(
+            &mut store,
+            &mut dir,
+            &mut mobs,
+            "minecraft:jukebox_stop_play",
+            juke_c,
+        );
+        assert!(
+            !synced_dancing(&lives, &mut dir, &mut store, allay1),
+            "allay1 must stop immediately on a_stop"
+        );
+        assert!(
+            !synced_dancing(&lives, &mut dir, &mut store, allay2),
+            "allay2 must stop immediately on a_stop"
+        );
+        assert_eq!(drain_dirty_dancing(&mut store, allay1), Some(false));
+        assert_eq!(drain_dirty_dancing(&mut store, allay2), Some(false));
+
+        // Tick 61: jukebox B's next 20-tick jukebox_play restarts allay 1 immediately.
+        deliver(
+            &mut store,
+            &mut dir,
+            &mut mobs,
+            "minecraft:jukebox_play",
+            juke_b,
+        );
+        assert!(
+            synced_dancing(&lives, &mut dir, &mut store, allay1),
+            "allay1 must restart at tick 61"
+        );
+        assert!(
+            !synced_dancing(&lives, &mut dir, &mut store, allay2),
+            "allay2 is out of range of B"
+        );
+        assert_eq!(drain_dirty_dancing(&mut store, allay1), Some(true));
+        assert_eq!(drain_dirty_dancing(&mut store, allay2), None);
+    }
+
+    #[test]
+    fn allay_jukebox_no_ai_and_out_of_range_do_not_dirty_data_dancing() {
+        let mut lives = LevelLives::default();
+        let life = lives.open(sunrise_core::LevelKey::OVERWORLD);
+        let mut dir = ServerDirectory::default();
+        let mut store = EntityStore::new(life);
+        let mut mobs = SlotColumn::new();
+        let kind = allay_kind();
+        let tags = sunrise_entity_data::damage::test_generation(&[]);
+
+        let key = spawn_allay(
+            &lives,
+            &mut dir,
+            &mut store,
+            &mut mobs,
+            &kind,
+            1,
+            Vec3::new(8.5, 64.0, 8.5),
+        );
+        drain_dirty_dancing(&mut store, key);
+
+        // Out of range (> 10 blocks): ignored.
+        let change = allay_jukebox_change(
+            &store,
+            &mut mobs,
+            key,
+            "minecraft:jukebox_play",
+            [25.5, 64.5, 8.5],
+            &tags,
+        );
+        assert_eq!(change, None);
+        assert!(!synced_dancing(&lives, &mut dir, &mut store, key));
+        assert_eq!(drain_dirty_dancing(&mut store, key), None);
+
+        // NoAI allay in range: ignored.
+        let pin = lives.pin(store.lifetime()).expect("open");
+        if let Some(mut synced) = store
+            .edit_server_direct(&mut dir, pin)
+            .synced(ServerOccupant::Entity(key))
+            && let Some(mut v) = synced.view::<sunrise_sim::store::classes_generated::MobC>()
+        {
+            let _ = v.set(
+                sunrise_sim::store::classes_generated::MobC::DATA_MOB_FLAGS_ID,
+                1i8,
+            );
+        }
+        drain_dirty_dancing(&mut store, key);
+
+        let change = allay_jukebox_change(
+            &store,
+            &mut mobs,
+            key,
+            "minecraft:jukebox_play",
+            [5.5, 64.5, 8.5],
+            &tags,
+        );
+        assert_eq!(change, None);
+        assert!(!synced_dancing(&lives, &mut dir, &mut store, key));
+        assert_eq!(drain_dirty_dancing(&mut store, key), None);
     }
 }
 

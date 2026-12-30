@@ -330,7 +330,8 @@ fn data_slot_sizing_after_creation_and_load_joins_the_existing_journal() {
                     "minecraft:stone",
                     &Default::default(),
                 );
-                let (loaded_pos, loaded) = sunrise_sim::save::decode_block_entity(&saved).unwrap();
+                let (loaded_pos, loaded) =
+                    sunrise_sim::save::decode_block_entity(&saved, &Default::default()).unwrap();
                 lp.common.lv.world.block_entities.remove(&pos);
                 assert_eq!(
                     entity.set_data_slots(

@@ -15,7 +15,7 @@ use mod_api::{
     IngredientPredicate,
 };
 use serde_json::Value;
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 /// The kind an ingredient object names: `neoforge:ingredient_type` in
 /// current NeoForge, `type` in older packs.
@@ -31,9 +31,9 @@ pub(super) fn ingredient_kind(o: &serde_json::Map<String, Value>) -> Option<&str
 // exhaustive: the game builds it with a literal; mods only read it
 pub struct Ingredient {
     /// Full candidate set; a non-simple predicate tests each concrete stack.
-    pub items: HashSet<String>,
+    pub items: Arc<HashSet<String>>,
     /// Default-stack display/simple-match order; may be empty for non-simple kinds.
-    pub order: Vec<String>,
+    pub order: Arc<Vec<String>>,
     /// Original `#tag` name (without `#`) when the ingredient JSON was a tag reference,
     /// preserved for vanilla `HolderSet::Tag` / `TagSlotDisplay` wire encoding.
     pub tag: Option<String>,
@@ -46,14 +46,13 @@ pub struct Ingredient {
     /// Built-in predicate evaluated against the concrete stack.
     pub rule: Option<IngredientRule>,
     /// Validated decoded component predicate, shared by all candidate checks.
-    pub compiled: Option<std::sync::Arc<components::ComponentPredicate>>,
+    pub compiled: Option<Arc<components::ComponentPredicate>>,
     /// Slot display override; membership continues to use `items`.
     pub display: Option<sunrise_core::nbt::Compound>,
     /// Resolved slot display stacks; never used for placement or matching.
     pub shown: Option<Vec<ItemStack>>,
     /// Shared prototypes of the load that parsed this ingredient.
-    pub component_defaults:
-        std::sync::Arc<std::collections::HashMap<String, sunrise_core::nbt::Compound>>,
+    pub component_defaults: Arc<std::collections::HashMap<String, sunrise_core::nbt::Compound>>,
 }
 impl Ingredient {
     /// Why a recipe file's components are not persistent, which refuses the file.
@@ -66,7 +65,7 @@ impl Ingredient {
     }
     fn prepare_components_checked(&mut self, items: &Items) -> Result<(), String> {
         if let Some(rule) = &self.rule {
-            let compiled = std::sync::Arc::new(components::ComponentPredicate::compile(
+            let compiled = Arc::new(components::ComponentPredicate::compile(
                 rule,
                 &self.items,
                 items,
@@ -104,6 +103,17 @@ impl Ingredient {
         display_stacks(display, items)
     }
 
+    /// The concrete stacks the recipe book shows for this ingredient, in
+    /// display order. Component-patched stacks take precedence over defaults.
+    pub(crate) fn display_stacks(&self) -> Vec<ItemStack> {
+        self.shown.clone().unwrap_or_else(|| {
+            self.order
+                .iter()
+                .map(|item| ItemStack::new(item, 1))
+                .collect()
+        })
+    }
+
     /// Whether item membership fully determines shapeless matching.
     pub fn is_simple(&self) -> bool {
         let mut pending = vec![self];
@@ -121,8 +131,8 @@ impl Ingredient {
     /// The items of a list, in order.
     pub fn of(items: Vec<String>) -> Self {
         Self {
-            items: items.iter().cloned().collect(),
-            order: items,
+            items: Arc::new(items.iter().cloned().collect()),
+            order: Arc::new(items),
             tag: None,
             custom: None,
             children: None,
@@ -225,8 +235,8 @@ impl Ingredient {
             None => None,
         };
         let mut ingredient = Self {
-            items: walked.set,
-            order: walked.order,
+            items: Arc::new(walked.set),
+            order: Arc::new(walked.order),
             tag,
             custom: walked.custom,
             rule: walked.rule,
@@ -253,9 +263,9 @@ impl Ingredient {
             _ => return Ok(ingredient),
         };
         if ingredient.is_simple() {
-            ingredient.items = order.iter().cloned().collect();
+            ingredient.items = Arc::new(order.iter().cloned().collect());
         }
-        ingredient.order = order;
+        ingredient.order = Arc::new(order);
         Ok(ingredient)
     }
 }

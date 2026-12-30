@@ -34,7 +34,7 @@ fn a_fireball_narrows_its_explosion_power_to_a_byte() {
             ("Pos", doubles(&[4.5, 205.0, 4.5])),
             ("ExplosionPower", saved),
         ]);
-        let fireball = fireball_from_nbt(&input, None).unwrap();
+        let fireball = fireball_from_nbt(&input, None, &Default::default()).unwrap();
         assert!(
             matches!(fireball.kind, ProjectileKind::LargeFireball { power } if power == expected),
             "{expected}"
@@ -53,7 +53,7 @@ fn decoded_stand_fall_distance_survives_save_without_raw_or_with_stale_raw() {
                 ("fall_distance", Tag::Double(distance.to_bits())),
             ]);
             let (stand, at, motion, rotation, fall_distance) =
-                armor_stand_from_nbt(&input).unwrap();
+                armor_stand_from_nbt(&input, &Default::default()).unwrap();
             let mut base = EntityBase::new(
                 EntityId::new(1).unwrap(),
                 vt::ARMOR_STAND,

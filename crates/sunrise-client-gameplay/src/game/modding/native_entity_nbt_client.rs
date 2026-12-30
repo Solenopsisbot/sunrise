@@ -298,7 +298,7 @@ impl ClientGame<'_> {
             Some(Target::Crystal(_)) => {
                 let c = lp.common.lv.bodies.crystals.get(key)?;
                 let b = self.client.replica_store.base(key)?;
-                let mut tag = c.to_nbt(uuid, None);
+                let mut tag = c.to_nbt(b.velocity, uuid, None);
                 if let Tag::Compound(fields) = &mut tag {
                     let p = b.position();
                     fields.insert("Pos".into(), sunrise_sim::save::doubles(&[p.x, p.y, p.z]));

@@ -45,7 +45,7 @@ impl VaultConfig {
     /// `VaultConfig.CODEC`: a field that fails to decode takes its default
     /// (the key's is none); an activation range past the deactivation range
     /// fails the whole config.
-    fn decode(tag: &Tag) -> Option<Self> {
+    fn decode(tag: &Tag, items: &sunrise_items::items::Items) -> Option<Self> {
         let Tag::Compound(_) = tag else {
             return None;
         };
@@ -57,7 +57,7 @@ impl VaultConfig {
                 .unwrap_or_else(|| DEFAULT_LOOT_TABLE.into()),
             activation_range: range("activation_range", DEFAULT_ACTIVATION_RANGE),
             deactivation_range: range("deactivation_range", DEFAULT_DEACTIVATION_RANGE),
-            key_item: tag.get("key_item").and_then(stack),
+            key_item: tag.get("key_item").and_then(|tag| stack(tag, items)),
             override_loot_table_to_display: identifier(tag.get("override_loot_table_to_display")),
         };
         (config.activation_range <= config.deactivation_range).then_some(config)
@@ -192,14 +192,14 @@ fn identifier(t: Option<&Tag>) -> Option<String> {
     }
 }
 /// `ItemStack.CODEC`: an item other than air, 1 to 99 of it.
-fn stack(tag: &Tag) -> Option<ItemStack> {
+fn stack(tag: &Tag, items: &sunrise_items::items::Items) -> Option<ItemStack> {
     let id = identifier(tag.get("id"))?;
     if let Some(count) = tag.get("count")
         && !sunrise_game_data::nbt_value::number(Some(count)).is_some_and(|c| (1..=99).contains(&c))
     {
         return None;
     }
-    let mut item = sunrise_items::item_nbt::item_from_nbt(tag)?;
+    let mut item = sunrise_items::item_nbt::item_from_nbt(tag, items)?;
     item.item = id.as_str().into();
     (&*item.item != "minecraft:air").then_some(item)
 }
@@ -247,11 +247,14 @@ impl Vault {
     }
     /// `loadAdditional`. `VaultServerData.set` leaves the total of ejections
     /// out, so a vault loaded mid-ejection counts from 0.
-    pub fn load(tag: &Tag) -> Self {
+    pub fn load(tag: &Tag, items: &sunrise_items::items::Items) -> Self {
         let mut v = Self {
             config: tag
                 .get("config")
-                .map_or_else(|| Some(VaultConfig::default()), VaultConfig::decode)
+                .map_or_else(
+                    || Some(VaultConfig::default()),
+                    |tag| VaultConfig::decode(tag, items),
+                )
                 .unwrap_or_default(),
             ..Self::default()
         };
@@ -264,7 +267,7 @@ impl Vault {
             v.items_to_eject = match get("items_to_eject") {
                 Some(Tag::List(list)) => list
                     .iter()
-                    .map(stack)
+                    .map(|tag| stack(tag, items))
                     .collect::<Option<_>>()
                     .unwrap_or_default(),
                 _ => Vec::new(),
@@ -273,13 +276,22 @@ impl Vault {
         if let Some(Tag::Compound(_)) = tag.get("shared_data") {
             let shared = tag.get("shared_data");
             let get = |k: &str| shared.and_then(|s| s.get(k));
-            v.display_item = get("display_item").and_then(stack);
+            v.display_item = get("display_item").and_then(|tag| stack(tag, items));
             v.connected_players = uuids(get("connected_players")).unwrap_or_default();
             v.connected_particles_range =
                 sunrise_game_data::nbt_value::float(get("connected_particles_range"))
                     .unwrap_or(DEFAULT_DEACTIVATION_RANGE);
         }
         v
+    }
+    pub(crate) fn settle_stacks(&mut self, items: &sunrise_items::items::Items) {
+        let held = self.config.key_item.iter_mut();
+        for stack in held
+            .chain(&mut self.items_to_eject)
+            .chain(&mut self.display_item)
+        {
+            stack.settle(items);
+        }
     }
     /// `saveAdditional`: the config, shared data and server data.
     pub fn save(&self, items: &sunrise_items::items::Items) -> Vec<(&'static str, Tag)> {
@@ -645,15 +657,20 @@ mod tests {
 
     #[test]
     fn a_missing_config_is_the_trial_key_and_an_invalid_one_too() {
-        assert_eq!(Vault::load(&tag("{}")).config, VaultConfig::default());
-        let v = Vault::load(&tag(
-            "{config:{activation_range:5.0d,deactivation_range:4.0d}}",
-        ));
+        assert_eq!(
+            Vault::load(&tag("{}"), &Default::default()).config,
+            VaultConfig::default()
+        );
+        let v = Vault::load(
+            &tag("{config:{activation_range:5.0d,deactivation_range:4.0d}}"),
+            &Default::default(),
+        );
         assert_eq!(v.config, VaultConfig::default());
         // A config without a key never opens.
-        let v = Vault::load(&tag(
-            r#"{config:{loot_table:"minecraft:chests/trial_chambers/reward_ominous"}}"#,
-        ));
+        let v = Vault::load(
+            &tag(r#"{config:{loot_table:"minecraft:chests/trial_chambers/reward_ominous"}}"#),
+            &Default::default(),
+        );
         assert_eq!(v.config.key_item, None);
         assert!(!v.can_eject_reward(VaultState::Active));
     }
@@ -728,10 +745,13 @@ mod tests {
 
     #[test]
     fn saved_data_round_trips() {
-        let v = Vault::load(&tag(
-            r#"{server_data:{rewarded_players:[[I;0,0,0,1]],state_updating_resumes_at:40L,items_to_eject:[{id:"minecraft:emerald",count:3}]},shared_data:{display_item:{id:"minecraft:emerald",count:3}}}"#,
-        ));
+        let v = Vault::load(
+            &tag(
+                r#"{server_data:{rewarded_players:[[I;0,0,0,1]],state_updating_resumes_at:40L,items_to_eject:[{id:"minecraft:emerald",count:3}]},shared_data:{display_item:{id:"minecraft:emerald",count:3}}}"#,
+            ),
+            &Default::default(),
+        );
         let saved = Tag::compound(v.save(&Default::default()));
-        assert_eq!(Vault::load(&saved), v);
+        assert_eq!(Vault::load(&saved, &Default::default()), v);
     }
 }

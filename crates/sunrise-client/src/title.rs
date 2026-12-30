@@ -184,6 +184,8 @@ pub enum Alert {
     /// `symlink_warning.title.world`
     /// (`NoticeWithLinkScreen.createWorldSymlinkWarningScreen`).
     Symlink,
+    /// `datapackFailure.safeMode.failed.title`.
+    SafeMode,
 }
 #[derive(Clone, Debug)]
 pub enum Mode {
@@ -271,6 +273,11 @@ pub enum Mode {
         /// An AlertScreen, not the access failure.
         alert: Option<Alert>,
     },
+    /// The data packs of the world failed to load: Safe Mode opens it with vanilla's alone, Back
+    /// leaves it closed.
+    PacksRefused {
+        world: WorldEntry,
+    },
     /// `CreateWorldScreen.applyNewPackConfig`'s ConfirmScreen when the selected packs fail to
     /// load: Back reopens the Data Packs screen with the selection it had, Reset with the default.
     PackValidationFailed {
@@ -332,6 +339,10 @@ pub enum Action {
     /// `ConfirmLinkScreen.copyToClipboard`.
     CopyText(String),
     Play {
+        folder: String,
+    },
+    /// Opens the world with the vanilla data pack only, this once.
+    PlaySafe {
         folder: String,
     },
     Create {
@@ -659,6 +670,7 @@ impl Mode {
             Self::Recover { .. } => "world_recover",
             Self::Recovered { .. } => "world_recovered",
             Self::Error { .. } => "error",
+            Self::PacksRefused { .. } => "packs_refused",
             Self::PackValidationFailed { .. } => "pack_validation_failed",
             Self::Multiplayer(screen) => screen.id(),
             Self::MultiplayerWarning { .. } => "multiplayer_warning",
@@ -666,6 +678,14 @@ impl Mode {
             Self::BanNotice(_) => "ban_notice",
         }
     }
+}
+
+/// What the screen of a world whose data packs failed to load says.
+fn packs_refused_message() -> String {
+    lang::get_or(
+        "datapackFailure.title",
+        "Errors in the currently selected data pack(s) prevented the world from loading.\nYou can either try to load it with only the vanilla data pack (\"Safe Mode\"), or go back to the title screen and fix it manually.",
+    )
 }
 
 impl Title {
@@ -706,9 +726,21 @@ impl Title {
         }
         self.buttons(w, h)
             .into_iter()
-            .find(|b| crate::ui::hovered(pos, b.x, b.y, b.w, 20.0))
+            .find(|b| {
+                let [x, y, width, height] = self.button_rect(b);
+                crate::ui::hovered(pos, x, y, width, height)
+            })
             .map(|b| NavFocus::Button(b.id))
     }
+
+    fn button_rect(&self, button: &Button) -> [f32; 4] {
+        let height = match &self.mode {
+            Mode::Realms(screen) if screen.reset_tile_image(button.id).is_some() => 69.0,
+            _ => 20.0,
+        };
+        [button.x, button.y, button.w, height]
+    }
+
     /// Which activation is shown, independent of the screen's layout or id.
     pub fn mode_activation(&self) -> u64 {
         self.mode_activation
@@ -844,6 +876,12 @@ impl Title {
             pack_validation_from: PackScreen::DataPacks,
             last_world_click: None,
         }
+    }
+    /// The data packs a new world offers beside the game's own.
+    pub fn additional_data_packs(
+        &self,
+    ) -> std::sync::Arc<[std::sync::Arc<crate::datapack::DataPack>]> {
+        self.additional_data_packs.clone()
     }
     /// Retain additional repository sources across world-creation screens.
     pub fn set_additional_data_packs(
@@ -1360,6 +1398,31 @@ impl Title {
             message: error.to_string(),
             return_to,
             alert: None,
+        });
+    }
+
+    /// The world in `folder` did not open because its data packs failed to load.
+    pub fn packs_refused(&mut self, folder: &str) {
+        let world = list_worlds(&self.saves)
+            .into_iter()
+            .find(|w| w.folder == folder)
+            .unwrap_or_else(|| {
+                WorldEntry::corrupted(folder.to_owned(), std::time::SystemTime::now())
+            });
+        self.set_mode(Mode::PacksRefused { world });
+    }
+
+    /// The world in `folder` did not open in safe mode either.
+    pub fn safe_mode_failed(&mut self, folder: &str) {
+        self.return_to_list(Some(folder));
+        let return_to = Box::new(self.mode.clone());
+        self.set_mode(Mode::Error {
+            message: lang::get_or(
+                "datapackFailure.safeMode.failed.description",
+                "This world contains invalid or corrupted save data.",
+            ),
+            return_to,
+            alert: Some(Alert::SafeMode),
         });
     }
 
@@ -2012,6 +2075,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                     join(&[&get("recover_world.done.title", "Recovery done"), &message]),
                 )
             }
+            Mode::PacksRefused { .. } => ScreenInfo::new("packs_refused", packs_refused_message()),
             Mode::PackValidationFailed { .. } => ScreenInfo::new(
                 "pack_validation_failed",
                 get(
@@ -2027,6 +2091,10 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                     Some(Alert::Recreate) => {
                         get("selectWorld.recreate.error.title", "An error occurred!")
                     }
+                    Some(Alert::SafeMode) => get(
+                        "datapackFailure.safeMode.failed.title",
+                        "Failed to load world in Safe Mode",
+                    ),
                     Some(Alert::Symlink) => get(
                         "symlink_warning.title.world",
                         "The world folder contains links",
@@ -2069,7 +2137,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
     /// buttons' own message and tooltip, in the order the screen adds them.
     fn button_narration(&self, b: &Button) -> crate::widgets::Narratable {
         use crate::widgets::Narratable;
-        let rect = [b.x, b.y, b.w, 20.0];
+        let rect = self.button_rect(b);
         match &self.mode {
             Mode::Main => {}
             Mode::Create {
@@ -2334,7 +2402,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                     Some(label.as_ref()),
                     None,
                     occ,
-                    [b.x, b.y, b.w, 20.0],
+                    self.button_rect(b),
                     b.enabled,
                 )
                 .is_some_and(|[bx, by, bw, bh]| x >= bx && x < bx + bw && y >= by && y < by + bh)
@@ -2450,7 +2518,22 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 Action::None
             }
             (Mode::Realms(screen), hit) => {
+                let reset_tiles_open = matches!(
+                    screen.subscreen,
+                    crate::realms::SubScreen::ResetWorld { reset: None, .. }
+                );
                 let outcome = screen.click(hit, x, y, (w, h));
+                if reset_tiles_open
+                    && !matches!(
+                        screen.subscreen,
+                        crate::realms::SubScreen::ResetWorld { reset: None, .. }
+                    )
+                {
+                    // The reset screen closed; its old id must not remain the keyboard
+                    // focus on the next screen.
+                    self.focused_button = None;
+                    *handled = true;
+                }
                 // `AbstractSelectionList.mouseClicked`: a row takes the keyboard focus
                 // from the buttons.
                 if screen.take_list_click() {
@@ -2460,6 +2543,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 *handled |= !matches!(&outcome, crate::realms::Outcome::None);
                 match outcome {
                     crate::realms::Outcome::Back => {
+                        self.focused_button = None;
                         self.activate_mode(Mode::Main);
                         Action::None
                     }
@@ -2476,6 +2560,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                         // upload into the Realm's slot instead of a local world.
                         self.realms_create = Some(request);
                         self.create_return_to_main = false;
+                        self.focused_button = None;
                         self.activate_mode(self.new_world());
                         Action::None
                     }
@@ -2770,6 +2855,15 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             (Mode::Recover { .. } | Mode::Recovered { .. }, Some(91 | 93)) => {
                 self.escape();
                 Action::None
+            }
+            (Mode::PacksRefused { world }, Some(id @ (104 | 105))) => {
+                let folder = world.folder.clone();
+                self.return_to_list(Some(&folder));
+                if id == 104 {
+                    Action::PlaySafe { folder }
+                } else {
+                    Action::None
+                }
             }
             (Mode::PackValidationFailed { .. }, Some(id @ (104 | 105))) => {
                 self.answer_pack_validation(id == 104);
@@ -3111,7 +3205,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                         Some(label.as_ref()),
                         None,
                         occ,
-                        [b.x, b.y, b.w, 20.0],
+                        self.button_rect(b),
                         b.enabled,
                     )
                     .is_some()
@@ -3792,6 +3886,8 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         match &self.mode {
             // OptimizeWorldScreen: `shouldCloseOnEsc` is false; the Backup wait takes no input.
             Mode::Backup { .. } | Mode::Optimize { .. } => {}
+            // Escape does not close it either: one of its two buttons answers.
+            Mode::PacksRefused { .. } => {}
             Mode::MissingMods { .. } => self.leave_closed_for_missing_mods(),
             // BackupConfirmScreen.keyPressed: Escape runs `onCancel`, the Edit World screen again.
             Mode::OptimizeConfirm { world, name, .. } | Mode::AdoptBiomeRegions { world, name } => {

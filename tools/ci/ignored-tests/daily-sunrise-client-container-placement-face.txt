@@ -1,0 +1,2 @@
+sunrise-client cut_layout::game::server_side::machines::can_place_item_tests::a_hopper_asks_with_the_face_it_inserts_through lib daily resources
+sunrise-client cut_layout::game::server_side::machines::can_place_item_tests::loot_commands_ask_with_no_face lib daily resources

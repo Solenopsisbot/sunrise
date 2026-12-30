@@ -167,7 +167,7 @@ fn death_weapon_immune_crossbow_cannot_replace_accepted_crossbow() {
                 let (shot, projectile) = arrow(game, lp, Some(ItemStack::new("minecraft:bow", 1)));
                 assert!(hit(game, lp, shot, &projectile, 2.0));
                 let dead = mob_body(lp, 70).clone();
-                assert_eq!(dead.last_damage.unwrap().1, committed.1);
+                assert_eq!(dead.last_damage.unwrap().tick, committed.tick);
                 let mut dead_synced = owned_synced(lp, 70);
                 dead_synced.set_health(0.0);
                 let base = base_of(lp, 70);
@@ -214,7 +214,7 @@ fn death_weapon_refused_crossbow_cannot_replace_accepted_longbow() {
                 );
                 assert!(!hit(game, lp, second_shot, &second, 1.0));
                 let dead = mob_body(lp, 70);
-                assert_eq!(dead.last_damage.unwrap().1, committed.unwrap().1);
+                assert_eq!(dead.last_damage.unwrap().tick, committed.unwrap().tick);
             });
         });
     });
@@ -274,7 +274,10 @@ fn death_weapon_riptide_iii_uses_spin_trident() {
                 motion.auto_spin_attack_ticks = 20;
                 motion.auto_spin_attack_item = Some(trident);
                 let mut dead = victim(game);
-                dead.last_damage = Some((Damage::player([0.0; 3]), 0));
+                dead.last_damage = Some(sunrise_sim::health::CommittedBlow::synthetic(
+                    Damage::player([0.0; 3]),
+                    0,
+                ));
                 dead.ai.last_hurt_by_player = 100;
                 let mut dead_synced = MobSyncedWork::for_mob(&dead, None);
                 dead_synced.set_health(0.0);
@@ -329,7 +332,10 @@ fn death_weapon_harming_potion_does_not_read_thrower_sword() {
             );
             let dead = mob_body(lp, 70);
             assert_eq!(mob_synced(lp, 70).health(), 0.0);
-            assert_eq!(dead.last_direct, Some("minecraft:splash_potion"));
+            assert_eq!(
+                dead.last_damage.and_then(|hit| hit.damage.direct),
+                Some("minecraft:splash_potion")
+            );
         });
     });
 }
@@ -348,7 +354,7 @@ fn death_weapon_different_killing_source_discards_projectile() {
             assert!(hit(game, lp, shot, &projectile, 1.0));
             assert!(mob_body(lp, 70).accepted_hit.is_some());
             let mut dead = mob_body(lp, 70).clone();
-            dead.last_damage = Some((
+            dead.last_damage = Some(sunrise_sim::health::CommittedBlow::synthetic(
                 Damage::of(DamageKind::Fall),
                 i64::from(base_of(lp, 70).tick_count) + 1,
             ));

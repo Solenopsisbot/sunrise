@@ -56,6 +56,15 @@ pub trait ItemsHost {
     #[decline_unavailable]
     fn jukebox_song(&self, stack: &ItemStack) -> Option<JukeboxSongInfo>;
     /// Side: both.
+    /// A stack's effective food properties (`FoodProperties` from its `minecraft:food`
+    /// component, the prototype's unless the stack overrides or removes it, plus the
+    /// `minecraft:consumable` eat seconds and apply-effects entries with their chances):
+    /// the read an AppleSkin style preview of the held or hovered stack renders from.
+    /// `None` where the stack is not food, its food component is removed, or the host
+    /// cannot answer; never panics on an unknown item.
+    #[decline_unavailable]
+    fn food_properties(&self, stack: &ItemStack) -> Option<FoodPropertiesView>;
+    /// Side: both.
     /// Item `item`'s cooking-fuel burn time in ticks (`FuelValues.burnDuration` of its `cooking_fuel`
     /// component, the data pack's context int provider resolved), None where it is no fuel. Every
     /// condition in the provider reads false here, while the furnace evaluates `block/fast_cooking`
@@ -109,7 +118,7 @@ pub trait ItemsHost {
     /// Parse one complete SNBT compound as a saved `ItemStack.CODEC` item:
     /// `{id:"minecraft:diamond_sword",count:1,components:{"minecraft:damage":5}}`
     /// (`stone` is `minecraft:stone`). `count` defaults to 1; a present number must be in
-    /// 1..=99 after Java’s `Number.intValue`. Unknown fields such as `Count` are ignored.
+    /// 1..=99, or up to a default size a mod raised past 99, after Java’s `Number.intValue`. Unknown fields such as `Count` are ignored.
     /// Trailing whitespace is allowed. The shared SNBT parser's structural rules apply,
     /// but no binary NBT byte quota is applied to the text. Bad syntax, an invalid item or
     /// component patch, and an unknown item return `None` and log the failure reason.
@@ -127,7 +136,8 @@ pub trait ItemsHost {
     /// `ComponentSerialization.CODEC` text components, canonical identifiers, and nested
     /// `ItemStackTemplate` objects. Transient components are omitted and prototype-equal
     /// components are elided. Returns [`ItemJsonError`] naming the failing field when the item
-    /// is unknown or air, `count` is outside `1..=99`, or a component cannot be encoded.
+    /// is unknown or air, `count` is outside `1..=99` (or a default size a mod raised past 99), or
+    /// a component cannot be encoded.
     #[forward_api_inputs]
     fn item_to_json(&self, stack: Option<&ItemStack>) -> Result<String, ItemJsonError>;
     /// Side: both.
@@ -136,14 +146,15 @@ pub trait ItemsHost {
     /// over `JsonOps`: `{}` decodes as `Ok(None)`, and
     /// `{"id":"...","count":N,"components":{...}}` decodes as `Ok(Some(stack))`, resolving
     /// item identifiers (outer and nested) and persistent component types against this side's
-    /// registries. `count` defaults to 1 and must be in `1..=99` after Java's `Number.intValue`;
+    /// registries. `count` defaults to 1 and must be in `1..=99`, or up to a default size a mod
+    /// raised past 99, after Java's `Number.intValue`;
     /// bare identifiers default to `minecraft:`; component removals use `"!id":{}`.
     ///
     /// Follows `JsonOps` type rules: booleans require JSON booleans, numbers require JSON
     /// numbers, `Unit` and removal payloads require JSON objects, and JSON `null` in optional
     /// record fields is treated as absent. Returns [`ItemJsonError`] naming the failing field on
     /// bad JSON, an unknown item or component, or a malformed value. Does not enforce resident
-    /// `max_stack_size` limits beyond `1..=99`; write boundaries check those separately.
+    /// `max_stack_size` limits beyond that range; write boundaries check those separately.
     #[forward_api_output]
     fn item_from_json(&self, json: &str) -> Result<Option<ItemStack>, ItemJsonError>;
     /// Side: both. Read the creative catalog against this world's active holders and flags.
@@ -253,6 +264,11 @@ pub trait ItemsBackend {
         advanced: bool,
         creative: bool,
     ) -> Option<Vec<TooltipElement>>;
+    /// Side: client. The ordinary fluid tooltip lines, with the current advanced-tooltip option
+    /// and edits from `fluid_tooltip` listeners, for a mod's own GUI. Returns None without a
+    /// live client world or if the lines cannot be represented.
+    #[forward_api_output]
+    fn fluid_resource_tooltip(&self, stack: &FluidStack) -> Option<Vec<(Text, u32)>>;
     /// Side: server.
     /// How many container slots `at`'s side reaches (none: every slot), by its
     /// `WorldlyContainer` rules: a furnace's top reaches its input only. A composter's up,

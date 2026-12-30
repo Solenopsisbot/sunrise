@@ -113,7 +113,7 @@ impl crate::game::ServerGame<'_> {
         };
         // Player.attack's full damage against the cart's entity type.
         let id = base.id.get() as i32;
-        let kind = cart.kind.id();
+        let kind = cart.id();
         let (damage, scale, _, magic) = self.melee_damage(lp, kind, false, Some(id as u32));
         let sweep = self.sweep_before_hit(lp, kind, false);
         let attacker = self.own_entity_id(lp);

@@ -1,0 +1,7 @@
+ids = [
+    "trait:content::resource_util::ContainerItemContext",
+    "type:content::resource_util::ConstantContainerContext",
+    "type:content::resource_util::OverflowContainerContext",
+]
+why = "resource_util gains Fabric ContainerItemContext semantics adapted to Sunrise storage traits: a ContainerItemContext trait over a main slot (index 0 of a ResourceHandler<ItemResource>) plus an overflow route, with default item_variant, amount, extract, insert (main slot first, remainder to overflow, untaken remainder stays with the caller) and all-or-nothing exchange in a nested transaction. ConstantContainerContext always reports one fixed stack, extraction is virtual and never depletes it, and overflow is accepted and destroyed, for checking an API or simulating an operation. OverflowContainerContext routes the remainder past its main slot to a second handler such as a player inventory handler or VoidingResourceHandler. Simulation is running in a transaction and aborting it; handlers must journal writes in the transaction for rollback."
+migrate = "Additive. Existing handlers and hand-rolled remainder logic keep working unchanged. Adopt incrementally: wrap a single-index main handler and an overflow handler in OverflowContainerContext, or build ConstantContainerContext from a stack to simulate. No additional slots and no drop handler in this slice; a drop sink must queue drops for commit rather than spawning inside the transaction."

@@ -6,14 +6,16 @@ use super::actors::ActorRef;
 use super::boat_leads::boat_key_by_id;
 use crate::game::deflect::with_flag;
 use crate::game::server_side::lan_entities::commit_next_entity_id;
-use std::sync::Arc;
+use crate::game::server_side::mounts::{
+    GameDismountWorld, Rider, boat_dismount_location, set_down_player,
+};
 use sunrise_core::nbt::Tag;
 use sunrise_core::{
     geometry::{Aabb, Vec3},
     random::{EntityRandom, RandomSource},
 };
 use sunrise_gameplay_common::game::boats_common::{
-    BUBBLE_DOWN_EVENT, BUBBLE_TIME, BUBBLE_UP_EVENT, Boat, WIDTH, reached_cells,
+    BUBBLE_DOWN_EVENT, BUBBLE_TIME, BUBBLE_UP_EVENT, Boat, reached_cells,
 };
 use sunrise_gameplay_common::game::powder_snow::extinguish_pitch;
 use sunrise_gameplay_common::game::resident_memory::{
@@ -22,7 +24,9 @@ use sunrise_gameplay_common::game::resident_memory::{
 use sunrise_gameplay_common::game::resident_state::LevelBodies;
 use sunrise_items::{blocks::Fluid, items::ItemStack};
 use sunrise_sim::entities::Movement;
+use sunrise_sim::mobs::Mob;
 use sunrise_sim::motion::RiddenBoat;
+use sunrise_sim::pose::Pose;
 use sunrise_sim::store::{
     base::{BaseFlags, DEFAULT_MAX_AIR, EntityBase, SHARED_FLAG_ON_FIRE},
     classes_generated::{AbstractBoatC, EntityC, VehicleEntityC},
@@ -605,6 +609,11 @@ impl crate::game::ServerGame<'_> {
             .rules
             .bool_at(sunrise_game_data::gamerules::vanilla::MOB_GRIEFING);
         for movement in [&recorded[..], std::slice::from_ref(&straight)] {
+            let Some((_, b)) = boat_row(lp, key) else {
+                return true;
+            };
+            let cells = self.awaiting_blocks_along(lp, movement, |p| b.bounds_at(p));
+            let _ = self.press_blocks_inside(lp, cells);
             let Some((base, b)) = boat_row(lp, key) else {
                 return true;
             };
@@ -910,58 +919,44 @@ impl crate::game::ServerGame<'_> {
         if self.dismount_in_portal(lp, at) {
             return;
         }
-        let target = self.boat_player_dismount_target(lp, key, lp.common.pl.yaw);
-        if let Some(p) = lp.common.pl.player.as_mut() {
-            p.position = target;
-            p.velocity = Vec3::ZERO;
+        if lp.common.pl.player.is_none() {
+            return;
         }
+        let yaw = lp.common.pl.yaw;
+        let spot = self.boat_player_dismount_target(lp, key, yaw);
+        // The search's pose belongs to the spot it found; a mod's own spot keeps the player's pose.
+        let (found, pose) = self.boat_dismount(lp, key, &self.acting_rider(lp, yaw));
+        set_down_player(lp, spot, pose.filter(|_| spot == found));
     }
-    /// Where the boat `key` lets a player facing `yaw` off.
+    /// Where the boat `key` lets a player facing `yaw` off, sized as the acting player.
     pub(in crate::game) fn boat_player_dismount_target(
         &self,
         lp: &crate::game::server_side::ServerTurn,
         key: EntityKey,
         yaw: f32,
     ) -> Vec3 {
-        self.boat_dismount_target(lp, key, f64::from(0.6_f32), yaw)
+        self.boat_dismount(lp, key, &self.acting_rider(lp, yaw)).0
     }
-    /// `AbstractBoat.getDismountLocationForPassenger` of the boat `key` for a passenger `width` wide facing `yaw`.
-    pub(in crate::game) fn boat_dismount_target(
+    /// Where the boat `key` lets the mob `m` facing `yaw` off.
+    pub(in crate::game) fn boat_mob_dismount_target(
         &self,
         lp: &crate::game::server_side::ServerTurn,
         key: EntityKey,
-        width: f64,
+        m: &Mob,
         yaw: f32,
     ) -> Vec3 {
+        self.boat_dismount(lp, key, &Rider::mob(m, yaw)).0
+    }
+    fn boat_dismount(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        key: EntityKey,
+        rider: &Rider,
+    ) -> (Vec3, Option<Pose>) {
         let (base, b) = boat_row(lp, key).expect("a dismount target is asked of a live boat");
         let pos = base.position();
-        let sqrt_of_two = 2.0_f64.sqrt() as f32;
-        let escape = sunrise_world::living_air::escape_vector(
-            f64::from(WIDTH as f32 * sqrt_of_two),
-            width,
-            yaw,
-        );
-        let (x, z) = (pos.x + escape.x, pos.z + escape.z);
         let top = b.bounds_at(pos).max_position().y;
-        let (bx, by, bz) = (x.floor() as i32, top.floor() as i32, z.floor() as i32);
-        let below = self
-            .common
-            .res
-            .facts()
-            .get(lp.common.lv.world.block(bx, by - 1, bz));
-        let here = self
-            .common
-            .res
-            .facts()
-            .get(lp.common.lv.world.block(bx, by, bz));
-        if below.fluid != Fluid::Water
-            && !here.full_collision
-            && (below.full_collision || below.legacy_solid)
-        {
-            Vec3::new(x, f64::from(by), z)
-        } else {
-            Vec3::new(pos.x, top, pos.z)
-        }
+        boat_dismount_location(pos, top, rider, &GameDismountWorld(self, lp))
     }
     /// `Entity.setYRot` on a boat just made (its old rotation moves with it).
     pub(in crate::game::server_side) fn set_boat_yaw(
@@ -1110,13 +1105,13 @@ impl crate::game::ServerGame<'_> {
         let Some(entity_id) = mod_api::EntityId::new(id) else {
             return false;
         };
-        let uuid = self.mob_uuid(lp, id);
+        let own = sunrise_sim::save::Constructed::fresh();
         let (kind, yaw) = (boat.entity_type(), boat.yaw);
-        let mut base = EntityBase::new(entity_id, boat.kind(), uuid, at, DEFAULT_MAX_AIR);
+        let mut base = EntityBase::new(entity_id, boat.kind(), own.uuid, at, DEFAULT_MAX_AIR);
         base.yaw = yaw;
         let chunk = (at.x.floor() as i32 >> 4, at.z.floor() as i32 >> 4);
         lp.common.lv.world.modified.insert(chunk);
-        let key = self.admit_new_boat(lp, base, ColdBase::new(), boat);
+        let key = self.admit_new_boat(lp, base, ColdBase::with_random(own.random), boat);
         self.apply_item_stack_config(lp, super::commands::Target::Boat(id), &kind, stack, true);
         // BoatItem.use: setYRot(player.getYRot()) after the stack's config.
         self.set_boat_yaw(lp, id, yaw);
@@ -1187,6 +1182,20 @@ impl crate::game::ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
         key: EntityKey,
     ) {
+        let Some(at) = boat_row(lp, key).map(|(base, _)| base.position().components()) else {
+            return;
+        };
+        self.show_chest_boat_container(lp, key);
+        let ctx = self.player_context(lp, None);
+        self.post_game_event(lp, "minecraft:container_open", at, ctx);
+        self.anger_piglins(lp, true);
+    }
+    /// The chest boat's menu alone, without the boat's use.
+    pub(in crate::game) fn show_chest_boat_container(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        key: EntityKey,
+    ) {
         let Some((base, b)) = boat_row(lp, key) else {
             return;
         };
@@ -1195,7 +1204,6 @@ impl crate::game::ServerGame<'_> {
             super::minecarts::CART_KEY_Y,
             base.id.get() as i32,
         );
-        let at = base.position().components();
         let items = b.items.clone();
         // `startOpen` shares one container, it does not reset it.
         if !lp.common.lv.world.block_entities.contains_key(&slot) {
@@ -1206,10 +1214,8 @@ impl crate::game::ServerGame<'_> {
                 .insert(slot, sunrise_level::containers::BlockEntity::Chest(items));
         }
         lp.common.pl.container = Some(slot);
+        lp.pl.open_container_slots = None;
         self.server_set_acting_use(lp, false);
-        let ctx = self.player_context(lp, None);
-        self.post_game_event(lp, "minecraft:container_open", at, ctx);
-        self.anger_piglins(lp, true);
     }
     /// `AbstractChestBoat.openCustomInventoryScreen`: the inventory key while riding a chest boat opens its chest.
     pub(in crate::game::server_side) fn open_ridden_chest_boat(
@@ -1401,6 +1407,8 @@ impl crate::game::ServerGame<'_> {
         let at = lp.common.lv.store.base(key)?.position().components();
         if destroyed {
             self.native_vehicle_destroy(lp, "boat", at);
+            // The name goes with the row the kill takes.
+            let drop = self.vehicle_drop(lp, item.as_str(), id);
             let hooked_away = boat_row(lp, key).is_none();
             let killed = !hooked_away && self.kill_vehicle_object(lp, target);
             if hooked_away || killed {
@@ -1421,17 +1429,7 @@ impl crate::game::ServerGame<'_> {
                     .rules
                     .bool_at(sunrise_game_data::gamerules::vanilla::ENTITY_DROPS)
             {
-                self.spawn_item_own(
-                    lp,
-                    ItemStack {
-                        item: Arc::from(item.as_str()),
-                        count: 1,
-                        damage: 0,
-                        extra: None,
-                    },
-                    at,
-                    10,
-                );
+                self.spawn_item_own(lp, drop, at, 10);
                 // AbstractChestBoat.destroy: `chestVehicleDestroyed` drops the emptied chest again, which only draws each slot's spot.
                 if slots != 0 {
                     self.drop_vehicle_contents(lp, at, &vec![None; slots]);

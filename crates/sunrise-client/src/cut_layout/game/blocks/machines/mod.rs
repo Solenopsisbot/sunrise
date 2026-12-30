@@ -17,6 +17,8 @@ pub(crate) mod contents_changed_tests;
 #[cfg(test)]
 pub(crate) mod contents_watch_tests;
 #[cfg(test)]
+pub(crate) mod raised_stack_size_tests;
+#[cfg(test)]
 pub(crate) mod tank_reopen_tests;
 
 #[cfg(test)]
@@ -191,7 +193,7 @@ pub(crate) mod brewing_fuel_transfer_tests {
                         &stand,
                         4,
                         fuel,
-                        sunrise_gameplay_common::game::machine_containers::PlacementQuery::Offer(&mut sunrise_gameplay_common::game::machine_containers::PlacementAttempt::default()),
+                        sunrise_gameplay_common::game::machine_containers::PlacementQuery::Offer(&mut sunrise_gameplay_common::game::machine_containers::PlacementAttempt::new(None)),
                     ),
                     accepted
                 );
@@ -861,6 +863,21 @@ pub(crate) mod hopper_cart_transfer_tests {
     #[test]
     #[ignore = "daily"]
     fn hopper_cart_takes_one_item_a_tick() {
+        let (left, taken) = hopper_cart_under("minecraft:chest");
+        assert_eq!(taken, 20, "one item a tick, not a stack nor eight ticks");
+        assert_eq!(left, 27 * 64 - 20);
+    }
+
+    /// `HopperBlockEntity.getSourceContainer` finds no `Container` in an ender chest.
+    #[test]
+    #[ignore = "daily"]
+    fn hopper_cart_takes_nothing_from_an_ender_chest() {
+        assert_eq!(hopper_cart_under("minecraft:ender_chest"), (27 * 64, 0));
+    }
+
+    /// The items left in a full `source` above a hopper cart and those in the cart, after 20 ticks.
+    fn hopper_cart_under(source: &str) -> (u32, u32) {
+        let mut left_and_taken = (0, 0);
         with_game(|game| {
             game.with_turn(|game, lp| {
                 game.options.dedicated = Some(Vec::new());
@@ -875,16 +892,11 @@ pub(crate) mod hopper_cart_transfer_tests {
                     .registry
                     .default_state("minecraft:rail")
                     .unwrap();
-                let chest = game
-                    .pack
-                    .assets
-                    .registry
-                    .default_state("minecraft:chest")
-                    .unwrap();
-                // A rail holds the cart still; the chest sits in the block the cart
+                let source = game.pack.assets.registry.default_state(source).unwrap();
+                // A rail holds the cart still; the source sits in the block the cart
                 // pulls from (`getLevelY` is y + 0.5, so the block above is y + 1.5).
                 lp.common.lv.world.set(8, 64, 8, rail).unwrap();
-                lp.common.lv.world.set(8, 65, 8, chest).unwrap();
+                lp.common.lv.world.set(8, 65, 8, source).unwrap();
                 lp.common.lv.world.block_entities.insert(
                     (8, 65, 8),
                     BlockEntity::Chest(vec![Some(ItemStack::new("minecraft:stone", 64)); 27]),
@@ -926,20 +938,14 @@ pub(crate) mod hopper_cart_transfer_tests {
                             .sum();
                         (in_chest, in_cart)
                     };
-                let (before_chest, before_cart) = count(game, lp);
+                assert_eq!(count(game, lp), (27 * 64, 0));
                 for _ in 0..20 {
                     game.tick_entities_walk(lp, true).unwrap();
                 }
-                let (after_chest, after_cart) = count(game, lp);
-                assert_eq!(before_chest, 27 * 64);
-                assert_eq!(before_cart, 0);
-                assert_eq!(before_chest - after_chest, after_cart - before_cart);
-                assert_eq!(
-                    after_cart, 20,
-                    "one item a tick, not a stack nor eight ticks"
-                );
+                left_and_taken = count(game, lp);
             });
         });
+        left_and_taken
     }
 }
 
@@ -970,7 +976,8 @@ pub(crate) mod pot_hopper_insertion_tests {
         z: i32,
     ) -> (Tag, ItemStack) {
         let tag = spill::saved_entity(&lp.common.lv.world, [5, 200, z]).expect("actual saved pot");
-        let item = save::item_from_nbt(tag.get("item").expect("positive actual item")).unwrap();
+        let item =
+            save::item_from_nbt_as_written(tag.get("item").expect("positive actual item")).unwrap();
         (tag, item)
     }
 
@@ -1100,6 +1107,10 @@ pub(crate) mod pot_hopper_insertion_tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "machines_ender_chest_tests.rs"]
+pub(crate) mod ender_chest_tests;
 
 #[cfg(test)]
 #[path = "machines_pot_signal_tests.rs"]

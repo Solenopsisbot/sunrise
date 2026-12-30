@@ -62,6 +62,13 @@ pub(crate) mod tests {
             .registry
             .default_state("minecraft:end_gateway")
             .unwrap();
+        let contact = |x| {
+            let gateway = BlockPos::new(x, 200, 2);
+            sunrise_sim::end_gateway::GatewayContact {
+                gateway,
+                event: gateway,
+            }
+        };
         for x in [2, 4] {
             assert!(command(
                 game,
@@ -72,7 +79,7 @@ pub(crate) mod tests {
             ));
             assert_eq!(lp.common.lv.world.block(x, 200, 2), portal);
             assert!(
-                game.gateway_enter(lp, [x, 200, 2]),
+                game.gateway_enter(lp, contact(x)),
                 "fresh gateway admits a traveller"
             );
             assert!(
@@ -89,7 +96,7 @@ pub(crate) mod tests {
         ));
         assert_eq!(lp.common.lv.world.block(2, 200, 2), portal);
         assert!(
-            game.gateway_enter(lp, [2, 200, 2]),
+            game.gateway_enter(lp, contact(2)),
             "replacement is a fresh block entity, not the cooling predecessor"
         );
         assert!(
@@ -97,7 +104,7 @@ pub(crate) mod tests {
             "the untouched gateway stays on cooldown"
         );
         assert!(
-            !game.gateway_enter(lp, [2, 200, 2]),
+            !game.gateway_enter(lp, contact(2)),
             "the replacement starts its own cooldown"
         );});
     }

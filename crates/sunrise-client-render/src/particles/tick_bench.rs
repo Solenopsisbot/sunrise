@@ -153,6 +153,7 @@ fn parallel_tick_matches_serial_tick() {
         let mut threaded = engine(0, 3);
         for e in [&mut serial, &mut threaded] {
             e.seed_randoms(7, 8, 9);
+            e.seed_particle_randoms(10);
         }
         let (mut a, mut b) = (Lcg(99), Lcg(99));
         for tick in 0..90 {

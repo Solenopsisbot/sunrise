@@ -126,6 +126,7 @@ impl GameLevel<'_> {
             carried.position_data = data;
         }
         self.lid_openers.remove(&from);
+        self.lid_opener_entities.remove(&from);
         self.world.chest_openers.remove(&from);
         self.world.shulkers.remove(&[from.0, from.1, from.2]);
         self.spill
@@ -231,6 +232,7 @@ impl crate::game::CommonGame<'_> {
         pos: BlockPos,
         piston: MovingPiston,
         saved: Option<&ChunkExtras>,
+        items: &sunrise_items::items::Items,
     ) {
         lp.lv.block_ticks.load_moving_piston(pos, piston);
         let Some(tag) = saved
@@ -242,8 +244,13 @@ impl crate::game::CommonGame<'_> {
             return;
         };
         let block = &self.res.facts().get(piston.moved_state).name;
-        match sunrise_sim::save::decode_block_entity_for_block(tag, block) {
-            Some((_, entity)) => {
+        match sunrise_sim::save::decode_block_entity_for_block(
+            tag,
+            block,
+            &lp.lv.world.item_catalog,
+        ) {
+            Some((_, mut entity)) => {
+                crate::game::jukebox_common::settle_loaded_song(&mut entity, None, items);
                 let attachments = match attachment_compound(tag.get(ATTACHMENTS_KEY)) {
                     Ok(Some(data)) => Some(Attachments::from_nbt(data.clone())),
                     Ok(None) => None,

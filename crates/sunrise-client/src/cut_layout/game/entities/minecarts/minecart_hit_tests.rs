@@ -146,27 +146,82 @@ fn a_broken_cart_drops_its_item_under_its_name() {
     let mut fixture = game_with_player(&mut resources);
     let game = fixture.game_mut();
     game.with_turn(|game, lp| {
-        assert!(game.run_command(lp, r#"summon minecart 8.5 64 8.5 {CustomName:"Boat"}"#));
-        assert_eq!(lp.common.lv.bodies.carts.iter().len(), 1);
-        let cart = first_cart_key(lp);
-        assert_eq!(
-            lp.common.lv.bodies.carts.get(cart).unwrap().kind,
-            CartKind::Rideable
-        );
-        assert!(game.hurt_cart_result(lp, cart, 100.0, false, false, CartHit::default()));
-        assert_eq!(
-            lp.common.lv.bodies.carts.iter().len(),
-            0,
-            "the cart is broken"
-        );
-        assert_eq!(lp.common.lv.bodies.items.len(), 1, "the cart item alone");
-        let stack = &lp.common.lv.bodies.items.iter().next().unwrap().1.stack;
-        assert_eq!(&*stack.item, "minecraft:minecart");
-        assert_eq!(
-            stack.custom_name().as_deref(),
-            Some("Boat"),
-            "the drop is named as the cart was"
-        );
+        for (kind, item) in [
+            (CartKind::Rideable, "minecraft:minecart"),
+            (CartKind::Chest, "minecraft:chest_minecart"),
+            (CartKind::Hopper, "minecraft:hopper_minecart"),
+        ] {
+            let summon = format!(r#"summon {} 8.5 64 8.5 {{CustomName:"Boat"}}"#, kind.id());
+            assert!(game.run_command(lp, &summon));
+            assert_eq!(lp.common.lv.bodies.carts.iter().len(), 1);
+            let cart = first_cart_key(lp);
+            assert_eq!(lp.common.lv.bodies.carts.get(cart).unwrap().kind, kind);
+            assert!(game.hurt_cart_result(lp, cart, 100.0, false, false, CartHit::default()));
+            assert_eq!(
+                lp.common.lv.bodies.carts.iter().len(),
+                0,
+                "the cart is broken"
+            );
+            assert_eq!(lp.common.lv.bodies.items.len(), 1, "the cart item alone");
+            let stack = &lp.common.lv.bodies.items.iter().next().unwrap().1.stack;
+            assert_eq!(&*stack.item, item);
+            assert_eq!(
+                stack.custom_name().as_deref(),
+                Some("Boat"),
+                "the drop is named as the cart was"
+            );
+            assert!(game.run_command(lp, "kill @e[type=item]"));
+            assert!(lp.common.lv.bodies.items.is_empty());
+        }
+    });
+}
+
+/// The `minecraft:custom_name` a Java 26.3 server reads back from the drop of a cart summoned
+/// with each `CustomName`: `getCustomName()` through `ComponentSerialization.CODEC`.
+#[test]
+#[ignore = "daily"]
+fn a_broken_carts_drop_has_the_carts_exact_name_component() {
+    let mut resources = None;
+    let mut fixture = game_with_player(&mut resources);
+    let game = fixture.game_mut();
+    let payload = r#"{b:5b,s:3s,l:7L,f:1.5f,d:2.5d,i:4,ba:[B;1b,2b],m:[1b,"x"]}"#;
+    let typed =
+        format!(r#"{{text:"Boat",click_event:{{action:"custom",id:"a:b",payload:{payload}}}}}"#);
+    game.with_turn(|game, lp| {
+        for (summoned, dropped) in [
+            (r#""§cBoat""#, r#""§cBoat""#),
+            (r#"{text:"§cBoat"}"#, r#""§cBoat""#),
+            (r#"["A","B"]"#, r#"{text:"A",extra:["B"]}"#),
+            (
+                r##"{text:"Boat",color:"#ff0000",bold:5b}"##,
+                r##"{text:"Boat",color:"#FF0000",bold:1b}"##,
+            ),
+            (
+                r#"{text:"Boat",click_event:{action:"custom",id:"a:b",payload:5b}}"#,
+                r#"{text:"Boat",click_event:{action:"custom",id:"a:b",payload:5b}}"#,
+            ),
+            (&typed, &typed),
+            (
+                r#"{translate:"a.b",with:[5b,3s,1.5f,7L,"x",{text:"q"}]}"#,
+                r#"{translate:"a.b",with:[5b,3s,1.5f,7L,"x","q"]}"#,
+            ),
+            (
+                r#"{text:"Boat",extra:["§cX",{text:"Y"},{text:"Z",italic:1b}]}"#,
+                r#"{text:"Boat",extra:["§cX","Y",{text:"Z",italic:1b}]}"#,
+            ),
+        ] {
+            let summon = format!("summon minecart 8.5 64 8.5 {{CustomName:{summoned}}}");
+            assert!(game.run_command(lp, &summon), "{summoned}");
+            let cart = first_cart_key(lp);
+            assert!(game.hurt_cart_result(lp, cart, 100.0, false, false, CartHit::player()));
+            let (_, item) = lp.common.lv.bodies.items.iter().next().unwrap();
+            assert_eq!(
+                item.stack.data().and_then(|data| data.custom_name.clone()),
+                Some(sunrise_core::nbt::parse_snbt(dropped).unwrap().0),
+                "{summoned}"
+            );
+            assert!(game.run_command(lp, "kill @e[type=item]"));
+        }
     });
 }
 
@@ -202,6 +257,16 @@ fn a_chest_cart_broken_by_a_player_angers_the_piglins_that_see_them() {
             .find(|(_, m)| m.species() == Species::Piglin)
             .map(|(key, _)| key)
             .expect("the summoned piglin");
+        // `NoAI` keeps its sensors from the scan `BehaviorUtils.canSee` reads.
+        lp.common
+            .lv
+            .bodies
+            .mobs
+            .get_mut(piglin)
+            .unwrap()
+            .extra
+            .piglin
+            .scanned = true;
         assert!(
             game.ui
                 .rules

@@ -3,6 +3,23 @@ use super::{Behaviours, LevelAccess, Ticks};
 use sunrise_core::position::BlockPos;
 
 impl Behaviours {
+    /// Whether `Level.updateNeighbourForOutputSignal` from `pos` meets a comparator: beside `pos`, or
+    /// behind a conductor beside it. `state_at` answers none for a chunk that isn't loaded.
+    pub fn output_signal_meets_comparator(
+        &self,
+        pos: BlockPos,
+        state_at: impl Fn(BlockPos) -> Option<crate::registry::BlockStateId>,
+    ) -> bool {
+        let comparator = |state| self.table.is(state, self.named.comparator);
+        super::update::HORIZONTAL.into_iter().any(|direction| {
+            let beside = super::update::rel(pos, direction);
+            state_at(beside).is_some_and(|state| {
+                comparator(state)
+                    || self.is_redstone_conductor(state)
+                        && state_at(super::update::rel(beside, direction)).is_some_and(comparator)
+            })
+        })
+    }
     /// `BlockEntity.setChanged`: a container at `pos` changed its contents, so
     /// comparators reading it (`Level.updateNeighbourForOutputSignal`) update.
     pub fn container_changed<L: LevelAccess + ?Sized>(

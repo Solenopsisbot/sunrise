@@ -326,7 +326,7 @@ fn datapack_game_open_reload_and_exhaustion_are_atomic() {
                     .map(|tables| tables.files.clone());
                 write(&winning, "{bad");
                 write(&tag, r#"{"values":["minecraft:dirt"]}"#);
-                assert!(!game.run_command(lp, "reload"));
+                assert!(game.reload_refused_by(lp, "reload"));
                 assert_eq!(power(game), DatapackValue::Int(7));
                 assert!(std::sync::Arc::ptr_eq(
                     game.mods.datapack_registries.as_ref().unwrap(),

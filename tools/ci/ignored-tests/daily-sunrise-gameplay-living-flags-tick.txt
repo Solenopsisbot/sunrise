@@ -1,0 +1,4 @@
+# A player's living entity flags leave in the server tick the item use starts or stops (game data).
+sunrise-gameplay game::server_side::lan::living_flags_tests::drawing_and_releasing_a_bow_tells_the_living_flags_in_that_tick lib daily resources
+sunrise-gameplay game::server_side::lan::living_flags_tests::an_item_drawn_in_the_tick_it_reaches_the_hand_is_told_before_the_use lib daily resources
+sunrise-gameplay game::server_side::lan::living_flags_tests::a_use_started_after_the_chunk_map_pass_leaves_the_hub_pass_no_stale_flags lib daily resources

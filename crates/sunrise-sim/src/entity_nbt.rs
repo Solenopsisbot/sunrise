@@ -11,8 +11,8 @@ use crate::{
     nbt_path::int_value,
     projectiles::{Projectile, ProjectileKind},
     save::{
-        doubles, float, floats, item_from_nbt, item_to_nbt, number, put, read_doubles, text,
-        uuid_from_tag, uuid_tag,
+        doubles, float, floats, item_from_nbt, item_from_nbt_as_written, item_to_nbt, number, put,
+        read_doubles, text, uuid_from_tag, uuid_tag,
     },
     store::{
         base::{BaseFlags, EntityBase},
@@ -993,7 +993,10 @@ pub fn ominous_item_spawner_to_nbt(
 /// `OminousItemSpawner.readAdditionalSaveData`: the item, where it floats
 /// and `spawn_item_after_ticks` (0 when absent). None without an item:
 /// such a spawner would spawn nothing.
-pub fn ominous_item_spawner_from_nbt(tag: &Tag) -> Option<(crate::items::ItemStack, Vec3, i64)> {
+pub fn ominous_item_spawner_from_nbt(
+    tag: &Tag,
+    items: &crate::items::Items,
+) -> Option<(crate::items::ItemStack, Vec3, i64)> {
     use crate::store::codec::{Decoded, FamilyCodec};
     let Tag::Compound(map) = tag else {
         return None;
@@ -1005,7 +1008,7 @@ pub fn ominous_item_spawner_from_nbt(tag: &Tag) -> Option<(crate::items::ItemSta
     let item = fields
         .item
         .as_ref()
-        .and_then(item_from_nbt)
+        .and_then(|tag| item_from_nbt(tag, items))
         .unwrap_or_else(|| crate::items::ItemStack::new("minecraft:air", 1));
     Some((item, position(tag)?, fields.spawn_item_after_ticks))
 }
@@ -1177,7 +1180,10 @@ pub fn offers_to_nbt(
     Tag::compound([("Recipes", Tag::List(recipes))])
 }
 /// The offers of a `MerchantOffers.CODEC` tag.
-pub fn offers_from_nbt(tag: &Tag) -> Vec<crate::merchant::MerchantOffer> {
+pub fn offers_from_nbt(
+    tag: &Tag,
+    items: &crate::items::Items,
+) -> Vec<crate::merchant::MerchantOffer> {
     use crate::merchant::{ItemCost, MerchantOffer};
     let Some(Tag::List(recipes)) = tag.get("Recipes") else {
         return Vec::new();
@@ -1187,13 +1193,13 @@ pub fn offers_from_nbt(tag: &Tag) -> Vec<crate::merchant::MerchantOffer> {
         .filter_map(|r| {
             let cost = |key| {
                 r.get(key)
-                    .and_then(item_from_nbt)
+                    .and_then(crate::save::item_from_nbt_as_written)
                     .map(|stack| ItemCost { stack })
             };
             Some(MerchantOffer {
                 base_cost_a: cost("buy")?,
                 cost_b: cost("buyB"),
-                result: r.get("sell").and_then(item_from_nbt)?,
+                result: r.get("sell").and_then(|tag| item_from_nbt(tag, items))?,
                 uses: number(r.get("uses")).unwrap_or(0) as i32,
                 max_uses: number(r.get("maxUses")).unwrap_or(4) as i32,
                 reward_exp: number(r.get("rewardExp")).unwrap_or(1) != 0,
@@ -1227,7 +1233,7 @@ fn put_memories(map: &mut EntityTagWriter, m: &Mob) {
         Tag::compound([("memories", Tag::compound(memories))]),
     );
 }
-fn read_villager(m: &mut Mob, tag: &Tag) {
+fn read_villager(m: &mut Mob, tag: &Tag, items: &crate::items::Items) {
     use crate::{merchant::Trader, mobs::villager::VILLAGER_TYPES};
     if let Some(data) = tag.get("VillagerData") {
         let name = |key| text(data.get(key)).map(|s| s.trim_start_matches("minecraft:").to_owned());
@@ -1253,7 +1259,7 @@ fn read_villager(m: &mut Mob, tag: &Tag) {
     m.extra.bed = memory("minecraft:home");
     m.extra.meeting = memory("minecraft:meeting_point");
     if m.species() == crate::mobs::Species::Villager {
-        crate::mobs::villager::read_nbt(m, tag);
+        crate::mobs::villager::read_nbt(m, tag, items);
     }
     if m.species() == crate::mobs::Species::WanderingTrader {
         // WanderingTrader.readAdditionalSaveData: both default to idle.
@@ -1270,7 +1276,9 @@ fn read_villager(m: &mut Mob, tag: &Tag) {
     if offers_tag.is_none() && xp == 0 && tag.get("LastRestock").is_none() {
         return;
     }
-    let offers = offers_tag.map(offers_from_nbt).unwrap_or_default();
+    let offers = offers_tag
+        .map(|tag| offers_from_nbt(tag, items))
+        .unwrap_or_default();
     m.extra.trade = Some(Box::new(Trader {
         unset: offers_tag.is_none(),
         xp: number(tag.get("Xp")).unwrap_or(0) as i32,
@@ -1385,7 +1393,8 @@ mod tests {
             let snbt =
                 format!("{{Pos:[0d,0d,0d],Item:{{id:\"minecraft:stone\",count:1}},{fields}}}");
             let tag = sunrise_core::nbt::parse_snbt(&snbt).unwrap().0;
-            let item = super::item_entity_from_nbt(&tag, Vec3::ZERO, 0.0).unwrap();
+            let item =
+                super::item_entity_from_nbt(&tag, Vec3::ZERO, 0.0, &Default::default()).unwrap();
             (item.age, item.pickup_delay)
         };
         assert_eq!(load("Age:40000,PickupDelay:65546"), (-25536, 10));
@@ -1417,7 +1426,7 @@ mod tests {
         )
         .unwrap()
         .0;
-        let item = super::item_entity_from_nbt(&tag, Vec3::ZERO, 0.0).unwrap();
+        let item = super::item_entity_from_nbt(&tag, Vec3::ZERO, 0.0, &Default::default()).unwrap();
         let saved = super::item_entity_to_nbt(
             &item,
             &test_base([1; 4], Vec3::ZERO),
@@ -1436,7 +1445,8 @@ mod tests {
         let raw = parse(
             "{id:\"minecraft:arrow\",Pos:[1d,200d,1d],NoGravity:1b,marker:37,can_break:{blocks:\"minecraft:chorus_flower\"}}",
         );
-        let (mut arrow, _) = super::arrow_from_nbt(&raw, None, |_| None).unwrap();
+        let (mut arrow, _) =
+            super::arrow_from_nbt(&raw, None, |_| None, &Default::default()).unwrap();
         let original = raw.get("can_break").unwrap().clone();
         assert_eq!(
             arrow.arrow.as_ref().unwrap().can_break.as_ref(),
@@ -1471,7 +1481,8 @@ mod tests {
         assert!(saved.get("can_break").is_none());
         assert_eq!(saved.get("marker"), Some(&super::Tag::Int(37)));
         let absent = parse("{id:\"minecraft:arrow\",Pos:[1d,200d,1d]}");
-        let (fresh, _) = super::arrow_from_nbt(&absent, None, |_| None).unwrap();
+        let (fresh, _) =
+            super::arrow_from_nbt(&absent, None, |_| None, &Default::default()).unwrap();
         assert!(fresh.arrow.as_ref().unwrap().can_break.is_none());
         assert!(
             super::arrow_to_nbt(
@@ -2495,7 +2506,7 @@ mod tests {
             None,
             &Default::default(),
         );
-        let r = firework_rocket_from_nbt(&tag, None).unwrap();
+        let r = firework_rocket_from_nbt(&tag, None, &Default::default()).unwrap();
         assert_eq!(
             (r.life, r.lifetime, r.angled, r.on_ground, r.has_been_shot),
             (7, 31, true, true, false)
@@ -2531,7 +2542,7 @@ mod tests {
             None,
             &Default::default(),
         );
-        let t = trident_from_nbt(&tag).unwrap();
+        let t = trident_from_nbt(&tag, &Default::default()).unwrap();
         // `Entity.saveWithoutId` writes NoGravity only when set.
         assert!(t.no_gravity);
         assert!(matches!(tag.get("NoGravity"), Some(Tag::Byte(1))));
@@ -2579,13 +2590,13 @@ mod tests {
             Some(Tag::Long(97))
         ));
         assert!(tag.get("CustomName").is_some());
-        let (back, pos, after) = ominous_item_spawner_from_nbt(&tag).unwrap();
+        let (back, pos, after) = ominous_item_spawner_from_nbt(&tag, &Default::default()).unwrap();
         assert_eq!(
             (back.item.as_ref(), back.count),
             ("minecraft:ominous_trial_key", 1)
         );
         assert_eq!((pos, after), (at, 97));
-        assert!(ominous_item_spawner_from_nbt(&raw).is_none());
+        assert!(ominous_item_spawner_from_nbt(&raw, &Default::default()).is_none());
         // No item is `ItemStack.EMPTY`, which writes no key back.
         let empty = ominous_item_spawner_to_nbt(
             &crate::items::ItemStack::new("minecraft:air", 1),
@@ -2597,7 +2608,8 @@ mod tests {
             &Default::default(),
         );
         assert!(empty.get("item").is_none());
-        let (back, pos, after) = ominous_item_spawner_from_nbt(&empty).unwrap();
+        let (back, pos, after) =
+            ominous_item_spawner_from_nbt(&empty, &Default::default()).unwrap();
         assert_eq!((back.item.as_ref(), pos, after), ("minecraft:air", at, 0));
     }
 
@@ -2615,7 +2627,7 @@ mod tests {
             ("CustomName", string("§6Hello")),
             ("CustomNameVisible", Tag::Byte(1)),
         ]);
-        let a = armor_stand_from_nbt(&tag).unwrap().0;
+        let a = armor_stand_from_nbt(&tag, &Default::default()).unwrap().0;
         let name = a.custom_name.as_ref().unwrap();
         assert_eq!(name.plain(), "Hello");
         assert!(name.spans[0].style.color.is_some());
@@ -2626,7 +2638,7 @@ mod tests {
             Some(&tag),
             &Default::default(),
         );
-        let restored = armor_stand_from_nbt(&saved).unwrap().0;
+        let restored = armor_stand_from_nbt(&saved, &Default::default()).unwrap().0;
         assert_eq!(restored.custom_name, a.custom_name);
         assert!(restored.name_visible);
     }
@@ -2645,7 +2657,7 @@ mod tests {
             ),
             ("NoGravity", Tag::Byte(1)),
         ]);
-        let mut a = armor_stand_from_nbt(&tag).unwrap().0;
+        let mut a = armor_stand_from_nbt(&tag, &Default::default()).unwrap().0;
         assert!(a.no_gravity, "summon NBT sets the flag");
         let saved = armor_stand_to_nbt(
             &a,
@@ -2654,7 +2666,12 @@ mod tests {
             &Default::default(),
         );
         assert_eq!(saved.get("NoGravity"), Some(&Tag::Byte(1)));
-        assert!(armor_stand_from_nbt(&saved).unwrap().0.no_gravity);
+        assert!(
+            armor_stand_from_nbt(&saved, &Default::default())
+                .unwrap()
+                .0
+                .no_gravity
+        );
         // `data merge entity @s {NoGravity:0b}` clears it again.
         a.no_gravity = false;
         let cleared = armor_stand_to_nbt(
@@ -2664,7 +2681,12 @@ mod tests {
             &Default::default(),
         );
         assert!(cleared.get("NoGravity").is_none());
-        assert!(!armor_stand_from_nbt(&cleared).unwrap().0.no_gravity);
+        assert!(
+            !armor_stand_from_nbt(&cleared, &Default::default())
+                .unwrap()
+                .0
+                .no_gravity
+        );
     }
 
     /// `Entity.load`: a Motion component past 10 blocks a tick loads as 0,
@@ -2677,14 +2699,14 @@ mod tests {
             ("Pos", doubles([0.0, 64.0, 0.0])),
             ("Motion", doubles([1.0e10, -0.5, -10.5])),
         ]);
-        let (_, _, motion, _, _) = armor_stand_from_nbt(&tag).unwrap();
+        let (_, _, motion, _, _) = armor_stand_from_nbt(&tag, &Default::default()).unwrap();
         assert_eq!(motion, Vec3::new(0.0, -0.5, 0.0));
         let tag = Tag::compound([
             ("id", string("minecraft:armor_stand")),
             ("Pos", doubles([0.0, 64.0, 0.0])),
             ("Motion", doubles([10.0, 0.0, -10.0])),
         ]);
-        let (_, _, motion, _, _) = armor_stand_from_nbt(&tag).unwrap();
+        let (_, _, motion, _, _) = armor_stand_from_nbt(&tag, &Default::default()).unwrap();
         assert_eq!(motion, Vec3::new(10.0, 0.0, -10.0), "10 itself stays");
     }
 
@@ -2915,7 +2937,7 @@ mod tests {
             for age in [-32768_i16, -1, 0, 5998, 5999, 6000, 32767] {
                 let spawn = Vec3::new(4.5, 210.0, 4.5);
                 let mut item = Placed::new(
-                    item_entity_from_nbt(&fresh, spawn, 0.0).unwrap(),
+                    item_entity_from_nbt(&fresh, spawn, 0.0, &Default::default()).unwrap(),
                     1,
                     spawn,
                     Vec3::ZERO,
@@ -2933,7 +2955,7 @@ mod tests {
                 put(&mut data, "Age", Tag::Short(age));
                 put(&mut data, "PickupDelay", Tag::Short(delay));
                 let mut item = Placed::new(
-                    item_entity_from_nbt(&data, spawn, 0.0).unwrap(),
+                    item_entity_from_nbt(&data, spawn, 0.0, &Default::default()).unwrap(),
                     1,
                     spawn,
                     Vec3::ZERO,
@@ -2983,7 +3005,7 @@ mod tests {
         // `ItemEntity.addAdditionalSaveData` narrows `age` and `pickupDelay` with `(short)`
         // rather than clamping to 32767 (which would fabricate infinite delay) and omits
         // `Item` when empty.
-        let mut wide = item_entity_from_nbt(&fresh, Vec3::ZERO, 0.0).unwrap();
+        let mut wide = item_entity_from_nbt(&fresh, Vec3::ZERO, 0.0, &Default::default()).unwrap();
         wide.age = 40000;
         wide.pickup_delay = 40000;
         let saved = item_entity_to_nbt(
@@ -3044,7 +3066,7 @@ mod tests {
             if let Some(input) = input {
                 put(&mut tag, "Health", input);
             }
-            let item = item_entity_from_nbt(&tag, Vec3::ZERO, 0.0).unwrap();
+            let item = item_entity_from_nbt(&tag, Vec3::ZERO, 0.0, &Default::default()).unwrap();
             assert_eq!(item.health, expected, "input {tag:?}");
             let saved = item_entity_to_nbt(
                 &item,
@@ -3114,7 +3136,8 @@ mod tests {
                     ("CustomName", string("kept")),
                     (field, value.clone()),
                 ]);
-                let mut item = item_entity_from_nbt(&raw, Vec3::ZERO, 0.0).unwrap();
+                let mut item =
+                    item_entity_from_nbt(&raw, Vec3::ZERO, 0.0, &Default::default()).unwrap();
                 assert_eq!(
                     if field == "Owner" {
                         item.target
@@ -3191,7 +3214,8 @@ mod tests {
                 if let Some(value) = value {
                     put(&mut raw, field, value.clone());
                 }
-                let mut item = item_entity_from_nbt(&raw, Vec3::ZERO, 0.0).unwrap();
+                let mut item =
+                    item_entity_from_nbt(&raw, Vec3::ZERO, 0.0, &Default::default()).unwrap();
                 assert_eq!(
                     (item.target, item.thrower),
                     (None, None),
@@ -3248,7 +3272,7 @@ mod tests {
         let tag = item_entity_to_nbt(&e, &base, None, &Default::default());
         assert_eq!(kind(&tag).as_deref(), Some("minecraft:item"));
         assert_eq!(uuid(&tag), Some([1, 2, 3, 4]));
-        let back = item_entity_from_nbt(&tag, at, 0.0).unwrap();
+        let back = item_entity_from_nbt(&tag, at, 0.0, &Default::default()).unwrap();
         assert_eq!(back.stack.damage, 5);
         assert_eq!(back.health, 2);
         assert_eq!(
@@ -3280,7 +3304,8 @@ mod tests {
             &Default::default(),
         );
         assert!(default_tag.get("Lifespan").is_none());
-        let from_default = item_entity_from_nbt(&default_tag, Vec3::ZERO, 0.0).unwrap();
+        let from_default =
+            item_entity_from_nbt(&default_tag, Vec3::ZERO, 0.0, &Default::default()).unwrap();
         assert_eq!(from_default.lifespan, ItemEntity::LIFETIME);
 
         e.lifespan = 12345;
@@ -3291,7 +3316,8 @@ mod tests {
             &Default::default(),
         );
         assert_eq!(extended_tag.get("Lifespan"), Some(&Tag::Int(12345)));
-        let from_extended = item_entity_from_nbt(&extended_tag, Vec3::ZERO, 0.0).unwrap();
+        let from_extended =
+            item_entity_from_nbt(&extended_tag, Vec3::ZERO, 0.0, &Default::default()).unwrap();
         assert_eq!(from_extended.lifespan, 12345);
 
         e.lifespan = ItemEntity::LIFETIME;
@@ -3309,7 +3335,8 @@ mod tests {
             "Lifespan",
             Tag::Double(1234.9_f64.to_bits()),
         );
-        let from_float = item_entity_from_nbt(&float_tag, Vec3::ZERO, 0.0).unwrap();
+        let from_float =
+            item_entity_from_nbt(&float_tag, Vec3::ZERO, 0.0, &Default::default()).unwrap();
         assert_eq!(from_float.lifespan, 1234);
     }
     #[test]
@@ -3454,8 +3481,9 @@ mod tests {
                     put(&mut raw, "NoAI", Tag::Byte(value));
                     put(&mut raw, "PersistenceRequired", Tag::Byte(value));
                 }
-                let stand = armor_stand_from_nbt(&raw).unwrap().0;
-                let item = item_entity_from_nbt(&raw, Vec3::ZERO, 0.0).unwrap();
+                let stand = armor_stand_from_nbt(&raw, &Default::default()).unwrap().0;
+                let item =
+                    item_entity_from_nbt(&raw, Vec3::ZERO, 0.0, &Default::default()).unwrap();
                 let boat = boat_from_nbt(&raw).unwrap();
                 for source in [None, Some(&raw)] {
                     let saved = match id {
@@ -3685,7 +3713,7 @@ mod tests {
                 Tag::compound([("id", string("minecraft:stone")), ("count", Tag::Int(3))]),
             ),
         ]);
-        let e = item_entity_from_nbt(&raw, Vec3::ZERO, 0.0).unwrap();
+        let e = item_entity_from_nbt(&raw, Vec3::ZERO, 0.0, &Default::default()).unwrap();
         let tag = item_entity_to_nbt(
             &e,
             &test_base([0; 4], Vec3::ZERO),
@@ -3715,7 +3743,8 @@ mod tests {
                 ]),
             ),
         ]);
-        let (stand, _, _, rotation_loaded, _) = armor_stand_from_nbt(&tag).unwrap();
+        let (stand, _, _, rotation_loaded, _) =
+            armor_stand_from_nbt(&tag, &Default::default()).unwrap();
         assert_eq!(rotation_loaded, [-170.5, -90.0]);
 
         let mut base = test_base([1, 2, 3, 4], Vec3::ZERO);
@@ -3744,7 +3773,8 @@ mod tests {
                 ]),
             ),
         ]);
-        let (_, _, _, normalized, _) = armor_stand_from_nbt(&out_of_range).unwrap();
+        let (_, _, _, normalized, _) =
+            armor_stand_from_nbt(&out_of_range, &Default::default()).unwrap();
         assert_eq!(normalized[1], 90.0);
 
         // Nonfinite pitch resets to 0.0f.
@@ -3766,7 +3796,8 @@ mod tests {
                 ]),
             ),
         ]);
-        let (_, _, _, nan_rotation, _) = armor_stand_from_nbt(&nonfinite).unwrap();
+        let (_, _, _, nan_rotation, _) =
+            armor_stand_from_nbt(&nonfinite, &Default::default()).unwrap();
         assert_eq!(nan_rotation[1], 0.0);
     }
 
@@ -3778,7 +3809,12 @@ mod tests {
                 ("Facing", Tag::Byte(raw)),
                 ("block_pos", Tag::IntArray(vec![0, 0, 0])),
             ]);
-            assert_eq!(item_frame_from_nbt(&tag).unwrap().facing, want);
+            assert_eq!(
+                item_frame_from_nbt(&tag, &Default::default())
+                    .unwrap()
+                    .facing,
+                want
+            );
         }
         // from2DDataValue: abs(-1 % 4) = 1.
         let tag = Tag::compound([
@@ -3867,7 +3903,10 @@ mod tests {
             None,
             &Default::default(),
         );
-        assert_eq!(attributes(&armor_stand_from_nbt(&saved).unwrap().0), speed);
+        assert_eq!(
+            attributes(&armor_stand_from_nbt(&saved, &Default::default()).unwrap().0),
+            speed
+        );
     }
     #[test]
     fn a_loaded_stand_gains_the_speed_instance_its_first_tick_makes() {
@@ -3917,7 +3956,7 @@ mod tests {
             ("Pos", doubles(&[0.0, 0.0, 0.0])),
             ("LeftOwner", Tag::Byte(0)),
         ]);
-        let loaded = trident_from_nbt(&raw).unwrap();
+        let loaded = trident_from_nbt(&raw, &Default::default()).unwrap();
         assert_eq!(loaded.pickup, Pickup::Disallowed);
         assert!(!loaded.left_owner && !loaded.has_been_shot);
         let trident = ItemStack::new("minecraft:trident", 1);
@@ -3983,13 +4022,26 @@ mod tests {
                 &Default::default(),
             );
             assert_eq!(tag.get("crit"), Some(&Tag::Byte(i8::from(crit))));
-            assert_eq!(trident_from_nbt(&tag).unwrap().critical, crit);
+            assert_eq!(
+                trident_from_nbt(&tag, &Default::default())
+                    .unwrap()
+                    .critical,
+                crit
+            );
         }
         // An absent `crit` is false, a nonzero one true (getBooleanOr).
         let absent = Tag::compound([("Pos", doubles(&[0.0, 0.0, 0.0]))]);
-        assert!(!trident_from_nbt(&absent).unwrap().critical);
+        assert!(
+            !trident_from_nbt(&absent, &Default::default())
+                .unwrap()
+                .critical
+        );
         let sentinel = Tag::compound([("Pos", doubles(&[0.0, 0.0, 0.0])), ("crit", Tag::Byte(2))]);
-        assert!(trident_from_nbt(&sentinel).unwrap().critical);
+        assert!(
+            trident_from_nbt(&sentinel, &Default::default())
+                .unwrap()
+                .critical
+        );
     }
     #[test]
     fn orbs_keep_their_count() {
@@ -4806,6 +4858,9 @@ mod mod_thrown_nbt_tests;
 mod equipment_tests;
 
 #[cfg(test)]
+mod drop_chances_tests;
+
+#[cfg(test)]
 mod axolotl_memory_ttl_tests;
 
 #[cfg(test)]
@@ -4844,11 +4899,14 @@ mod camel_inherited_saved_tests;
 #[cfg(test)]
 mod equine_temper_preservation_tests;
 
+#[cfg(test)]
+mod chested_items_tests;
+
 /// Leaf `FamilyCodec` bodies for the families whose fields this file owns: each reads and writes only its `OWNS` keys.
 mod leaf_codecs {
     use super::{
-        Compound, Tag, canonical_component_tag, clamp_loaded_position, float, item_from_nbt,
-        number, read_doubles, text,
+        Compound, Tag, canonical_component_tag, clamp_loaded_position, float,
+        item_from_nbt_as_written, number, read_doubles, text,
     };
     use crate::{
         entities::ItemEntity,
@@ -5080,7 +5138,7 @@ mod leaf_codecs {
         fn read(tag: &Compound) -> Option<Self> {
             let item = tag
                 .get_str("Item")
-                .filter(|item| item_from_nbt(item).is_some())?
+                .filter(|item| item_from_nbt_as_written(item).is_some())?
                 .clone();
             Some(Self {
                 item,

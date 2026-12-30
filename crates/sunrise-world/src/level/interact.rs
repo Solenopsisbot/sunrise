@@ -115,6 +115,9 @@ pub enum PlayerEffect {
     Sleep,
     /// Respawn anchor: set the respawn point (or explode outside the Nether).
     RespawnAnchor,
+    /// `ServerPlayer.sendBuildLimitMessage(true, max_y)`: scaffolding placement
+    /// walked above the world's highest buildable y (`ScaffoldingBlockItem.updatePlacementContext`).
+    BuildLimitTooHigh(i32),
 }
 
 impl<L: LevelAccess + ?Sized> Sim<'_, L> {

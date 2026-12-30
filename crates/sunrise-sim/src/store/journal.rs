@@ -164,11 +164,17 @@ pub enum Inverse<O: Occupant> {
         before: Vec<RetainedBranch<EntityId>>,
     },
     PlayerBodyRegistered {
+        at: O,
         body: PlayerBody,
+        seat: SectionSeat,
     },
     PlayerBodyUnregistered {
+        at: O,
         body: PlayerBody,
         data: Box<PlayerSyncedBody>,
+        seat: Option<SectionSeat>,
+        /// Its place in the lookup order.
+        added: Option<u64>,
     },
     PlayerDirectoryBound {
         row: DirectoryRow,

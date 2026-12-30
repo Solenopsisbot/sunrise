@@ -50,8 +50,13 @@ pub(crate) trait Ops: Sized {
 }
 pub(crate) struct Values;
 impl Values {
-    pub(super) fn hash_component(name: &str, value: &Value) -> Option<HashCode> {
-        sunrise_world::component_value::source::validate_stream_value(name, value).ok()?;
+    pub(super) fn hash_component(
+        name: &str,
+        value: &Value,
+        stack_ceiling: i32,
+    ) -> Option<HashCode> {
+        sunrise_world::component_value::source::validate_stream_value(name, value, stack_ceiling)
+            .ok()?;
         Self::hash(value)
     }
 
@@ -108,7 +113,8 @@ impl Values {
 
     fn template_hash(template: &sunrise_world::component_value::Template) -> Option<HashCode> {
         use sunrise_world::component_value::{is_persistent, source::validate_template_count};
-        validate_template_count(template.count).ok()?;
+        validate_template_count(&template.item, template.count).ok()?;
+        let stack_ceiling = sunrise_world::item_defaults::stack_ceiling(&template.item);
         let mut record =
             crate::hash_ops::RecordHash::new().field("id", HashOps::create_string(&template.item));
         if template.count != 1 {
@@ -124,7 +130,7 @@ impl Values {
                 Some(match value {
                     Some(value) => (
                         HashOps::create_string(name),
-                        Self::hash_component(name, value)?,
+                        Self::hash_component(name, value, stack_ceiling)?,
                     ),
                     None => (
                         HashOps::create_string(&format!("!{name}")),

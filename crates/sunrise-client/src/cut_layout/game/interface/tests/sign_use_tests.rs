@@ -58,7 +58,7 @@ fn click_sign(
         .lv
         .world
         .block_entities
-        .insert((2, 4, 3), BlockEntity::Sign(sign));
+        .insert((2, 4, 3), BlockEntity::Sign(Box::new(sign)));
     game.set_mode(lp, GameMode::Adventure);
     *game.held_mut(&mut lp.common) = Some(stack);
     sunrise_gameplay_common::game::side_ops::events::TEST_POSTED_EVENTS

@@ -214,6 +214,39 @@ pub(in crate::game) fn load_player(
     menu.carried = player.items.carried.clone();
 }
 
+/// `place_back` over `player`'s own items: each filled slot as it was filled, and what didn't fit.
+pub(in crate::game) fn place_back_in_inventory(
+    player: &mut PlayerParts<'_>,
+    items: &Items,
+    stacks: impl IntoIterator<Item = ItemStack>,
+) -> (Vec<(usize, Option<ItemStack>)>, Vec<ItemStack>) {
+    let mut menu = Menu::new(Kind::Inventory);
+    // Neither the game mode nor the levels decide where a stack goes.
+    load_player(&mut menu, false, player.view(), 0);
+    let mut placed = Vec::new();
+    place_back(&mut menu, items, stacks, |slot, stack| {
+        placed.push((slot, stack.cloned()));
+    });
+    store_player(&mut menu, player);
+    (placed, std::mem::take(&mut menu.dropped))
+}
+
+/// `Inventory.createInventoryUpdatePacket`, sent at once, ahead of the menu's next sync.
+fn send_inventory_slot(
+    lan: &mut super::lan::LanHost,
+    gi: usize,
+    slot: usize,
+    stack: &Option<ItemStack>,
+) {
+    let item = lan.hub.stack(stack);
+    lan.hub.guests.update(gi, |g| {
+        g.send(&C::SetPlayerInventory(play::SetPlayerInventory {
+            slot: slot as i32,
+            item,
+        }));
+    });
+}
+
 /// The menu engine's kind for a guest's machine or block-backed mod menu.
 pub(super) fn machine_menu_kind(
     entity: &BlockEntity,
@@ -257,15 +290,15 @@ pub(in crate::game) fn store_player(menu: &mut Menu, player: &mut PlayerParts<'_
     *player.items.carried = menu.carried.take();
 }
 
-/// Inventory.placeItemBackInInventory for each stack: what doesn't fit is
-/// left for Player.drop (creative players keep it too).
-fn place_back(menu: &mut Menu, items: &Items, stacks: impl IntoIterator<Item = ItemStack>) {
-    menu.creative = false;
+/// Inventory.placeItemBackInInventory for each stack; what doesn't fit lands in `menu.dropped`.
+fn place_back(
+    menu: &mut Menu,
+    items: &Items,
+    stacks: impl IntoIterator<Item = ItemStack>,
+    mut placed: impl FnMut(usize, Option<&ItemStack>),
+) {
     for mut stack in stacks {
-        menu.give(items, &mut stack);
-        if stack.count > 0 {
-            menu.dropped.push(stack);
-        }
+        menu.place_back(items, &mut stack, &mut placed);
     }
 }
 
@@ -2829,24 +2862,42 @@ impl<'g> crate::game::ServerGame<'g> {
             .map(|g| g.conn);
         let overflow = self.with_lan_records(lp, |lan, players, items, _| {
             let key = lan.hub.guests[gi].player;
-            let levels = players
-                .progress_view(key)
-                .expect(NO_RECORD)
-                .experience
-                .level;
-            let creative = players.mode_view(key).expect(NO_RECORD).creative();
             let mut player = players.parts(key).expect(NO_RECORD);
-            let mut menu = Menu::new(Kind::Inventory);
-            load_player(&mut menu, creative, player.view(), levels);
-            place_back(&mut menu, items, inputs);
-            store_player(&mut menu, &mut player);
-            Some(std::mem::take(&mut menu.dropped))
+            let (placed, dropped) = place_back_in_inventory(&mut player, items, inputs);
+            for (slot, stack) in placed {
+                send_inventory_slot(lan, gi, slot, &stack);
+            }
+            Some(dropped)
         });
         if let Some(overflow) = overflow.filter(|stacks| !stacks.is_empty())
             && let Some(conn) = conn
         {
             self.drop_guest_items_retained(lp, conn, overflow);
         }
+    }
+
+    /// Tells `key`'s client what each of `slots` holds now; nothing for a player with no connection.
+    pub(in crate::game) fn send_inventory_slots(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        key: PlayerKey,
+        slots: &[usize],
+    ) {
+        let Some(conn) = self.player_key_row(key).map(|guest| guest.conn) else {
+            return;
+        };
+        self.with_lan_records(lp, |lan, players, _, _| {
+            let gi = lan.hub.guests.connection_index(conn)?;
+            for &slot in slots {
+                let held = players.view(key)?.items;
+                let stack = match slot {
+                    OFFHAND => held.offhand.clone(),
+                    _ => held.inventory.get(slot)?.clone(),
+                };
+                send_inventory_slot(lan, gi, slot, &stack);
+            }
+            Some(())
+        });
     }
 
     /// A guest left: what their crafting grids and workstation held goes back into their
@@ -2916,7 +2967,7 @@ impl<'g> crate::game::ServerGame<'g> {
             record.view(),
             record.common.experience.level,
         );
-        place_back(&mut menu, self.items(), grid);
+        place_back(&mut menu, self.items(), grid, |_, _| {});
         let dropped = std::mem::take(&mut menu.dropped);
         store_player(
             &mut menu,
@@ -2969,5 +3020,13 @@ use sunrise_gameplay_common::game::player_equip::PlayerEquipGameExt2 as _;
 mod furnace_take_tests_server;
 
 #[cfg(test)]
+#[path = "lan_crafting/clear_command_tests_server.rs"]
+mod clear_command_tests_server;
+
+#[cfg(test)]
 #[path = "lan_crafting/recipe_award_tests_server.rs"]
 mod recipe_award_tests_server;
+
+#[cfg(test)]
+#[path = "lan_crafting/place_back_packet_tests_server.rs"]
+mod place_back_packet_tests_server;

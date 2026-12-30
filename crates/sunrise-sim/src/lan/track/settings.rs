@@ -1,6 +1,6 @@
 use super::lifecycle::TrackClock;
 use crate::fast_hash::FxHashMap;
-use crate::store::classes_generated::{KINDS, kind_spec};
+use crate::{minecart_types::behavior_spec, store::classes_generated::KINDS};
 use mod_api::EntityTypeKey;
 use std::sync::OnceLock;
 
@@ -45,7 +45,8 @@ pub fn has_template(kind: &str) -> bool {
     TEMPLATES.get().is_some_and(|t| t.kinds.contains_key(kind))
 }
 
-fn template_kind(kind: &str) -> Option<EntityTypeKey> {
+/// The vanilla type the content mods' type `kind` copies.
+pub fn template_kind(kind: &str) -> Option<EntityTypeKey> {
     TEMPLATES.get()?.kinds.get(kind).copied().flatten()
 }
 
@@ -69,12 +70,7 @@ impl From<&mod_api::__private::GeneralEntityTypeDeclaration> for General {
 
 /// A vanilla kind's tracking settings; a mod type resolves through its template's.
 pub fn settings_for_kind(kind: EntityTypeKey) -> (u8, u32, bool) {
-    let spec = kind_spec(kind).or_else(|| {
-        mod_api::__private::entity_type_name(kind)
-            .and_then(template_kind)
-            .and_then(kind_spec)
-    });
-    spec.map_or((5, 3, true), |spec| {
+    behavior_spec(kind).map_or((5, 3, true), |spec| {
         (
             spec.traits.tracking_range,
             spec.traits.update_interval,
@@ -135,6 +131,44 @@ mod tests {
             settings_for_kind(vt::SNOWBALL)
         );
         assert_eq!(clock_for_kind(key("ruby:hound")).tracking_range, 10);
+        // Its class extends the template's: the same body, slots and classes, and the same events.
+        use crate::store::{classes_generated::ClassId, entity_store::*};
+        for (id, template, class) in [
+            ("ruby:hound", vt::VILLAGER, ClassId::Villager),
+            ("ruby:bolt", vt::SNOWBALL, ClassId::Snowball),
+        ] {
+            let spec = behavior_spec(key(id)).unwrap();
+            assert_eq!(spec.kind, template);
+            assert!(spec.has_class(class));
+            let body = FamilyBody::for_entity(key(id), id == "ruby:hound", id == "ruby:bolt");
+            assert_eq!(layout_kind_spec(key(id), Some(&body)).kind, template);
+            for index in 0..=u8::MAX {
+                assert_eq!(
+                    layout_slot(key(id), Some(&body), index).is_some(),
+                    layout_slot(template, None, index).is_some(),
+                    "{id} {index}"
+                );
+                assert_eq!(
+                    body.read_plain(index),
+                    FamilyBody::for_kind(template).read_plain(index),
+                    "{id} {index}"
+                );
+            }
+        }
+        assert!(behavior_spec(key("ruby:orphan")).is_none());
+        // Bound to the resolved registry, each type answers the same.
+        let found = |id| behavior_spec(key(id)).map(|spec| spec.id);
+        let before = ["ruby:hound", "ruby:bolt", "ruby:orphan"].map(found);
+        crate::minecart_types::bind_template_specs(mod_api::__private::resolved_entity_type_key)
+            .unwrap();
+        assert_eq!(
+            before,
+            ["ruby:hound", "ruby:bolt", "ruby:orphan"].map(found)
+        );
+        assert_eq!(
+            behavior_spec(vt::WOLF).map(|spec| spec.kind),
+            Some(vt::WOLF)
+        );
         // A registered type with no template keeps the default settings.
         assert_eq!(settings_for_kind(key("ruby:orphan")), (5, 3, true));
     }

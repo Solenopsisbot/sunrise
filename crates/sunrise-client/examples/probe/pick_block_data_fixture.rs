@@ -2,13 +2,15 @@
 //! one JSON case per line (see VanillaPickBlockDataOracle) and prints the
 //! picked item's component patch, a tab, then the placed block entity.
 //!
-//! usage: pick_block_data_fixture INPUT OUTPUT
+//! usage: pick_block_data_fixture RESOURCES INPUT OUTPUT
 use serde_json::Value;
-use std::fs;
-use sunrise_client::block_entity_item::{pick, place};
+use std::{collections::HashMap, fs, path::Path};
+use sunrise_client::block_entity_item::{pick_with_defaults, place_with_load_result};
 use sunrise_client::block_entity_nbt::canonical;
 use sunrise_core::java_number::{double_to_string, float_to_string};
-use sunrise_core::nbt::{Tag, parse_snbt};
+use sunrise_core::nbt::{Compound, Tag, parse_snbt};
+
+const USAGE: &str = "usage: pick_block_data_fixture RESOURCES INPUT OUTPUT";
 
 /// ParityData.canon: sorted keys, typed numbers, Java's float text.
 fn canon(tag: &Tag, out: &mut String) {
@@ -54,10 +56,12 @@ fn snbt(value: &Value) -> Option<Tag> {
     parse_snbt(value.as_str()?).ok().map(|(tag, _)| tag)
 }
 
-fn case(line: &str) -> Option<String> {
+fn case(line: &str, prototypes: &HashMap<String, Compound>) -> Option<String> {
     let case: Value = serde_json::from_str(line).ok()?;
     let saved = canonical(&snbt(&case["nbt"])?)?;
-    let picked = pick(&saved);
+    // The block's item has the block's id in every case.
+    let prototype = prototypes.get(case["block"].as_str()?);
+    let picked = pick_with_defaults(&saved, prototype);
     let patch = match case.get("patch") {
         Some(p) => match snbt(p)? {
             Tag::Compound(c) => c,
@@ -66,7 +70,8 @@ fn case(line: &str) -> Option<String> {
         None => picked.clone(),
     };
     let target = canonical(&snbt(&case["target"])?)?;
-    let Tag::Compound(mut placed) = place(&target, &patch, case["op"].as_bool()?) else {
+    let (placed, _) = place_with_load_result(&target, &patch, case["op"].as_bool()?, prototype);
+    let Tag::Compound(mut placed) = placed else {
         return None;
     };
     // keepPacked is the chunk's, not saveWithFullMetadata's.
@@ -80,17 +85,13 @@ fn case(line: &str) -> Option<String> {
 
 pub fn main() -> sunrise_client::Result<()> {
     let args: Vec<String> = crate::args().collect();
-    let input = fs::read_to_string(
-        args.get(1)
-            .ok_or("usage: pick_block_data_fixture INPUT OUTPUT")?,
-    )?;
+    let defaults = sunrise_world::item_defaults::read(Path::new(args.get(1).ok_or(USAGE)?))?;
+    let prototypes = sunrise_world::loot::copy::component_defaults(&defaults)?;
+    let input = fs::read_to_string(args.get(2).ok_or(USAGE)?)?;
     let lines: Vec<String> = input
         .lines()
-        .map(|line| case(line).unwrap_or_else(|| "error".to_owned()))
+        .map(|line| case(line, &prototypes).unwrap_or_else(|| "error".to_owned()))
         .collect();
-    fs::write(
-        args.get(2).ok_or("missing OUTPUT")?,
-        lines.join("\n") + "\n",
-    )?;
+    fs::write(args.get(3).ok_or(USAGE)?, lines.join("\n") + "\n")?;
     Ok(())
 }

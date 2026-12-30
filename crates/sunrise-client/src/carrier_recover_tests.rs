@@ -156,7 +156,8 @@ fn chest_items(root: &NamedTag, pos: [i32; 3]) -> Option<usize> {
     match entity.get("Items") {
         Some(Tag::ByteArray(bytes)) => Some(bytes.len()),
         Some(Tag::List(_)) => {
-            let (_, chest) = crate::save::decode_block_entity(entity).expect("chest");
+            let (_, chest) =
+                crate::save::decode_block_entity(entity, &Default::default()).expect("chest");
             Some(
                 chest
                     .slots()

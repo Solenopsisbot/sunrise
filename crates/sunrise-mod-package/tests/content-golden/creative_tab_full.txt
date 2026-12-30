@@ -60,6 +60,8 @@ Content {
                 "minecraft:anvil",
                 "minecraft:copper_ingot",
             ],
+            order: None,
+            declared_by: None,
         },
     ],
     fluids: [],

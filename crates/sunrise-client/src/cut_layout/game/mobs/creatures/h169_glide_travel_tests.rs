@@ -119,7 +119,7 @@ fn h169_added_actual_wall_collision_uses_mob_damage_source() {
             3.0,
             "(2 - 0) * 10 - 3, bypassing the real armor"
         );
-        let damage = m.last_damage.unwrap().0;
+        let damage = m.last_damage.unwrap().damage;
         assert_eq!(damage.kind, sunrise_sim::mobs::DamageKind::FlyIntoWall);
         let damage_tags = sunrise_entity_data::damage::test_generation(&[]);
         assert!(

@@ -90,6 +90,11 @@ fn encode_changes(
             pos.iter().for_each(|&axis| w.i32(axis));
         }
         Holder::Level => w.varint(4),
+        Holder::Menu { window, opening } => {
+            w.varint(5);
+            w.varint(window);
+            w.i64(opening as i64);
+        }
         _ => return Err(Error::new("attachment sync: unknown holder")),
     }
     w.bool(message.replace);
@@ -197,6 +202,10 @@ fn decode_changes<T>(
         2 => Holder::BlockEntity([r.i32()?, r.i32()?, r.i32()?]),
         3 => Holder::Chunk([r.i32()?, r.i32()?]),
         4 => Holder::Level,
+        5 => Holder::Menu {
+            window: r.varint()?,
+            opening: r.i64()? as u64,
+        },
         kind => return Err(Error::new(format!("attachment sync: holder kind {kind}"))),
     };
     let replace = r.bool()?;
@@ -258,6 +267,10 @@ mod tests {
             Holder::BlockEntity([-30_000_000, -64, 29_999_999]),
             Holder::Chunk([-5, 7]),
             Holder::Level,
+            Holder::Menu {
+                window: 7,
+                opening: 0x0123_4567_89ab_cdef,
+            },
         ];
         for holder in holders {
             for replace in [true, false] {
@@ -360,7 +373,7 @@ mod tests {
         let mut payload = encode(&message).unwrap();
         payload.push(0);
         assert!(decode(&payload).is_err(), "trailing bytes");
-        assert!(decode(&[5, 0, 0]).is_err(), "unknown holder kind");
+        assert!(decode(&[6, 0, 0]).is_err(), "unknown holder kind");
     }
 
     #[test]

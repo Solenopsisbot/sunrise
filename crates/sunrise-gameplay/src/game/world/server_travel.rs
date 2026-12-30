@@ -25,11 +25,11 @@ use crate::game::state_seam::{ActorInLevel, PlayerId, active_views};
 use sunrise_core::{geometry::Vec3, position::BlockPos};
 use sunrise_gameplay_common::game::end_state::GatewayJob;
 use sunrise_protocol::packets::play::{self, Clientbound as C};
+use sunrise_sim::end_gateway::{GatewayContact, swept_gateways};
 use sunrise_sim::lan::{PlayerBodies as _, PlayerProgress as _, PlayerRecords as _};
+use sunrise_sim::minecart_types::behavior_spec;
 use sunrise_sim::nether_portal::PLAYER_DELAY;
-use sunrise_sim::store::{
-    classes_generated::kind_spec, family::Family, occupant::ServerOccupant, owner::ServerTarget,
-};
+use sunrise_sim::store::{family::Family, occupant::ServerOccupant, owner::ServerTarget};
 use sunrise_sim::{lan::hub::TickCtx, world_spawn::PlayerSpawnFinder};
 
 /// Why an entity changes level (`entity_travel_to_dimension`'s `cause`).
@@ -70,6 +70,21 @@ impl TravelCause {
             TransferCause::Command | TransferCause::Mod | TransferCause::Respawn => Self::Teleport,
         }
     }
+}
+
+/// `EndGatewayBlock.getPortalDestination`: a gateway leads somewhere only while its block entity is there.
+pub(in crate::game::server_side) fn gateway_stands(
+    lp: &crate::game::server_side::ServerTurn,
+    at: [i32; 3],
+) -> bool {
+    matches!(
+        lp.common
+            .lv
+            .world
+            .block_entities
+            .get(&(at[0], at[1], at[2])),
+        Some(sunrise_level::containers::BlockEntity::EndGateway(_))
+    )
 }
 
 /// A trip under way: the player is in the destination's level, whose
@@ -568,18 +583,7 @@ impl crate::game::ServerGame<'_> {
         } else {
             None
         };
-        // EndGatewayBlock.getPortalDestination: none without its block entity.
-        let gateway_ok = name != "end_gateway"
-            || lp
-                .common
-                .lv
-                .world
-                .block_entities
-                .get(&(pos[0], pos[1], pos[2]))
-                .is_some_and(|e| {
-                    matches!(e, sunrise_level::containers::BlockEntity::EndGateway(_))
-                });
-        if !gateway_ok {
+        if name == "end_gateway" && !gateway_stands(lp, pos) {
             self.as_player(lp, conn, |g, lp| {
                 g.server_send_overlay_message(
                     lp,
@@ -763,6 +767,81 @@ impl crate::game::ServerGame<'_> {
         !cancel && (held_out || self.native_entity_target(lp, entity).is_some())
     }
 
+    /// `entityInside` for the End gateways a player's walk met, in
+    /// the tick it met them: each one that is not cooling down starts to
+    /// (`triggerCooldown`), even for a player still on its own cooldown. The
+    /// first is returned when it takes the player, whose next `handlePortal`
+    /// makes the trip.
+    pub(in crate::game::server_side) fn meet_end_gateways(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        conn: u32,
+        met: &[GatewayContact],
+    ) -> Option<GatewayContact> {
+        if lp.common.lv.dim() != Dim::End {
+            return None;
+        }
+        let open: Vec<GatewayContact> = met
+            .iter()
+            .copied()
+            .filter(|c| self.gateway_available(lp, [c.gateway.x, c.gateway.y, c.gateway.z]))
+            .collect();
+        let &first = open.first()?;
+        let host = self.server.lan.as_ref()?;
+        let g = host.hub.guest(conn)?;
+        let (id, name) = (g.uuid, g.name.clone());
+        let players = ServerPlayersRef::new(&self.server.players, &lp.common.pl, &lp.pl);
+        let sleeping = players.mode_view(g.player).expect(NO_RECORD).is_sleeping();
+        let riding = self.server_player_vehicle_id(lp, g.player).is_some();
+        if !players
+            .body_view(g.player)
+            .expect(NO_RECORD)
+            .body
+            .motion()
+            .is_some_and(|p| self.common.can_use_portal_of(p, riding, sleeping))
+        {
+            return None;
+        }
+        let ready = self.guest_portal_cooldown(conn) == 0;
+        if ready {
+            let mut cancel = false;
+            let at = [first.gateway.x, first.gateway.y, first.gateway.z];
+            self.native_player_teleport_end_gateway(lp, id, &name, at, &mut cancel);
+            if cancel
+                || !self.server_player_travel_allowed(
+                    lp,
+                    conn,
+                    lp.common.lv.dim(),
+                    TravelCause::EndGateway,
+                )
+            {
+                return None;
+            }
+        }
+        for contact in open {
+            self.gateway_enter(lp, contact);
+        }
+        if ready {
+            return Some(first);
+        }
+        // Entity.setAsInsidePortal while cooling down restarts the cooldown.
+        self.set_guest_portal_cooldown(conn);
+        None
+    }
+
+    /// Takes the gateways on the player's body (`end_gateways`) and leaves
+    /// `next` there; none before its first walk.
+    pub(in crate::game::server_side) fn swap_end_gateways(
+        &mut self,
+        conn: u32,
+        next: Vec<GatewayContact>,
+    ) -> Option<Vec<GatewayContact>> {
+        let host = self.server.lan.as_ref()?;
+        let mut parts = self.server.players.by_conn_mut(host, conn)?.body_parts();
+        let gateways = parts.body.motion_mut()?.end_gateways.as_mut()?;
+        Some(std::mem::replace(gateways, next))
+    }
+
     /// `Entity.handlePortal` for one player, on its own portal state.
     pub fn handle_server_portal(
         &mut self,
@@ -799,7 +878,17 @@ impl crate::game::ServerGame<'_> {
             .is_some_and(|p| self.common.can_use_portal_of(p, riding, sleeping));
         // Entity.checkInsideBlocks: the Nether portal blocks the box is in.
         let inside = usable.then(|| self.nether_portal_inside(lp, at)).flatten();
-        let (end_portal, gateway) = self.inside_end_portals(lp, at, WIDTH, HEIGHT);
+        // The gateway its last tick entered; without a walk, one at its place.
+        let gateway = match self.swap_end_gateways(conn, Vec::new()) {
+            Some(entered) => entered.first().map(|c| c.gateway),
+            None => {
+                let met = swept_gateways(at, at, WIDTH as f32, HEIGHT as f32, |p| {
+                    &*self.block_name(lp, [p.x, p.y, p.z]) == "minecraft:end_gateway"
+                });
+                self.meet_end_gateways(lp, conn, &met).map(|c| c.gateway)
+            }
+        };
+        let end_portal = self.inside_end_portals(lp, at, WIDTH, HEIGHT);
         if end_portal && !riding {
             // EndPortalBlock.entityInside: the first exit from the End shows the credits.
             if lp.common.lv.dim() == Dim::End && !seen_credits {
@@ -848,46 +937,14 @@ impl crate::game::ServerGame<'_> {
             self.set_guest_portal_cooldown(conn);
             return;
         }
-        // EndGatewayBlock.entityInside: a gateway that is not cooling down
-        // takes the player at once (no transition time) and cools down
-        // (triggerCooldown), even for a player still on its own cooldown.
-        if !riding
-            && let Some(g) = gateway
-            && self.gateway_available(lp, g)
+        // The gateway it entered takes it now (no transition time).
+        if let Some(at) = gateway
+            && usable
         {
-            let ready = self.guest_portal_cooldown(conn) == 0;
-            if ready {
-                let Some(player) = self
-                    .server
-                    .lan
-                    .as_ref()
-                    .and_then(|host| host.hub.guest(conn))
-                else {
-                    return;
-                };
-                let (id, name) = (player.uuid, player.name.clone());
-                let mut cancel = false;
-                self.native_player_teleport_end_gateway(lp, id, &name, g, &mut cancel);
-                if cancel {
-                    return;
-                }
-                if !self.server_player_travel_allowed(
-                    lp,
-                    conn,
-                    lp.common.lv.dim(),
-                    TravelCause::EndGateway,
-                ) {
-                    return;
-                }
-            }
-            if self.gateway_enter(lp, g) {
-                // setPortalCooldown: before the trip, or again while cooling down.
-                self.set_guest_portal_cooldown(conn);
-                if ready {
-                    self.start_gateway_trip(lp, conn, g);
-                }
-                return;
-            }
+            // Entity.handlePortal: setPortalCooldown before the teleport.
+            self.set_guest_portal_cooldown(conn);
+            self.start_gateway_trip(lp, conn, [at.x, at.y, at.z]);
+            return;
         }
         let rule = if invulnerable {
             sunrise_game_data::gamerules::vanilla::PLAYERS_NETHER_PORTAL_CREATIVE_DELAY
@@ -1094,7 +1151,7 @@ impl crate::game::ServerGame<'_> {
                     ServerOccupant::Player(_) => None,
                 })
                 .filter(|base| !base.is_removed());
-            base.and_then(|base| kind_spec(base.kind))
+            base.and_then(|base| behavior_spec(base.kind))
                 .is_some_and(|spec| {
                     matches!(spec.family, Family::Mob | Family::Boat | Family::Cart)
                 })
@@ -1558,13 +1615,17 @@ impl crate::game::ServerGame<'_> {
     /// `TheEndGatewayBlockEntity.getPortalPosition` and the teleport within
     /// the End (keeping the player's motion and look): straight to an exact
     /// exit, else once the destination has loaded around the player, who
-    /// waits there (its exit is found among those blocks, or built).
+    /// waits there (its exit is found among those blocks, or built). A gateway
+    /// that is gone leads nowhere.
     pub fn start_gateway_trip(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         conn: u32,
         gateway: [i32; 3],
     ) {
+        if !gateway_stands(lp, gateway) {
+            return;
+        }
         let Some(i) = self
             .server
             .lan
@@ -1907,7 +1968,7 @@ impl crate::game::ServerGame<'_> {
             return;
         };
         let pitch = base.pitch;
-        let cart = kind_spec(base.kind).is_some_and(|spec| spec.family == Family::Cart);
+        let cart = behavior_spec(base.kind).is_some_and(|spec| spec.family == Family::Cart);
         let carried = self.server.portals.carried_motion.remove(&id);
         // A boat or mob arrives still; a cart rolls on at the known motion it crossed with.
         let motion = ArrivalMotion::Set(if cart {

@@ -1,0 +1,3 @@
+ids = ["hook:can_place_item", "type:CanPlaceItemEvent.face"]
+why = "The admission part now receives the face of the block the stack comes in through, so one slot can admit different items per side as vanilla's `WorldlyContainer.canPlaceItemThroughFace` can. It is `None` for inserts with no direction, such as `/loot insert` and `/loot replace block`."
+migrate = "Rebuild native listeners for can_place_item version 3. The new input is read-only; existing predicates can ignore it."

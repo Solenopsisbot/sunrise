@@ -349,17 +349,25 @@ impl Value {
             Self::Map(v) => {
                 // The compound's string keys identify the effective entries; don't
                 // project overwritten values (they need not have a saved form).
-                let entries = v
-                    .iter()
-                    .map(|(key, value)| match key {
-                        Self::String(key) => Ok((key, value)),
-                        _ => Err("component map key is not a string".to_owned()),
-                    })
-                    .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?;
+                let mut places = std::collections::BTreeMap::new(); // LOOKUP
+                for (place, (key, _)) in v.iter().enumerate() {
+                    let Self::String(key) = key else {
+                        return Err("component map key is not a string".to_owned());
+                    };
+                    // The first of a repeated key gives the place, the last the value.
+                    places
+                        .entry(key)
+                        .and_modify(|(_, last)| *last = place)
+                        .or_insert((place, place));
+                }
+                // A compound lists keys that share a bucket as they came in: the codec's order, not the alphabet's.
+                // ORDER-FREE: sorted by place just below.
+                let mut entries: Vec<_> = places.into_iter().collect();
+                entries.sort_unstable_by_key(|(_, (first, _))| *first);
                 Tag::Compound(collect_projected(
-                    entries
-                        .into_iter()
-                        .map(|(k, v)| Ok((JavaString(k.clone()), v.tag(projection)?))),
+                    entries.into_iter().map(|(key, (_, last))| {
+                        Ok((JavaString(key.clone()), v[last].1.tag(projection)?))
+                    }),
                     Tag::Compound,
                 )?)
             }

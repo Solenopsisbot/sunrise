@@ -760,7 +760,8 @@ fn environmental(
     tags: &sunrise_game_data::tags::TagGeneration,
 ) -> bool {
     m.is_on_fire(base)
-        || m.last_damage.is_some_and(|(d, t)| {
+        || m.last_damage.is_some_and(|hit| {
+            let (d, t) = (hit.damage, hit.tick);
             super::armadillo::environmental(&d, tags) && i64::from(base.tick_count) - t <= 40
         })
 }
@@ -1193,7 +1194,7 @@ mod freeze_panic_tests {
         ] {
             let mut m =
                 crate::mobs::TestMob::new(1, std::sync::Arc::new(kind.clone()), Vec3::ZERO, 0.0);
-            m.last_damage = Some((
+            m.last_damage = Some(crate::health::CommittedBlow::synthetic(
                 super::super::Damage::of(cause),
                 i64::from(m.base.tick_count),
             ));

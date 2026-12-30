@@ -122,7 +122,11 @@ fn a_packs_clouds_draw_with_and_without_improved_transparency() {
     with_client_game(|game| {
         game.with_here(|game, lp| {
         game.client.gui =
-            crate::game::UiResources::load(&pack(&[]), std::path::Path::new("")).unwrap();
+            crate::game::UiResources::load_over_game_lightmap(
+                &pack(&[]),
+                &game.common.options.resources,
+            )
+            .unwrap();
         assert!(
             game.client.gui.atlas.clouds_shader.is_none(),
             "no core/clouds"

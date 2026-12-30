@@ -162,6 +162,7 @@ pub fn steer(m: &mut Mob, base: &mut EntityBase, synced: MobSyncedRef<'_>) {
             - 90.0;
     }
 }
+/// The place and eye height of a head's target, and whether the wither may still attack it.
 fn target_pos(w: &MobWorld, id: i32) -> Option<([f64; 3], f64, bool)> {
     match id {
         -1 => w
@@ -173,7 +174,10 @@ fn target_pos(w: &MobWorld, id: i32) -> Option<([f64; 3], f64, bool)> {
             .others
             .iter()
             .find(|s| s.id == id as u32 && s.alive)
-            .map(|s| ([s.position.x, s.position.y, s.position.z], s.eye_y, false)),
+            .map(|s| {
+                let at = [s.position.x, s.position.y, s.position.z];
+                (at, s.eye_y, s.seen_as_enemy())
+            }),
     }
 }
 /// `WitherBoss.aiStep` on a client of a server: the smoke about each head
@@ -341,7 +345,7 @@ pub fn custom_server_ai_step(
                 None => crate::text::Text::translate("entity.minecraft.wither", &[]),
             };
             events.push(MobEvent::ExplosionSource {
-                mob: base.id.get(),
+                entity: crate::health::DamageEntity::from(base),
                 charged: false,
                 name,
                 in_water: base.flags.contains(BaseFlags::IN_WATER),
@@ -403,7 +407,7 @@ pub fn custom_server_ai_step(
         if id != 0 {
             match target_pos(w, id) {
                 // `hasLineOfSight` too: no volley through a wall.
-                Some((q, eye, _))
+                Some((q, eye, true))
                     if (q[0] - p.x).powi(2) + (q[1] - p.y).powi(2) + (q[2] - p.z).powi(2)
                         <= 900.0
                         && m.sees(
@@ -433,6 +437,7 @@ pub fn custom_server_ai_step(
                 .iter()
                 .filter(|s| {
                     s.alive
+                        && s.seen_as_enemy()
                         && s.id != base.id.get()
                         && !w.entity_type_has(EntityTypeTag::WitherFriends, s.kind.type_key)
                         && near(s.position)

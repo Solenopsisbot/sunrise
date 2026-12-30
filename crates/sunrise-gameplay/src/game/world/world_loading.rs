@@ -24,6 +24,8 @@ pub struct WorldRequest {
     /// The account the world opens under, for an integrated server
     /// (`IntegratedServer.getSingleplayerProfile`): its name and UUID.
     pub owner: Option<(String, u128)>,
+    /// Open the world with the vanilla data pack only, this once.
+    pub safe_mode: bool,
     #[cfg(test)]
     pub(super) stem_order: Option<&'static [&'static str]>,
 }
@@ -39,6 +41,8 @@ pub struct PreparedWorld {
     /// The owner's offline UUID and the account's, when an older world moved its
     /// owner at open (`playerdata::migrate_owner`): entities migrate as they load.
     pub owner_migration: Option<(u128, u128)>,
+    /// The world opens with the vanilla data pack only (`WorldRequest::safe_mode`).
+    pub(in crate::game) safe_mode: bool,
     created: bool,
     save_reporter: Arc<sunrise_sim::chunk_io::SaveFailureReporter>,
     chunk_reports: Arc<sunrise_sim::chunk_io::Reports>,
@@ -148,6 +152,7 @@ impl WorldRequest {
             rule_registry,
             chunk_reports: sunrise_sim::chunk_io::PROCESS_REPORTS.clone(),
             owner: None,
+            safe_mode: false,
             #[cfg(test)]
             stem_order: None,
         })
@@ -181,6 +186,7 @@ impl WorldRequest {
             rule_registry,
             chunk_reports,
             owner,
+            safe_mode,
             ..
         } = self;
         let name = name.as_deref();
@@ -338,6 +344,7 @@ impl WorldRequest {
             refused: None,
             rand_sequences,
             owner_migration,
+            safe_mode,
             created,
             save_reporter,
             chunk_reports,
@@ -354,6 +361,7 @@ impl PreparedWorld {
         pack: &PackResources,
         options: &Options,
         settings: &SimSettings,
+        items: &Arc<sunrise_items::items::Items>,
         biomes: &WorldBiomeRegistry,
         adopt: impl FnOnce(Dim) -> Result<()>,
     ) -> Result<PreparedTerrain> {
@@ -393,8 +401,9 @@ impl PreparedWorld {
         level.dimension = dim.id().to_owned();
         let shape = shapes.get(dim.id());
         let streaming_step = startup::step("world.make_streaming");
-        let (mut streaming, save, locator, generator_type) = make_streaming(
+        let (mut streaming, save, locator, active_generator) = make_streaming(
             res,
+            items.clone(),
             pack,
             options,
             settings,
@@ -412,11 +421,15 @@ impl PreparedWorld {
         drop(streaming_step);
         self.session.hold(save.clone());
         streaming.radius = settings.render_distance;
-        let mut world =
-            sunrise_gameplay_common::game::authoritative_world_for_mods(res, level.seed);
+        // `Level.random` is `RandomSource.create()`; the world seed is the terrain's alone.
+        let mut world = sunrise_gameplay_common::game::authoritative_world_for_mods(
+            res,
+            sunrise_level::random_source::unique_seed(),
+            pack.assets.registry,
+        );
         world.attachments = save.load_attachments();
         world.shape = shape;
-        world.generator_type = Some(generator_type);
+        world.generator = Some(active_generator);
         world.fast_lava = sunrise_world::dimension_type::DimensionFacts::of_level(
             sunrise_core::LevelKey::parse(dim.id()).unwrap_or(sunrise_core::LevelKey::OVERWORLD),
         )
@@ -927,6 +940,7 @@ fn keep_structure_references(
 
 pub fn make_streaming(
     res: &Resources,
+    world_items: Arc<sunrise_items::items::Items>,
     pack: &PackResources,
     options: &Options,
     settings: &SimSettings,
@@ -944,7 +958,7 @@ pub fn make_streaming(
     ChunkStreamer,
     Arc<SaveDir>,
     Option<Arc<VanillaTerrain>>,
-    Identifier,
+    sunrise_level::world::LevelGenerator,
 )> {
     use sunrise_sim::save::WorldGen;
     let world = root.with_dir(std::path::Path::to_path_buf)?;
@@ -952,7 +966,7 @@ pub fn make_streaming(
     let generator = level.generator.as_ref().map(|g| g.settings());
     let saved_stem = generator.and_then(|s| s.get("dimensions")?.get(dim.id()));
     let key = sunrise_core::LevelKey::parse(dim.id()).map_err(|e| format!("{}: {e}", dim.id()))?;
-    let mut save = SaveDir::new_bound(&root.level_storage(key)?, shape, Some(res.shared_items()));
+    let mut save = SaveDir::new_bound(&root.level_storage(key)?, shape, Some(world_items));
     save.mark_server_owned();
     save.set_save_reporting(world.to_path_buf(), dim.id(), save_reporter, chunk_reports);
     let save = Arc::new(save);
@@ -974,6 +988,7 @@ pub fn make_streaming(
     let mut locator = None;
     // Record the codec of the generator that actually builds the level.
     let generator_type;
+    let mut generator_biome_settings = sunrise_world::worldgen::live::GeneratorBiomeSettings::Raw;
     let overworld_settings = generator.filter(|_| dim == Dim::Overworld);
     use sunrise_sim::flatgen::FlatTerrain;
     let flat = if runtime.is_none() {
@@ -1032,16 +1047,16 @@ pub fn make_streaming(
         runtime
     {
         // A level a mod opened with the default layers or with air alone.
-        let inner = sunrise_sim::flatgen::FlatTerrain::of_layers(
-            pack.assets.registry,
-            shape,
-            *flat,
-            *biome,
-        )
-        .ok_or("a runtime level's layers use a block the game lacks")?;
         // These layers specify no sea level: their value is -63 regardless of the ID's past.
         register_sea_level(-63);
         generator_type = Identifier::parse("minecraft:flat").unwrap();
+        let settings = FlatTerrain::runtime_settings(*flat, biomes.get(*biome).name.clone());
+        let inner = FlatTerrain::from_decoded(&settings, pack.assets.registry, &biomes, shape)
+            .ok_or("a runtime level's layers use a block the game lacks")?;
+        generator_biome_settings = sunrise_world::worldgen::live::GeneratorBiomeSettings::Flat {
+            settings,
+            level_height: shape.height,
+        };
         ChunkStreamer::new(
             Arc::new(Persistent {
                 inner: Arc::new(inner),
@@ -1074,6 +1089,10 @@ pub fn make_streaming(
             .map_err(|e| format!("{}: cannot build flat dimension: {e}", dim.id()))?;
         register_flat_sea_level();
         generator_type = Identifier::parse("minecraft:flat").unwrap();
+        generator_biome_settings = sunrise_world::worldgen::live::GeneratorBiomeSettings::Flat {
+            settings: flat.clone(),
+            level_height: shape.height,
+        };
         locator = staged.clone();
         if let Some(inner) = staged.filter(|_| automatic_structures || flat.features || flat.lakes)
         {
@@ -1242,7 +1261,15 @@ pub fn make_streaming(
         sunrise_core::LevelKey::builtin_or_overworld(dim.id()),
     );
     streaming.sky_light = facts.height.has_skylight;
-    Ok((streaming, save, locator, generator_type))
+    Ok((
+        streaming,
+        save,
+        locator,
+        sunrise_level::world::LevelGenerator {
+            id: generator_type,
+            biome_settings: generator_biome_settings,
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -1427,6 +1454,7 @@ mod tests {
                 };
                 let built = make_streaming(
                     &game.res,
+                    game.res.shared_items(),
                     &game.pack,
                     &game.options,
                     &game.server.settings,
@@ -1453,7 +1481,7 @@ mod tests {
                     return;
                 }
                 let (mut streaming, _, locator, generator_type) = built.unwrap();
-                assert_eq!(generator_type.as_str(), "minecraft:flat");
+                assert_eq!(generator_type.id.as_str(), "minecraft:flat");
                 assert_eq!(
                     locator.unwrap().noise_biomes(&[[0, 0, 0]]),
                     [Some("test:glade".into())]
@@ -1634,6 +1662,7 @@ mod tests {
                 };
                 let built = make_streaming(
                     &game.res,
+                    game.res.shared_items(),
                     &game.pack,
                     &game.options,
                     &game.server.settings,
@@ -1650,7 +1679,7 @@ mod tests {
                 );
                 if debug {
                     let (_, _, _, generator_type) = built.unwrap();
-                    assert_eq!(generator_type.as_str(), "minecraft:debug");
+                    assert_eq!(generator_type.id.as_str(), "minecraft:debug");
                 } else {
                     let Err(error) = built else {
                         panic!("no registered generator builds test:missing");
@@ -1753,6 +1782,7 @@ mod tests {
                 let shape = LevelShape::OVERWORLD;
                 let (mut streaming, _, locator, _) = make_streaming(
                     &game.res,
+                    game.res.shared_items(),
                     &game.pack,
                     &game.options,
                     &game.server.settings,
@@ -1849,6 +1879,7 @@ mod tests {
                 let shape = LevelShape::OVERWORLD;
                 let (mut streaming, _, _, _) = make_streaming(
                     &game.res,
+                    game.res.shared_items(),
                     &game.pack,
                     &game.options,
                     &game.server.settings,
@@ -2104,6 +2135,7 @@ mod tests {
             game.with_turn(|game, lp| {
                 let request = WorldRequest {
                     owner: None,
+                    safe_mode: false,
                     chunk_reports: sunrise_sim::chunk_io::PROCESS_REPORTS.clone(),
                     stem_order: None,
                     save_root: dir.clone(),

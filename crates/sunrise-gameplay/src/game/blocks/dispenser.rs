@@ -24,8 +24,8 @@ use sunrise_core::{
 };
 #[allow(unused_imports)]
 pub(in crate::game) use sunrise_gameplay::dispense_rules::{
-    CLICK, Dispensed, FAIL, Pos, Slot, body_equipment_species, equip_sound, mob_set_slot,
-    mob_slot_item, offset, tipped_effect,
+    CLICK, Dispensed, FAIL, Pos, Slot, equip_sound, mob_set_slot, mob_slot_item, offset,
+    tipped_effect,
 };
 #[allow(unused_imports)]
 use sunrise_gameplay::dispense_rules::{
@@ -134,6 +134,22 @@ impl Drop for DispenseScope<'_, '_> {
     fn drop(&mut self) {
         self.game.server.dispense_source = self.outer.take();
     }
+}
+
+/// `ProjectileItem.asProjectile`: the projectile of `kind` made of `one` of a
+/// stack, before it is shot.
+fn dispensed_projectile(kind: ProjectileKind, at: Vec3, one: &ItemStack) -> Projectile {
+    let mut shot = Projectile::new(kind, at, None);
+    // `ThrowableItemProjectile.setItem` and `Fireball.setItem`: the item keeps
+    // its components. Each setter leaves the other kinds alone.
+    shot.set_thrown_item(Some(one.clone()));
+    shot.set_item(one.clone());
+    // ArrowItem/SpectralArrowItem.asProjectile: dispensed arrows may be picked up.
+    shot.set_arrow_item(one);
+    if let Some(a) = shot.arrow.as_mut() {
+        a.pickup = sunrise_sim::entities::arrows::Pickup::Allowed;
+    }
+    shot
 }
 
 impl crate::game::ServerGame<'_> {
@@ -724,7 +740,7 @@ impl crate::game::ServerGame<'_> {
             _ if sunrise_gameplay_common::game::boats_common::any_boat_wood(&item).is_some() => {
                 self.dispense_boat(lp, pos, facing, stack)
             }
-            _ if super::minecarts::CartKind::from_id(&item).is_some() => {
+            _ if super::minecarts::CartType::dispensed_from(&item).is_some() => {
                 self.dispense_minecart(lp, pos, facing, stack)
             }
             _ => self.dispense_default_method(lp, pos, facing, stack)?,
@@ -1306,14 +1322,7 @@ impl crate::game::ServerGame<'_> {
                     }
                     _ => ProjectileKind::Snowball,
                 };
-                let mut shot = Projectile::new(kind, at, None);
-                shot.set_egg_item(&one);
-                // ArrowItem/SpectralArrowItem.asProjectile: dispensed arrows
-                // may be picked up.
-                shot.set_arrow_item(&one);
-                if let Some(a) = shot.arrow.as_mut() {
-                    a.pickup = sunrise_sim::entities::arrows::Pickup::Allowed;
-                }
+                let mut shot = dispensed_projectile(kind, at, &one);
                 let mut own = sunrise_sim::save::Constructed::fresh();
                 let mut velocity = Vec3::ZERO;
                 shot.shoot(&mut velocity, &mut own.random, dir, power, uncertainty);
@@ -1468,16 +1477,16 @@ impl crate::game::ServerGame<'_> {
         }
         let id = self.take_entity_id();
         let entity_id = EntityId::new(id).expect("take_entity_id mints non-zero ids");
-        let uuid = self.mob_uuid(lp, id);
+        let own = sunrise_sim::save::Constructed::fresh();
         let (kind, yaw) = (boat.entity_type(), boat.yaw);
-        let mut base = EntityBase::new(entity_id, boat.kind(), uuid, at, DEFAULT_MAX_AIR);
+        let mut base = EntityBase::new(entity_id, boat.kind(), own.uuid, at, DEFAULT_MAX_AIR);
         base.yaw = yaw;
         lp.common
             .lv
             .world
             .modified
             .insert((front.0 >> 4, front.2 >> 4));
-        let key = self.admit_new_boat(lp, base, ColdBase::new(), boat);
+        let key = self.admit_new_boat(lp, base, ColdBase::with_random(own.random), boat);
         // BoatDispenseItemBehavior: createDefaultStackConfig with no user,
         // then setYRot(direction.toYRot()).
         self.apply_item_stack_config(lp, super::commands::Target::Boat(id), &kind, &stack, false);
@@ -1496,7 +1505,7 @@ impl crate::game::ServerGame<'_> {
         facing: Direction,
         stack: ItemStack,
     ) -> Dispensed {
-        let Some(kind) = super::minecarts::CartKind::from_id(&stack.item) else {
+        let Some(cart) = super::minecarts::CartType::dispensed_from(&stack.item) else {
             return (
                 self.dispense_default_in_level(lp, pos, facing, stack),
                 CLICK,
@@ -1533,34 +1542,18 @@ impl crate::game::ServerGame<'_> {
             }
         };
         let at = Vec3::new(x, base_y + y_offset, z);
-        let id = self.take_entity_id();
-        let base = EntityBase::new(
-            EntityId::new(id).expect("take_entity_id mints non-zero ids"),
-            sunrise_gameplay_common::game::minecarts::cart_key(kind),
-            sunrise_sim::save::random_uuid(),
-            at,
-            DEFAULT_MAX_AIR,
-        );
-        let cold = ColdBase::with_random(sunrise_core::random::EntityRandom::own(
-            sunrise_level::random_source::entity(),
-        ));
+        let id = EntityId::new(self.take_entity_id()).expect("take_entity_id mints non-zero ids");
+        let new = self.create_minecart(lp, id, cart, at, &stack, false);
+        let at = new.position();
         lp.common
             .lv
             .world
             .modified
             .insert((front.0 >> 4, front.2 >> 4));
-        let key = self.admit_new_cart(lp, base, cold, super::minecarts::Minecart::new(kind, at));
-        // AbstractMinecart.createMinecart: createDefaultStackConfig with no user.
-        self.apply_item_stack_config(
-            lp,
-            super::commands::Target::Cart(id),
-            kind.id(),
-            &stack,
-            false,
-        );
+        let key = self.admit_created_cart(lp, new);
         self.lan_add_joined(lp, key);
         if self.server.serving.is_some() || self.common.options.dedicated.is_some() {
-            self.native_vehicle_create(lp, kind.id(), [at.x, at.y, at.z]);
+            self.native_vehicle_create(lp, cart.id(), [at.x, at.y, at.z]);
         }
         (shrink(stack), CLICK)
     }
@@ -2363,6 +2356,74 @@ pub mod tests {
                 over_solid.source,
                 super::PlacementSource::Directional { direction: facing }
             );
+        }
+    }
+
+    #[cfg(test)]
+    /// The `Item` of the entity tag `/data get` shows and the chunk saves for
+    /// the projectile dispensed from `stack`, checked to survive a load.
+    fn dispensed_item_tag(
+        kind: super::ProjectileKind,
+        stack: &ItemStack,
+    ) -> sunrise_core::nbt::Tag {
+        use sunrise_sim::entity_nbt;
+        let at = sunrise_core::geometry::Vec3::new(8.5, 64.0, 8.5);
+        let shot = super::dispensed_projectile(kind, at, stack);
+        let base = sunrise_sim::store::base::EntityBase::new(
+            mod_api::EntityId::new(1).unwrap(),
+            shot.type_key(),
+            [1; 4],
+            at,
+            sunrise_sim::store::base::DEFAULT_MAX_AIR,
+        );
+        let items = Default::default();
+        let save = |p: &super::Projectile| {
+            entity_nbt::throwable_to_nbt(p, &base, None, None, &items)
+                .or_else(|| entity_nbt::fireball_to_nbt(p, &base, None, None, &items))
+                .unwrap()
+        };
+        let saved = save(&shot);
+        let loaded = entity_nbt::throwable_from_nbt(&saved, None)
+            .or_else(|| entity_nbt::fireball_from_nbt(&saved, None, &items))
+            .unwrap();
+        assert_eq!(save(&loaded).get("Item"), saved.get("Item"));
+        saved.get("Item").unwrap().clone()
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn dispensed_projectiles_keep_their_items_name_and_components() {
+        use super::ProjectileKind;
+        use sunrise_core::nbt::Tag;
+        for (id, kind) in [
+            ("minecraft:snowball", ProjectileKind::Snowball),
+            ("minecraft:egg", ProjectileKind::Egg),
+            ("minecraft:fire_charge", ProjectileKind::SmallFireball),
+        ] {
+            let components = Tag::compound([
+                ("minecraft:custom_name", Tag::String("Frosty".into())),
+                (
+                    "minecraft:custom_data",
+                    Tag::compound([("mark", Tag::Int(7))]),
+                ),
+            ]);
+            let saved = Tag::compound([
+                ("id", Tag::String(id.into())),
+                ("count", Tag::Int(5)),
+                ("components", components.clone()),
+            ]);
+            let stack =
+                sunrise_items::item_nbt::item_from_nbt(&saved, &Default::default()).unwrap();
+            let item = dispensed_item_tag(kind.clone(), &stack);
+            assert_eq!(item.get("id"), Some(&Tag::String(id.into())));
+            assert_eq!(item.get("count"), Some(&Tag::Int(1)), "{id}");
+            assert_eq!(item.get("components"), Some(&components), "{id}");
+
+            // A stack with no components of its own adds none.
+            let plain = dispensed_item_tag(kind, &ItemStack::new(id, 1));
+            assert_eq!(plain.get("id"), Some(&Tag::String(id.into())));
+            assert_eq!(plain.get("count"), Some(&Tag::Int(1)), "{id}");
+            assert_eq!(plain.get("components"), None, "{id}");
         }
     }
 }

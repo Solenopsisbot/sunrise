@@ -48,8 +48,10 @@ impl crate::game::ClientGame<'_> {
         };
         lp.common.pl.use_start.item = Some(stack.clone());
         lp.common.pl.using = Some((hand_slot, ticks));
-        // A client cancel skips this tick's effects; the countdown and release continue.
-        if !self.use_item_ticked(lp, &stack, ticks) {
+        // A client cancel or mod tick setting remaining <= 0 skips this tick's
+        // effects; an unmodified use counting past 0 under latency keeps going
+        // until the server sends USE_ITEM_COMPLETE.
+        if !self.use_item_ticked(lp, &stack, ticks) && lp.common.pl.use_start.ticks_set {
             lp.common.pl.using = Some((hand_slot, ticks.saturating_add(1)));
             return;
         }
@@ -77,7 +79,7 @@ impl crate::game::ClientGame<'_> {
         // A drawn bow, a charging crossbow, a raised shield...: held until
         // the button lets go.
         if self.held_until_released(lp, &stack) {
-            if self.mod_use(lp, &stack) || self.blocks_attacks(lp, &stack).is_some() {
+            if self.mod_use_item(lp, &stack) || self.blocks_attacks(lp, &stack).is_some() {
                 self.with_item_slot_prediction(lp, |g, lp| {
                     g.item_on_use_tick(lp, &stack, ticks);
                 });
@@ -104,8 +106,8 @@ impl crate::game::ClientGame<'_> {
         // countdown goes on past zero (LivingEntity.updateUsingItem completes
         // only on the server) until the server's USE_ITEM_COMPLETE.
         // getUseItemRemainingTicks: the duration this use started with.
-        let remaining = lp.common.pl.use_duration - ticks as i32;
-        if remaining > 0 && consumable.should_emit(remaining) {
+        let remaining = lp.common.pl.use_duration.wrapping_sub(ticks as i32);
+        if consumable.should_emit(remaining) {
             // `emit_consume` plays the eat sound and spawns the bites (when the
             // item has consume particles), as `tick_used_item` does on the
             // player's own server.
@@ -243,6 +245,10 @@ impl crate::game::ClientGame<'_> {
         if self.with_hand(lp, hand, |g, lp| g.use_finds_no_target(lp, &held)) {
             return false;
         }
+        // EnderEyeItem.use PASSes while its POV ray meets an end portal frame, letting the other hand run.
+        if &*held.item == "minecraft:ender_eye" && self.aims_at_end_portal_frame(lp) {
+            return false;
+        }
         let instant_cooldown = !info.consumable.as_ref().is_some_and(|c| c.ticks() > 0);
         if self.with_hand(lp, hand, |g, lp| g.remote_use_book(lp, &held)) {
             if instant_cooldown {
@@ -293,3 +299,5 @@ use sunrise_gameplay_common::game::tables::GameItems as _;
 use sunrise_gameplay_common::game::held_items::HeldItemsGameExt1 as _;
 
 use sunrise_gameplay_common::game::pick_ray::PickRayGameExt1 as _;
+
+use sunrise_gameplay_common::game::end_common::EndGameExt as _;

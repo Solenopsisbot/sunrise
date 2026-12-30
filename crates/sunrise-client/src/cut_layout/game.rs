@@ -100,6 +100,9 @@ pub(crate) mod block_entity_reach_draw_tests;
 #[path = "game/blocks/block_part_tool_tests.rs"]
 mod block_part_tool_tests;
 #[cfg(test)]
+#[path = "game/blocks/block_transform_order_tests.rs"]
+mod block_transform_order_tests;
+#[cfg(test)]
 #[path = "game/entities/boat_refind_tests.rs"]
 mod boat_refind_tests;
 #[cfg(test)]
@@ -247,6 +250,9 @@ mod mob_hurt_cooldown_tests;
 #[path = "game/mobs/mob_landing_support_tests.rs"]
 mod mob_landing_support_tests;
 #[cfg(test)]
+#[path = "game/modding/native_anger_piglins_tests.rs"]
+mod native_anger_piglins_tests;
+#[cfg(test)]
 #[path = "game/modding/native_biome_tag_tests.rs"]
 mod native_biome_tag_tests;
 #[cfg(test)]
@@ -309,6 +315,9 @@ mod native_is_fire_source_tests;
 #[cfg(test)]
 #[path = "game/modding/native_is_piglin_currency_tests.rs"]
 mod native_is_piglin_currency_tests;
+#[cfg(test)]
+#[path = "game/modding/native_is_valid_spawn_tests.rs"]
+mod native_is_valid_spawn_tests;
 #[cfg(test)]
 #[path = "game/modding/native_item_bundle_tests.rs"]
 mod native_item_bundle_tests;
@@ -749,6 +758,13 @@ pub(crate) fn run_with(
         .is_err()
         {
             log::warn!("Mod placement modifier types already installed; keeping the first table");
+        }
+        if sunrise_world::worldgen::state_provider::mod_providers::install_mod_block_state_provider_types(
+            native_block_state_providers::installed_block_state_provider_types(),
+        )
+        .is_err()
+        {
+            log::warn!("Mod block state provider types already installed; keeping the first table");
         }
         // The levels they registered, below the data packs of every world opened.
         if sunrise_world::worldgen::overrides::install_mod_dimensions(

@@ -28,6 +28,11 @@ impl crate::game::ClientGame<'_> {
         slot: usize,
         changed: bool,
     ) {
+        // Slot provenance must age even while this hotbar slot is not selected.
+        crate::game::client_side::advance_hotbar_slot_generation(
+            &mut self.client.hotbar_slot_generations,
+            slot,
+        );
         let hand = if slot == sunrise_gameplay_common::game::held_items::OFFHAND_SLOT {
             1
         } else if slot == lp.common.pl.selected {

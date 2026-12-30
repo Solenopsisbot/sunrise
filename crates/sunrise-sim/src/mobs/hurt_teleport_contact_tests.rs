@@ -561,7 +561,7 @@ fn freezing_and_cramming_each_teleport_inside_the_hurt() {
                     &mut Vec::new(),
                 );
                 assert_eq!(
-                    m.last_damage.map(|(d, _)| d.kind),
+                    m.last_damage.map(|hit| hit.damage.kind),
                     Some(DamageKind::Cramming)
                 );
                 assert_eq!(
@@ -778,7 +778,10 @@ fn a_cactus_hurt_and_a_crammed_shulker_teleport_inside_the_hurt() {
                         &mut crate::health::TestLevel::new(0).level(),
                         &mut events,
                     );
-                    assert_eq!(m.last_damage.map(|(d, _)| d.kind), Some(DamageKind::Cactus));
+                    assert_eq!(
+                        m.last_damage.map(|hit| hit.damage.kind),
+                        Some(DamageKind::Cactus)
+                    );
                     assert_eq!(
                         m.base.position(),
                         expected.base.position(),
@@ -848,7 +851,7 @@ fn a_cactus_hurt_and_a_crammed_shulker_teleport_inside_the_hurt() {
                         &mut Vec::new(),
                     );
                     assert_eq!(
-                        s.last_damage.map(|(d, _)| d.kind),
+                        s.last_damage.map(|hit| hit.damage.kind),
                         Some(DamageKind::Cramming)
                     );
                     assert_eq!(
@@ -947,7 +950,11 @@ fn a_campfire_and_a_berry_bush_hurt_teleport_inside_the_hurt() {
                         &mut crate::health::TestLevel::new(0).level(),
                         &mut events,
                     );
-                    assert_eq!(m.last_damage.map(|(d, _)| d.kind), Some(kind), "{block}");
+                    assert_eq!(
+                        m.last_damage.map(|hit| hit.damage.kind),
+                        Some(kind),
+                        "{block}"
+                    );
                     assert_eq!(
                         m.base.position(),
                         expected.base.position(),
@@ -1014,7 +1021,10 @@ fn the_walks_powder_snow_outlasts_a_teleport_out_of_it() {
                     &mut crate::health::TestLevel::new(0).level(),
                     &mut Vec::new(),
                 );
-                assert_eq!(m.last_damage.map(|(d, _)| d.kind), Some(DamageKind::Cactus));
+                assert_eq!(
+                    m.last_damage.map(|hit| hit.damage.kind),
+                    Some(DamageKind::Cactus)
+                );
                 assert_eq!(
                     m.synced.ticks_frozen(),
                     crate::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE,

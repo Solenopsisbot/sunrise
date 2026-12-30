@@ -85,6 +85,13 @@ impl RandomSequences {
         self.settle();
         std::mem::take(&mut self.dirty).then(|| self.to_nbt())
     }
+    /// Sequence `id` as it stands, for draws that count only once `give_back` brings them.
+    pub fn peek(&self, id: &str, world_seed: i64) -> XoroshiroRandom {
+        self.sequences.get(id).cloned().unwrap_or_else(|| {
+            let (w, i) = (self.include_world_seed, self.include_sequence_id);
+            create(id, world_seed, self.salt, w, i)
+        })
+    }
     /// Lends sequence `id` out (created if missing); `give_back` returns it. Lending
     /// is no draw; what was drawn from it marks the data when it comes back.
     pub fn lend(&mut self, id: &str, world_seed: i64) -> XoroshiroRandom {

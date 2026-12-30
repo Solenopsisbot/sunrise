@@ -575,10 +575,13 @@ impl crate::game::ServerGame<'_> {
             }),
             (packet, _) => packet,
         };
-        let range = sound
-            .inline_range
-            .flatten()
-            .map_or_else(|| f64::from(sound.volume.max(1.0)) * 16.0, f64::from);
+        let range = sound.inline_range.flatten().map_or_else(
+            || {
+                mod_api::__private::declared_fixed_sound_range(&sound.sound)
+                    .map_or_else(|| f64::from(sound.volume.max(1.0)) * 16.0, f64::from)
+            },
+            f64::from,
+        );
         let encoded = std::cell::OnceCell::new();
         host.hub
             .send_viewed_sound(sound.dimension, sound.at, range, sound.entity, || {

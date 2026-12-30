@@ -322,6 +322,63 @@ where
     }
 }
 
+/// The block entity whose menu title is asked for (`MenuProvider.getDisplayName`).
+#[non_exhaustive]
+pub struct BlockEntityMenuTitleEvent<'e> {
+    /// Block position.
+    pub pos: [i32; 3],
+    /// Block state at the position.
+    pub state: crate::BlockState,
+    /// Type of the block entity.
+    pub block_entity_type: BlockEntityTypeKey,
+    /// Saved block entity data to inspect.
+    pub data: &'e crate::Compound,
+    /// The block entity's `CustomName`, when it has one.
+    pub custom_name: Option<&'e crate::Text>,
+}
+impl<'e> BlockEntityMenuTitleEvent<'e> {
+    /// Construct a menu title context.
+    pub fn new(
+        pos: [i32; 3],
+        state: crate::BlockState,
+        block_entity_type: BlockEntityTypeKey,
+        data: &'e crate::Compound,
+        custom_name: Option<&'e crate::Text>,
+    ) -> Self {
+        Self {
+            pos,
+            state,
+            block_entity_type,
+            data,
+            custom_name,
+        }
+    }
+}
+/// Callback that names a block entity's menu (`MenuProvider.getDisplayName`).
+pub trait BlockEntityMenuTitle: Send + Sync + 'static {
+    /// The complete title. `event.custom_name` is not applied afterwards.
+    fn title(
+        &self,
+        host: &dyn crate::LevelHost,
+        event: &BlockEntityMenuTitleEvent<'_>,
+    ) -> crate::Text;
+}
+impl<F> BlockEntityMenuTitle for F
+where
+    F: Fn(&dyn crate::LevelHost, &BlockEntityMenuTitleEvent<'_>) -> crate::Text
+        + Send
+        + Sync
+        + 'static,
+{
+    fn title(
+        &self,
+        host: &dyn crate::LevelHost,
+        event: &BlockEntityMenuTitleEvent<'_>,
+    ) -> crate::Text {
+        self(host, event)
+    }
+}
+
 // no wire: borrowed host or registrar backend; access stays scoped to the owning call.
 /// Builds one mod block entity type during registration.
 // exhaustive: its fields are private, so mods cannot build or destructure it
@@ -333,6 +390,8 @@ pub struct BlockEntityTypeBuilder<'a> {
     pub(crate) ticker: Option<Arc<crate::parts::BlockEntityTickerSelector>>,
     pub(crate) implicit_components: Vec<(String, String)>,
     pub(crate) implicit_hooks: crate::parts::BlockEntityImplicitHooks,
+    pub(crate) menu_title: Option<Arc<dyn BlockEntityMenuTitle>>,
+    pub(crate) lockable: bool,
 }
 
 impl BlockEntityTypeBuilder<'_> {
@@ -386,6 +445,27 @@ impl BlockEntityTypeBuilder<'_> {
         self
     }
 
+    /// Set the callback that names this type's menu, on the opened window and in the
+    /// "is locked!" notice (`MenuProvider.getDisplayName`). It runs on the server at each of
+    /// those moments, replaces the custom name and the block's name, and may return
+    /// `event.custom_name` to keep it. Without one the menu shows the custom name, else the
+    /// block's name. A panic is reported, disables this callback for the session and leaves
+    /// that default title.
+    pub fn menu_title(mut self, callback: impl BlockEntityMenuTitle) -> Self {
+        self.menu_title = Some(Arc::new(callback));
+        self
+    }
+
+    /// Whether block entities of this type keep the container lock (`LockCode`), as vanilla's
+    /// `BaseContainerBlockEntity` does; `true` by default. Pass `false` for a type whose Java class
+    /// is not one: the game then drops the top-level `lock` key when the block entity loads and
+    /// when it saves, [`BlockEntityRef::set_lock`](crate::BlockEntityRef::set_lock) changes
+    /// nothing, and opening its menu never asks for a key.
+    pub fn lockable(mut self, lockable: bool) -> Self {
+        self.lockable = lockable;
+        self
+    }
+
     /// Register the type and return its typed key.
     pub fn build(self) -> BlockEntityTypeKey {
         let key = self
@@ -403,6 +483,12 @@ impl BlockEntityTypeBuilder<'_> {
         }
         self.registrar
             .set_block_entity_implicit_hooks(key, self.implicit_hooks);
+        if let Some(title) = self.menu_title {
+            self.registrar.set_block_entity_menu_title(key, title);
+        }
+        if !self.lockable {
+            self.registrar.set_block_entity_lockable(key, false);
+        }
         key
     }
 }

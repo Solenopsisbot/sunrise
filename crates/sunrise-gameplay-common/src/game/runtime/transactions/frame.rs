@@ -1,3 +1,4 @@
+use super::super::advancements_common::MatchedCriteria;
 use super::super::maps::MapData;
 use super::*;
 use indexmap::{IndexMap, IndexSet};
@@ -14,6 +15,8 @@ use sunrise_sim::{
 /// What one frame kept of one level's storage, entities and streams, keyed inside by position or id.
 pub struct LevelJournal {
     pub key: LevelKey,
+    /// Position in the level retirement log before the first block entity write.
+    pub retirement_offset: Option<usize>,
     /// Each block entity as it was before this frame first wrote it, in first-write order.
     pub block_entities: IndexMap<Pos, Kept, FxBuild>, // ORDER: first-write replay order (no vanilla field)
     /// Rows moved out of storage when their block was replaced; the first `Some` wins.
@@ -73,6 +76,7 @@ impl LevelJournal {
     pub fn new(key: LevelKey) -> Self {
         Self {
             key,
+            retirement_offset: None,
             block_entities: Default::default(),
             removed_block_entities: Default::default(),
             no_creation: Default::default(),
@@ -109,6 +113,7 @@ impl LevelJournal {
 
     /// Empties every map, keeping their capacities.
     pub fn reset(&mut self) {
+        self.retirement_offset = None;
         self.block_entities.clear();
         self.removed_block_entities.clear();
         self.no_creation.clear();
@@ -226,6 +231,7 @@ impl LevelJournal {
     /// A nested commit: first images win, so the parent's older ones stay. Drains `child`.
     pub fn merge_child(&mut self, child: &mut LevelJournal) {
         debug_assert!(self.key == child.key);
+        self.retirement_offset = self.retirement_offset.or(child.retirement_offset.take());
         self.level_save_gate = self.level_save_gate.take().or(child.level_save_gate.take());
         // Narrow images go up only where this frame holds no whole capture of the position.
         for (pos, kept) in child.energy_only.drain() {
@@ -745,6 +751,10 @@ pub enum After {
         Vec<super::super::spill_common::Spawn>,
         Vec<([f64; 3], u32, i32)>,
     ),
+    /// A block transform's criterion, drops and tool wear, queued ahead of its block write.
+    BlockTransformUse(Box<BlockTransformUse>),
+    /// A block transform's particles, sound, statistic and game event, queued after its block write.
+    BlockTransform(Box<BlockTransformEffects>),
     /// Save, remesh and resend a changed biome column.
     Biome((i32, i32)),
     /// Deferred interaction effects, replayed in the same root-commit order.
@@ -753,7 +763,7 @@ pub enum After {
     Trade(Box<super::super::lan_menu_data::Effect>),
     /// `Block.popResource`.
     Drop([i32; 3], ItemStack),
-    /// `Player.drop(stack, false)` by `player`: what no longer fits, thrown from `eye` in `level` even if the record is gone.
+    /// `Player.drop(stack, false)` by `player`: what no longer fits, thrown from `eye` in `level` as an ordinary drop even if they died since.
     PlayerDrop {
         player: PlayerKey,
         body: BodyGuard,
@@ -774,6 +784,11 @@ pub enum After {
         prototype: ItemStack,
     },
     InventoryTrigger(PlayerKey),
+    /// `Inventory.createInventoryUpdatePacket` for each slot, holding what it holds when published.
+    InventorySlots {
+        player: PlayerKey,
+        slots: Vec<usize>,
+    },
     /// A player-only criterion deferred while its exact record is suspended beneath another actor.
     TriggerPlayer {
         player: PlayerKey,
@@ -874,6 +889,8 @@ impl After {
             | Self::BlockGameEvent(..)
             | Self::DestroyBlockGameEvent { .. }
             | Self::BlockDropSpawns(..)
+            | Self::BlockTransformUse(_)
+            | Self::BlockTransform(_)
             | Self::Biome(_)
             | Self::Drop(..)
             | Self::GrindstoneEvent(_)
@@ -905,12 +922,40 @@ impl After {
             | Self::PlayerRespawn { .. }
             | Self::GivePickup { .. }
             | Self::InventoryTrigger(_)
+            | Self::InventorySlots { .. }
             | Self::TriggerPlayer { .. }
             | Self::GiveRest { .. }
             | Self::PlayerEquip { .. }
             | Self::RecipeBookSettings(..) => Scope::Global,
         }
     }
+}
+
+/// What `BlockTransformer.transformBlock` does before `setBlock`.
+pub struct BlockTransformUse {
+    pub player: Option<PlayerRef>,
+    pub hand: mod_api::Hand,
+    /// The `item_used_on_block` criteria met while the old block still stood.
+    pub criteria: Option<MatchedCriteria>,
+    pub drops: Vec<super::super::spill_common::Spawn>,
+    pub durability_trigger: Option<(ItemStack, i32)>,
+    pub broke_tool: Option<(ItemStack, ItemStack)>,
+    pub consumed_last: Option<ItemStack>,
+}
+
+/// What `BlockTransformer.transformBlock` and `ItemStack.useOn` do after `setBlock`.
+pub struct BlockTransformEffects {
+    pub player: Option<PlayerRef>,
+    pub hand: mod_api::Hand,
+    pub stack: ItemStack,
+    pub pos: [i32; 3],
+    pub old: BlockStateId,
+    pub new: BlockStateId,
+    pub sound: String,
+    pub particle: String,
+    pub copper_chest: bool,
+    pub exclude_predicted_guest: Option<u32>,
+    pub fallback_actor: Option<sunrise_sim::mobs::Who>,
 }
 
 /// Effects shared by transactional interaction contexts.

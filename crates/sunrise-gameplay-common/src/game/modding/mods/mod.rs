@@ -497,7 +497,9 @@ pub(in crate::game) fn builtin_registries(
     let path = sunrise_protocol::registry::Builtin::find(root).ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::NotFound, "registries.json not found")
     })?;
-    Ok(sunrise_protocol::registry::Builtin::load(&path)?)
+    Ok(sunrise_sim::lan::data::with_declared_builtin_entries(
+        sunrise_protocol::registry::Builtin::load(&path)?,
+    ))
 }
 
 /// Freeze native component IDs before reading content or opening a connection.
@@ -571,6 +573,8 @@ impl DeclarationFailures {
             let key = match refusal.kind {
                 DeclarationKind::Block => "sunrise.mods.declaration.block",
                 DeclarationKind::Item => "sunrise.mods.declaration.item",
+                DeclarationKind::MobEffect => "sunrise.mods.declaration.mob_effect",
+                DeclarationKind::CreativeTab => "sunrise.mods.declaration.creative_tab",
             };
             let detail = match &refusal.error {
                 DeclarationError::RegistrationClosed { id } => {
@@ -644,6 +648,20 @@ impl NativeDeclared {
     }
 }
 
+/// Process-lifetime owner keys for declaration batches. Registration stores
+/// mod ids as owned strings; the batch map keys them for the load.
+fn intern_declaration_owner(id: &str) -> &'static str {
+    use std::sync::Mutex;
+    static OWNERS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut owners = OWNERS.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(existing) = owners.iter().copied().find(|known| *known == id) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(id.to_owned().into_boxed_str());
+    owners.push(leaked);
+    leaked
+}
+
 /// The same native declarations serve startup and every pack reload.
 pub fn native_declared() -> std::borrow::Cow<'static, NativeDeclared> {
     let collect = || {
@@ -695,6 +713,74 @@ pub fn native_declared() -> std::borrow::Cow<'static, NativeDeclared> {
                 batch.items.push(bucket.validate_local().unwrap());
             }
             batch.fluids.push(fluid);
+        }
+        use sunrise_mod_package::content::{
+            EffectAttributeModifier, EffectCategory, MobEffect, ModifierOperation,
+        };
+        for declaration in mod_api::__private::mob_effect_declarations() {
+            let category = match declaration.definition.category {
+                mod_api::EffectCategory::Beneficial => EffectCategory::Beneficial,
+                mod_api::EffectCategory::Harmful => EffectCategory::Harmful,
+                mod_api::EffectCategory::Neutral => EffectCategory::Neutral,
+                _ => unreachable!("EffectCategory: unhandled variant"),
+            };
+            let attribute_modifiers = declaration
+                .definition
+                .attribute_modifiers
+                .iter()
+                .map(|modifier| EffectAttributeModifier {
+                    attribute: modifier.attribute.clone(),
+                    id: modifier.id.clone(),
+                    amount: modifier.amount,
+                    operation: match modifier.operation {
+                        mod_api::AttributeOperation::AddValue => ModifierOperation::AddValue,
+                        mod_api::AttributeOperation::AddMultipliedBase => {
+                            ModifierOperation::AddMultipliedBase
+                        }
+                        mod_api::AttributeOperation::AddMultipliedTotal => {
+                            ModifierOperation::AddMultipliedTotal
+                        }
+                        _ => unreachable!("AttributeOperation: unhandled variant"),
+                    },
+                })
+                .collect();
+            declared
+                .batches
+                .entry(declaration.mod_id)
+                .or_default()
+                .effects
+                .push(MobEffect {
+                    id: declaration.id.clone(),
+                    category,
+                    color: declaration.definition.color,
+                    sort_order: declaration.definition.sort_order,
+                    attribute_modifiers,
+                });
+        }
+        for declaration in mod_api::__private::creative_tab_declarations() {
+            let owner = intern_declaration_owner(&declaration.mod_id);
+            let order = match &declaration.order {
+                mod_api::TabOrder::Before(anchor) => {
+                    sunrise_mod_package::content::CreativeTabOrder::Before(anchor.clone())
+                }
+                mod_api::TabOrder::After(anchor) => {
+                    sunrise_mod_package::content::CreativeTabOrder::After(anchor.clone())
+                }
+                _ => unreachable!("TabOrder: unhandled variant"),
+            };
+            declared
+                .batches
+                .entry(owner)
+                .or_default()
+                .creative_tabs
+                .push(sunrise_mod_package::content::CreativeTab {
+                    id: declaration.id.clone(),
+                    title: declaration.title.clone(),
+                    icon: declaration.icon.clone(),
+                    items: Vec::new(),
+                    order: Some(order),
+                    declared_by: Some(declaration.mod_id.clone()),
+                });
         }
         declared
     };
@@ -1428,6 +1514,12 @@ pub fn register_iterated_registries(
         .map_err(|errors| errors.join("\n"))?;
     sunrise_sim::projectiles::bind_arrow_type_keys(mod_api::__private::resolved_entity_type_key)
         .map_err(|errors| errors.join("\n"))?;
+    sunrise_sim::minecart_types::bind_minecart_type_keys(
+        mod_api::__private::resolved_entity_type_key,
+    )
+    .map_err(|errors| errors.join("\n"))?;
+    sunrise_sim::minecart_types::bind_template_specs(mod_api::__private::resolved_entity_type_key)
+        .map_err(|errors| errors.join("\n"))?;
     if let Some(ids) = builtin.get("minecraft:game_event") {
         mod_api::__private::resolve_game_events(ids.names.iter().map(String::as_str))
             .map_err(|errors| errors.join("\n"))?;
@@ -1470,6 +1562,9 @@ pub(in crate::game) fn register_block_entity_types(
                 .map(|kind| kind.id.clone())
         }),
     );
+    for kind in mods.iter().flat_map(|m| &m.content.block_entity_types) {
+        types.set_lockable(&kind.id, kind.lockable);
+    }
     let blocks = builtin.get("minecraft:block");
     let content_blocks: sunrise_core::fast_hash::FxHashSet<&str> = mods // LOOKUP
         .iter()
@@ -1709,11 +1804,11 @@ pub fn validate_entity_type_families(
 }
 
 /// the mods' entity types' templates, which the tracker reads their settings
-/// from, and their thrown types, as their mob effects: set once, from the
-/// startup root. Living types are mobs, loaded with vanilla's from the
+/// from, and their minecart, thrown and arrow types, as their mob effects: set once,
+/// from the startup root. Living types are mobs, loaded with vanilla's from the
 /// content root's `entity-types.json`.
 pub(in crate::game) fn register_entity_types(mods: &[sunrise_sim::mod_content::ContentMod]) {
-    use sunrise_sim::{lan::track, projectiles};
+    use sunrise_sim::{lan::track, minecart_types, projectiles};
     let mut types = sunrise_sim::mod_content::entity_types(mods);
     let templates = types.iter().map(|t| (t.id.clone(), t.template.clone()));
     let templates_set = track::register_templates(templates);
@@ -1722,7 +1817,14 @@ pub(in crate::game) fn register_entity_types(mods: &[sunrise_sim::mod_content::C
             .iter()
             .copied()
             .ne(types.iter().map(|t| (t.id.as_str(), t.template.as_str())));
-    types.retain(|t| t.item.is_some());
+    let carts = types.iter().copied().filter(|t| t.is_minecart());
+    let set = minecart_types::register_minecart_types(carts.clone());
+    let carts_changed = !set
+        && !minecart_types::minecart_types()
+            .iter()
+            .map(|t| t.id)
+            .eq(carts.map(|t| t.id.as_str()));
+    types.retain(|t| t.item.is_some() && !t.is_minecart());
     let (arrows, thrown): (Vec<_>, Vec<_>) = types.into_iter().partition(|t| t.is_arrow());
     let set = projectiles::register_thrown_types(
         thrown
@@ -1737,7 +1839,7 @@ pub(in crate::game) fn register_entity_types(mods: &[sunrise_sim::mod_content::C
     }));
     let arrows_changed =
         !set && projectiles::declared_arrow_ids().ne(arrows.iter().map(|t| t.id.as_str()));
-    if templates_changed || thrown_changed || arrows_changed {
+    if templates_changed || carts_changed || thrown_changed || arrows_changed {
         log::warn!("Sunrise: the mods' entity types changed; restart the game to use them");
     }
 }

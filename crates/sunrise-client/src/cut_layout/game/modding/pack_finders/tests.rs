@@ -389,7 +389,7 @@ fn contributed_packs_are_discoverable_and_only_selected_resources_apply() {
             assert_eq!(data.len(), 1);
             let world = fixture.root.join("world");
             fs::create_dir(&world).unwrap();
-            let repository = data_repository(&world, &fixture.root, &data);
+            let repository = data_repository(&world, &fixture.root, &data).unwrap();
             assert!(sunrise_level::datapack::enabled_ids(&world, &repository, &[]).is_empty());
             fs::write(
                 world.join("datapacks.json"),
@@ -567,7 +567,7 @@ fn required_packs_keep_their_priority_and_cannot_be_cleared() {
         );
         assert!(options.data_packs.contains(&"vanilla".into()));
         let world = fixture.root.join("world");
-        let repository = data_repository(&world, &fixture.root, &data);
+        let repository = data_repository(&world, &fixture.root, &data).unwrap();
         assert!(
             sunrise_level::datapack::enabled_ids(&world, &repository, &[])
                 .contains(&fixture.data_id())
@@ -819,7 +819,7 @@ fn hidden_optional_data_pack_is_command_selectable_and_loads_its_function() {
 
         let world = fixture.root.join("world");
         fs::create_dir(&world).unwrap();
-        let repository = data_repository(&world, &fixture.root, &data);
+        let repository = data_repository(&world, &fixture.root, &data).unwrap();
         assert!(
             repository
                 .iter()

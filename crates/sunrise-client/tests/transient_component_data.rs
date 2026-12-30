@@ -773,7 +773,7 @@ fn saving_nested_hover_items_prunes_transients_but_preserves_live_text_and_opaqu
         Some(&text)
     );
     assert_eq!(item_nbt::item_to_nbt(&stack, &Items::empty()), saved);
-    let reloaded = item_nbt::item_from_nbt(&saved).unwrap();
+    let reloaded = item_nbt::item_from_nbt_as_written(&saved).unwrap();
     assert_eq!(item_nbt::item_to_nbt(&reloaded, &Items::empty()), saved);
     let network =
         sunrise_client::lan::guest::stack_to_network(|_| 1, |_, _| None, &Some(stack)).unwrap();

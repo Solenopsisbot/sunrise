@@ -5,22 +5,40 @@ pub(in crate::game::server_side) use crate::game::commands::items::Slot;
 use crate::game::commands::items::mob_slot;
 use crate::game::commands::items::*;
 use crate::game::commands::{body_by_id, body_by_id_mut, entity_key_of};
-use crate::game::loot_facts::{level_id_for_loan, loot_operands};
+use crate::game::loot_facts::{RollCapture, RollReads, level_id_for_loan, loot_operands};
+use crate::game::loot_rolls::Subject;
 use crate::game::server_side::ServerTurn;
 use crate::game::server_side::level_loan::LevelLoanScope;
+use sunrise_core::nbt::Tag;
 use sunrise_core::random::LevelRandom;
 use sunrise_game_data::text::Text;
 use sunrise_items::items::ItemStack;
 use sunrise_level::containers::BlockEntity;
 use sunrise_level::world::loan::RandomLoan;
-use sunrise_sim::{furnace::FurnaceCooking, scoreboard_cmd::Tracker};
-use sunrise_world::loot::access::{LootCx, LootItems, LootOps};
+use sunrise_sim::{furnace::FurnaceCooking, mobs::carrier, scoreboard_cmd::Tracker};
+use sunrise_world::loot::access::{LootCx, LootItems, LootOps, LootParam};
 use sunrise_world::loot::bind::{InlineKind, InlineNode, InlineRoot};
 use sunrise_world::loot::eval::apply_function;
+use sunrise_world::loot::kinds::EntityTarget;
 use sunrise_world::loot::visit::VisitStack;
 
 #[path = "items/slot_sources_server.rs"]
 pub(in crate::game) mod slot_sources;
+
+#[cfg(test)]
+#[path = "mod_container_command_tests.rs"]
+mod mod_container_command_tests;
+
+#[cfg(test)]
+#[path = "slot_source_context_tests.rs"]
+mod slot_source_context_tests;
+
+/// The context an item modifier runs in: where the command runs, and the entity that runs it.
+struct ModifierContext {
+    origin: [f64; 3],
+    this: Option<Subject>,
+    capture: RollCapture,
+}
 
 impl crate::game::ServerGame<'_> {
     /// The command source's position, which an item modifier's ORIGIN is.
@@ -33,9 +51,32 @@ impl crate::game::ServerGame<'_> {
     }
     /// The modifier argument bound on top of the live generation.
     fn bind_item_modifier(&mut self, lp: &ServerTurn, ctx: &Context) -> R<InlineNode> {
-        let modifier = self.item_modifier_arg(ctx, "modifier")?;
-        self.bind_command_loot(lp, InlineKind::Modifier, &modifier, "modifier")
-            .map_err(|e| err("argument.nbt.invalid", &[&e]))
+        let (modifier, nbt) = self.item_modifier_arg(ctx, "modifier")?;
+        self.bind_command_loot(
+            lp,
+            InlineKind::Modifier,
+            &modifier,
+            nbt.as_ref(),
+            "modifier",
+        )
+        .map_err(|e| err("argument.nbt.invalid", &[&e]))
+    }
+    /// The entity that runs the command and what `modifier` reads of it, taken before the level random is lent.
+    fn modifier_context(&mut self, lp: &mut ServerTurn, modifier: &InlineNode) -> ModifierContext {
+        let this = self.command_subject(lp);
+        let capture = match modifier.root {
+            InlineRoot::Modifier(id) => {
+                let reads = RollReads::of_modifier(&modifier.generation, id);
+                let subjects = this.iter().map(|this| (EntityTarget::This, this));
+                self.capture_reads(lp, &reads, subjects)
+            }
+            _ => RollCapture::default(),
+        };
+        ModifierContext {
+            origin: self.command_origin(lp),
+            this,
+            capture,
+        }
     }
     /// One bound item modifier on `stack`, drawing from the lent level random; `None` when the stack ends up empty.
     fn modify_stack(
@@ -44,17 +85,22 @@ impl crate::game::ServerGame<'_> {
         modifier: &InlineNode,
         visit: &mut VisitStack,
         stack: ItemStack,
-        origin: [f64; 3],
+        context: &ModifierContext,
         random: &mut LevelRandom,
     ) -> Result<Option<ItemStack>, String> {
         let InlineRoot::Modifier(id) = modifier.root else {
             return Err("the bound value is not an item modifier".to_owned());
         };
-        let tool = stack.clone();
         let mut ops = loot_operands(self, lp)
             .ok_or_else(|| "the world's loot tables are not loaded".to_owned())?;
+        let scope = ops.entity_scope_with(&context.capture);
+        let this = context.this.as_ref().and_then(|this| this.reads(scope));
         let (reads, _pool, mut effects, caps) = ops.split();
-        let facts = command_facts(origin, None, Some(&tool));
+        let mut facts = command_facts(context.origin, None, None);
+        if let Some(this) = &this {
+            facts.set = facts.set.with(LootParam::ThisEntity);
+            facts.this = Some(this.facts());
+        }
         let mut cx = LootCx {
             ops: LootOps {
                 facts: &facts,
@@ -83,14 +129,14 @@ impl crate::game::ServerGame<'_> {
         modifier: &InlineNode,
         visit: &mut VisitStack,
         stack: ItemStack,
-        origin: [f64; 3],
     ) -> Result<Option<ItemStack>, String> {
+        let context = self.modifier_context(lp, modifier);
         let id = level_id_for_loan(self, lp)
             .ok_or_else(|| "the level is not loaded: its random cannot be lent".to_owned())?;
         let mut scope = LevelLoanScope::<RandomLoan>::open(self, lp, id)
             .map_err(|error| format!("the level random cannot be lent: {error:?}"))?;
         let out = scope.run(|game, lp, loan| {
-            game.modify_stack(lp, modifier, visit, stack, origin, &mut loan.random)
+            game.modify_stack(lp, modifier, visit, stack, &context, &mut loan.random)
         });
         scope
             .finish()
@@ -108,6 +154,9 @@ impl crate::game::ServerGame<'_> {
         let Some(_) = self.block_container_size(lp, p).filter(|&size| i < size) else {
             return false;
         };
+        if self.is_decorated_pot(lp, p) {
+            return self.pot_slot_set(lp, p, stack);
+        }
         self.unpack_loot(
             lp,
             sunrise_gameplay_common::game::container_loot_level::LootTarget::Block(key),
@@ -126,14 +175,11 @@ impl crate::game::ServerGame<'_> {
         // `ChiseledBookShelfBlockEntity.setItem`: the slot written is the one
         // `updateState` takes, even when its occupancy does not change.
         let mut shelf_slot = None;
-        let is_hopper = sunrise_game_data::block_entity_types::factory_block(
-            &self
-                .common
-                .res
-                .facts()
-                .get(lp.common.lv.world.block(p[0], p[1], p[2]))
-                .name,
-        ) == "minecraft:hopper";
+        let silent = sunrise_gameplay_common::game::container_loot_level::silent_set_item(
+            &lp.common.lv.world,
+            self.common.res.facts(),
+            key,
+        );
         match lp.common.lv.world.block_entities.get_mut(&key) {
             Some(BlockEntity::Furnace(f)) if i == 0 => {
                 // `AbstractFurnaceBlockEntity.setItem`: only calls `setChanged()`
@@ -174,16 +220,13 @@ impl crate::game::ServerGame<'_> {
             Some(BlockEntity::Mod(m)) => {
                 *m.item_slot_mut(i) = stack;
             }
-            Some(BlockEntity::Chest(slots)) if is_hopper => {
-                // `HopperBlockEntity.setItem`: writes the slot without calling
-                // `setChanged()`, so adjacent comparators do not re-read until
-                // another update arrives.
-                slots[i] = stack;
-                lp.common.lv.world.modified.insert((p[0] >> 4, p[2] >> 4));
-                return true;
-            }
             Some(entity) => entity.slots_mut()[i] = stack,
             None => return false,
+        }
+        // Without `setChanged()` only `AbstractContainerMenu.broadcastChanges` sees the write.
+        if silent {
+            self.notify_written_block_menu(lp, key);
+            return true;
         }
         if let Some(slot) = shelf_slot {
             self.chiseled_bookshelf_update_state(lp, p, slot);
@@ -218,9 +261,7 @@ impl crate::game::ServerGame<'_> {
             };
             let mut found = Vec::new();
             for o in &sources {
-                for s in self.command_slots(lp, o, &source_slots)? {
-                    found.push(self.slot_get(lp, &s));
-                }
+                found.extend(self.command_slot_stacks(lp, o, &source_slots)?);
             }
             if found.is_empty() {
                 return Err(match &sources[..] {
@@ -239,7 +280,7 @@ impl crate::game::ServerGame<'_> {
             // ItemCommands.applyModifier on each source stack.
             if ctx.get("modifier").is_some() {
                 let modifier = self.bind_item_modifier(lp, ctx)?;
-                let origin = self.command_origin(lp);
+                let context = self.modifier_context(lp, &modifier);
                 let mut visit = VisitStack::default();
                 let id = level_id_for_loan(self, lp)
                     .ok_or_else(|| loan_failed("the level is not loaded"))?;
@@ -255,7 +296,7 @@ impl crate::game::ServerGame<'_> {
                                     &modifier,
                                     &mut visit,
                                     stack,
-                                    origin,
+                                    &context,
                                     &mut loan.random,
                                 ),
                                 None => Ok(None),
@@ -416,7 +457,6 @@ impl crate::game::ServerGame<'_> {
             return Ok(0);
         };
         let modifier = self.bind_item_modifier(lp, ctx)?;
-        let origin = self.command_origin(lp);
         let mut visit = VisitStack::default();
         let mut tracker = Tracker::default();
         let mut selected = 0;
@@ -462,7 +502,6 @@ impl crate::game::ServerGame<'_> {
                                         &modifier,
                                         &mut visit,
                                         current.clone(),
-                                        origin,
                                     ) {
                                         Ok(next) => next.map(|mut s| {
                                             s.count = s.count.min(g.stack_max_size(&s));
@@ -487,16 +526,24 @@ impl crate::game::ServerGame<'_> {
                         if !g.select_slot(lp, candidate, &mut selected, true) {
                             return None;
                         }
-                        g.slot_get(lp, slot)
+                        let current = g.slot_get(lp, slot)?;
+                        Some((current, g.modifier_context(lp, &modifier)))
                     })
                     .map_err(loan_failed)?;
-                let Some(current) = current else {
+                let Some((current, context)) = current else {
                     continue;
                 };
                 scope.resume().map_err(loan_failed)?;
                 let new = scope
                     .run(|g, lp, loan| {
-                        g.modify_stack(lp, &modifier, &mut visit, current, origin, &mut loan.random)
+                        g.modify_stack(
+                            lp,
+                            &modifier,
+                            &mut visit,
+                            current,
+                            &context,
+                            &mut loan.random,
+                        )
                     })
                     .map_err(loan_failed)?;
                 scope.park().map_err(loan_failed)?;
@@ -567,18 +614,18 @@ impl crate::game::ServerGame<'_> {
         Ok(total)
     }
     /// `ResourceOrIdArgument.getItemModifier`: an inline modifier (SNBT) or
-    /// a registered one.
+    /// a registered one, and the inline one's tag.
     pub(in crate::game::server_side) fn item_modifier_arg(
         &mut self,
         ctx: &Context,
         name: &str,
-    ) -> R<serde_json::Value> {
+    ) -> R<(serde_json::Value, Option<Tag>)> {
         let raw = match ctx.get(name) {
             Some(Arg::Resource(s) | Arg::Str(s)) => s.clone(),
             _ => return Err(err("command.failed", &[])),
         };
         if raw.starts_with('{') || raw.starts_with('[') {
-            return Self::parse_inline_item_modifier(&raw);
+            return Self::parse_inline_item_modifier(&raw).map(|(value, nbt)| (value, Some(nbt)));
         }
         let id = if raw.contains(':') {
             raw
@@ -592,6 +639,7 @@ impl crate::game::ServerGame<'_> {
             .item_modifiers
             .get(&id)
             .cloned()
+            .map(|value| (value, None))
             .ok_or_else(|| {
                 err(
                     "argument.resource_or_id.no_such_element",
@@ -629,6 +677,19 @@ impl crate::game::ServerGame<'_> {
             Slot::Offhand => lp.common.pl.offhand.clone(),
             Slot::Equipment(i) => lp.common.pl.equipment.get(*i).cloned(),
             Slot::Ender(i) => lp.pl.ender_items.get(*i).cloned().flatten(),
+            Slot::Cursor => lp.common.pl.carried.clone(),
+            Slot::Craft(i) => lp.pl.craft2.get(*i).cloned().flatten(),
+            Slot::Carrier(id, i) => {
+                let m = body_by_id(&lp.common.lv.store, &lp.common.lv.bodies.mobs, *id)?;
+                carrier::inventory(m)?.get(*i).cloned()
+            }
+            Slot::MountChest(id) => {
+                let row = crate::game::server_side::native_mob_refs::mob_read_row(lp, *id)?;
+                (row.synced.species()?.chested()?).then(|| ItemStack::new("minecraft:chest", 1))
+            }
+            Slot::Mount(id, i) => self
+                .edit_entity_slots(lp, *id, |slots, _| slots.get(*i).cloned().flatten())
+                .flatten(),
             Slot::Mob(id, key) => {
                 let m = body_by_id(&lp.common.lv.store, &lp.common.lv.bodies.mobs, *id)?;
                 m.equipment_stacks()[mob_slot(key)?].clone()
@@ -653,11 +714,41 @@ impl crate::game::ServerGame<'_> {
                     .item
                     .clone()
             }
-            Slot::Cart(id, i) => self
-                .edit_cart_slots(lp, *id, |slots| slots.get(*i).cloned().flatten())
+            Slot::Vehicle(id, i) => self
+                .edit_entity_slots(lp, *id, |slots, _| slots.get(*i).cloned().flatten())
                 .flatten(),
+            Slot::Block(p, _) if self.is_decorated_pot(lp, *p) => self.pot_slot_get(lp, *p),
             Slot::Block(p, i) => self.loot_inventory_item(lp, (p[0], p[1], p[2]), *i),
         }
+    }
+    /// The `horse.chest` slot's `set` (`AbstractChestedHorse.getSlot`): a chest or nothing, and a
+    /// chest put on or taken off starts empty.
+    fn set_mount_chest(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        id: u32,
+        stack: Option<&ItemStack>,
+    ) -> bool {
+        let chest = match stack.filter(|s| &*s.item != "minecraft:air" && s.count > 0) {
+            Some(stack) if &*stack.item != "minecraft:chest" => return false,
+            stack => stack.is_some(),
+        };
+        let Some(key) = entity_key_of(&lp.common.lv.store, id) else {
+            return false;
+        };
+        let Some(changed) = self.with_mob_synced(lp, key, |synced| {
+            synced.species_mut().is_some_and(|species| {
+                let changed = species.chested() != Some(chest);
+                species.set_chested(chest);
+                changed
+            })
+        }) else {
+            return false;
+        };
+        if changed && let Some(m) = lp.common.lv.bodies.mobs.get_mut(key) {
+            m.extra.items.clear();
+        }
+        true
     }
     /// The shared slot writer, with stand events suppressed for transactional replay.
     pub(in crate::game::server_side) fn slot_set_with_effects(
@@ -669,7 +760,12 @@ impl crate::game::ServerGame<'_> {
     ) -> bool {
         if matches!(
             s,
-            Slot::Inv(_) | Slot::MainHand | Slot::Armor(_) | Slot::Offhand | Slot::Equipment(_)
+            Slot::Inv(_)
+                | Slot::MainHand
+                | Slot::Armor(_)
+                | Slot::Offhand
+                | Slot::Equipment(_)
+                | Slot::Cursor
         ) {
             let uuid = self.native_acting_id(lp);
             self.journal_player(lp, uuid);
@@ -748,6 +844,42 @@ impl crate::game::ServerGame<'_> {
                 }
                 None => false,
             },
+            Slot::Cursor => {
+                lp.common.pl.carried = stack;
+                true
+            }
+            Slot::Craft(i) => {
+                if let Some(player) = self.native_acting_player(lp) {
+                    self.journal_menus(lp, player);
+                }
+                let Some(slot) = lp.pl.craft2.get_mut(*i) else {
+                    return false;
+                };
+                *slot = stack;
+                // `InventoryMenu.slotsChanged`; an open transaction does it as it commits.
+                if !self.has_open_transaction()
+                    && let Some(conn) = self.server.players.actor_conn()
+                {
+                    self.guest_craft_result(lp, conn);
+                }
+                true
+            }
+            Slot::Carrier(id, i) => {
+                body_by_id_mut(&lp.common.lv.store, &mut lp.common.lv.bodies.mobs, *id)
+                    .and_then(carrier::inventory_mut)
+                    .map(|inventory| inventory.set(*i, stack))
+                    .is_some()
+            }
+            Slot::MountChest(id) => self.set_mount_chest(lp, *id, stack.as_ref()),
+            Slot::Mount(id, i) => self
+                .edit_entity_slots(lp, *id, |slots, _| match slots.get_mut(*i) {
+                    Some(slot) => {
+                        *slot = stack;
+                        true
+                    }
+                    None => false,
+                })
+                .unwrap_or(false),
             Slot::Mob(id, key) => {
                 let Some(entity) = entity_key_of(&lp.common.lv.store, *id) else {
                     return false;
@@ -861,8 +993,8 @@ impl crate::game::ServerGame<'_> {
                 }
                 _ => false,
             },
-            Slot::Cart(id, i) => self
-                .edit_cart_slots(lp, *id, |slots| match slots.get_mut(*i) {
+            Slot::Vehicle(id, i) => self
+                .edit_entity_slots(lp, *id, |slots, _| match slots.get_mut(*i) {
                     Some(slot) => {
                         *slot = stack;
                         true

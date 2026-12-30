@@ -263,7 +263,7 @@ pub(crate) mod command_damage_listener_tests {
                 assert_eq!(tick, before);
                 assert_eq!(
                     lp.lv.sculk.damaged.get(&id).copied(),
-                    mob.last_damage.map(|(_, tick)| tick)
+                    mob.last_damage.map(|hit| hit.tick)
                 );
             } else {
                 assert!(selected(game, lp, origin).is_none());

@@ -31,7 +31,7 @@ fn saved_count(
     pos: Pos,
 ) -> u32 {
     let tag = spill::saved_entity(&lp.common.lv.world, [pos.0, pos.1, pos.2]).expect("a saved pot");
-    save::item_from_nbt(tag.get("item").expect("the pot's item"))
+    save::item_from_nbt_as_written(tag.get("item").expect("the pot's item"))
         .expect("a decodable pot item")
         .count
 }

@@ -5,7 +5,8 @@ use super::commands::Target;
 use super::lan_crafting::NO_RECORD;
 use crate::game::server_side::players::ServerPlayersRef;
 use sunrise_level::fast_hash::{FxHashMap, FxHashSet};
-use sunrise_protocol::packets::play::Clientbound;
+use sunrise_protocol::packets::play::{Clientbound, WaypointId};
+use sunrise_sim::lan::Body;
 use sunrise_sim::lan::waypoints::{self, PLAYER_RANGE};
 use sunrise_sim::lan::{PlayerBodies as _, PlayerRecords as _};
 use sunrise_sim::motion::MotionEvent;
@@ -21,6 +22,8 @@ pub(in crate::game) struct WaypointScratch {
     n_here: usize,
     away: Vec<(u128, u32)>,
     out: Vec<(u32, Clientbound)>,
+    /// The last packet encoded for each source: most receivers get the same one.
+    encoded: FxHashMap<u128, (Clientbound, Body)>, // LOOKUP
     sim: waypoints::TickScratch,
 }
 
@@ -315,9 +318,32 @@ impl crate::game::ServerGame<'_> {
             &mut scratch,
             locator_bar,
         );
+        scratch.encoded.clear();
         for (conn, packet) in scratch.out.drain(..) {
-            if let Some(g) = host.hub.guest(conn) {
+            let Some(g) = host.hub.guest(conn) else {
+                continue;
+            };
+            let Clientbound::TrackedWaypoint(waypoint) = &packet else {
                 g.send(&packet);
+                continue;
+            };
+            let WaypointId::Uuid(source) = waypoint.id else {
+                g.send(&packet);
+                continue;
+            };
+            if let Some((last, body)) = scratch.encoded.get(&source)
+                && *last == packet
+            {
+                g.send_shared(body);
+                continue;
+            }
+            match packet.try_encode() {
+                Ok(body) => {
+                    let body = Body::shared(body);
+                    g.send_shared(&body);
+                    scratch.encoded.insert(source, (packet, body));
+                }
+                Err(error) => eprintln!("[lan] send refused: {error}"),
             }
         }
         host.waypoint_scratch = scratch;

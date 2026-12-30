@@ -1,0 +1,4 @@
+# Where a click ends on the client as vanilla's (an Eye of Ender, a compass, a minecart, a mob or the stack's own equippable): prepared resources and a client connection.
+sunrise-client cut_layout::game::server_side::remote_server::tests::click_ending_tests::a_mob_answers_first_and_then_the_stacks_own_equippable lib daily resources
+sunrise-client cut_layout::game::server_side::remote_server::tests::click_ending_tests::a_placed_minecart_spawns_snapped_and_fails_terminally_on_overlap lib daily resources
+sunrise-client cut_layout::game::server_side::remote_server::tests::click_ending_tests::an_ender_eye_a_compass_and_a_minecart_end_the_click_where_vanilla_does lib daily resources

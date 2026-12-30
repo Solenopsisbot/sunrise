@@ -48,13 +48,15 @@ fn a_piglin_converting_as_its_admiring_ends_drops_its_stash_and_is_replaced_befo
                 // A golden sword it won't swap for a gold block, three nuggets put away, and a gold
                 // block admired in the off hand whose `ADMIRING_ITEM` runs out this tick.
                 m.extra.set_main_hand(Some("minecraft:golden_sword".into()));
-                m.extra.inventory = vec![ItemStack::new("minecraft:gold_nugget", 3)];
+                m.extra
+                    .inventory
+                    .set(0, Some(ItemStack::new("minecraft:gold_nugget", 3)));
                 finalize::set_item_stack(
                     m,
                     finalize::OFFHAND,
                     ItemStack::new("minecraft:gold_block", 1),
                 );
-                m.extra.using_item = 1;
+                m.extra.piglin.held_admire.set(0);
                 // One tick from converting, and walking.
                 m.extra.counter2 = 300;
                 let mut base = *lp.common.lv.store.base(key).unwrap();

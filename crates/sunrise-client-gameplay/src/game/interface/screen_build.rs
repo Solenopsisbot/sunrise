@@ -372,6 +372,11 @@ pub struct ScreenState {
     /// every screen open, close, or replacement, and preserved across
     /// same-instance resize/rebuild (`Screen.resize`/`rebuildWidgets`).
     pub screen_instance: u64,
+    /// The shown screen's public identity (`current_screen_instance`): `screen_instance` as of its
+    /// opening, given back when an overlay over it closes.
+    pub(in crate::game) identity: u64,
+    /// The screens under the open overlays with their identities, the topmost last.
+    pub(in crate::game) covered: Vec<(ObservedScreen, u64)>,
     /// Identity of the text field that last owned IME composition, so switching
     /// directly between two fields clears the old field's preedit and area.
     pub(in crate::game) ime_focus: Option<u64>,
@@ -390,6 +395,7 @@ impl ScreenState {
     /// Advance the receiving screen's identity. Rebuilding children is not a replacement.
     pub fn bump_instance(&mut self) -> u64 {
         self.screen_instance = self.screen_instance.wrapping_add(1);
+        self.identity = self.screen_instance;
         self.last_click = None;
         #[cfg(feature = "client")]
         if self.context_menu.is_some() {
@@ -397,6 +403,48 @@ impl ScreenState {
             self.context_menu_input.clear_unowned_keys_if_idle();
         }
         self.screen_instance
+    }
+
+    /// Record that overlay `opened` opened over `under`, once `shown` is what shows.
+    pub(in crate::game) fn cover(
+        &mut self,
+        opened: &str,
+        under: Option<(ObservedScreen, u64)>,
+        shown: Option<&ObservedScreen>,
+    ) {
+        // An overlay's id names its only slot, so this opening ends any earlier one.
+        self.covered
+            .retain(|(screen, _)| !(screen.overlay && screen.id == opened));
+        let Some((under, identity)) = under else {
+            self.covered.clear();
+            return;
+        };
+        if !under.overlay {
+            self.covered.clear();
+        }
+        if under.id == opened {
+            return;
+        }
+        if shown.is_some_and(|shown| shown.same_receiver(&under)) {
+            // It opened beneath `under`, which still shows.
+            self.identity = identity;
+            return;
+        }
+        self.covered.push((under, identity));
+    }
+
+    /// Give `shown` back its identity if it was covered; whether it was.
+    pub(in crate::game) fn reveal(&mut self, shown: Option<&ObservedScreen>) -> bool {
+        let Some(at) = shown.and_then(|shown| {
+            self.covered
+                .iter()
+                .rposition(|(screen, _)| screen.same_receiver(shown))
+        }) else {
+            return false;
+        };
+        self.identity = self.covered[at].1;
+        self.covered.truncate(at);
+        true
     }
 
     /// Whether a press at `now` on `screen_instance` with `button` is a vanilla

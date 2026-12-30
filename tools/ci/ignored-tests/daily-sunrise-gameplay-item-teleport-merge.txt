@@ -1,0 +1,2 @@
+sunrise-gameplay game::server_side::native_entity_moves::tests::a_teleported_item_joins_the_stack_where_it_lands lib daily resources
+sunrise-gameplay game::server_side::transaction_entities_tests::a_teleport_merge_follows_its_transaction lib daily child-process

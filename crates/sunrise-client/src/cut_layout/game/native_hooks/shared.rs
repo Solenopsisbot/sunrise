@@ -320,11 +320,22 @@ pub(in crate::game) mod tests {
                                 &Default::default(),
                             );
                             assert_eq!(saved.get("energy"), Some(&Tag::Long(6301)));
-                            let (saved_pos, restored) =
-                                save::decode_block_entity_for_block(&saved, block).unwrap();
+                            let (saved_pos, restored) = save::decode_block_entity_for_block(
+                                &saved,
+                                block,
+                                &Default::default(),
+                            )
+                            .unwrap();
                             assert_eq!(saved_pos, pos);
                             assert_eq!(restored.id(), "be_test:shared");
-                            assert!(save::decode_block_entity_for_block(&saved, EMPTY).is_none());
+                            assert!(
+                                save::decode_block_entity_for_block(
+                                    &saved,
+                                    EMPTY,
+                                    &Default::default()
+                                )
+                                .is_none()
+                            );
                             lp.common.lv.world.block_entities.insert(pos, restored);
                             game.tick_mod_block_entity(lp, pos);
                             let saved = save::block_entity_encode::encode(
@@ -806,7 +817,7 @@ pub(in crate::game) mod tests {
                         outputs: vec![VAULT_SLOT],
                         insert_rules: Vec::new(),
                         menu: None,
-                        items_path: Vec::new(),
+                        ..Default::default()
                     },
                 );
 
@@ -924,7 +935,8 @@ pub(in crate::game) mod tests {
                     &Default::default(),
                 );
                 let (saved_pos, restored) =
-                    save::decode_block_entity_for_block(&saved, VAULT).unwrap();
+                    save::decode_block_entity_for_block(&saved, VAULT, &Default::default())
+                        .unwrap();
                 assert_eq!(saved_pos, vault_key);
                 let BlockEntity::Mod(reloaded) = &restored else {
                     panic!("expected mod block entity for vault");

@@ -10,7 +10,9 @@ pub fn stack(value: &ApiStack, items: &Items) -> Result<EngineStack, StackWriteE
         .items
         .get_key_value(name)
         .ok_or(StackWriteError::UnknownItem)?;
-    encode_stack(value, name.clone())
+    let mut stack = encode_stack(value, name.clone())?;
+    stack.settle(items);
+    Ok(stack)
 }
 
 #[cfg(test)]

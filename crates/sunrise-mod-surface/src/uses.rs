@@ -26,13 +26,15 @@
 //! = …`, `Name(a, b) =>`), or where a tuple or unit struct's name stands as a value (`.map(Pos)`,
 //! `Marker`); [`Built::Base`] when every literal ends in a base (and for a union, whose literal
 //! names one field); [`Built::None`] otherwise. A pattern ending in `..` is a read. Which struct a
-//! name means is decided by two rules, with no module resolution:
+//! name means is decided by two rules and one narrow local-enum proof:
 //! - a name written with a path (`a::b::Name`) is every API struct of that name, except after
 //!   a type: `Shape::Pos(..)` or `TextHover::Item { .. }`, where the segment before the name is
 //!   `Self`, a type the mod defines, a name the mod binds to an API type or an API type's name, is
 //!   a variant or associated item, never the struct. That segment is read through the mod's
 //!   `use` items first, so `use mod_api as Pos; Pos::Settings { .. }` still builds `Settings`;
 //!   a qualifier the scan cannot tell from a module is not taken for a type;
+//! - an unqualified name imported directly as `self::Enum::Variant` (with an optional rename) is
+//!   that variant when the same file proves the unconditional enum and the binding is unshadowed;
 //! - an unqualified name (or `Self` in an impl for one) is the mod's own type only in a file
 //!   that defines it at its top level under no `#[cfg]`, binds it with no `use`, has no glob, no
 //!   inline module, no `use` with a metavariable, and only standard or API macros and attributes
@@ -415,6 +417,12 @@ struct FileFacts<'t> {
     /// when the binding is unique and unconditional, directly in the module. Block imports
     /// and conditional imports can prevent a proof but cannot establish one.
     module_imported: Vec<BTreeMap<&'t str, Option<usize>>>,
+    /// The one flattened import for a token in a single-import statement.
+    import_at: Vec<Option<usize>>,
+    /// Imports written without a use-tree group.
+    ungrouped_imports: BTreeSet<usize>,
+    /// Imports from unconditional module-level `use` items.
+    direct_imports: BTreeSet<usize>,
     /// What the parser reads of the file.
     syntax: Syntax<'t>,
     /// Tokens inside a macro call's delimiters or a `macro_rules!` body, which the parser does
@@ -517,6 +525,8 @@ impl std::error::Error for ScanError {}
 type UseStatements<'t> = (
     Vec<(Vec<&'t str>, &'t str)>,
     Vec<(usize, Range<usize>)>,
+    Vec<Option<usize>>,
+    BTreeSet<usize>,
     Vec<bool>,
     bool,
 );
@@ -545,8 +555,11 @@ fn checked_tokens<'t>(
 
 /// A file's facts, or why it cannot be judged.
 fn file_facts<'t>(file: &str, text: &'t str) -> Result<FileFacts<'t>, ScanError> {
-    let (tokens, starts, (imports, statements, in_use, use_metavariable)) =
-        checked_tokens(file, text)?;
+    let (
+        tokens,
+        starts,
+        (imports, statements, import_at, ungrouped_imports, in_use, use_metavariable),
+    ) = checked_tokens(file, text)?;
     let syntax = syntax::read(text).map_err(|unread| match unread {
         syntax::Unread::Parse(line) => ScanError::Parse {
             file: file.to_owned(),
@@ -570,10 +583,14 @@ fn file_facts<'t>(file: &str, text: &'t str) -> Result<FileFacts<'t>, ScanError>
         .map(|(_, local)| *local)
         .collect();
     let mut module_imported = vec![BTreeMap::new(); syntax.scopes.len()];
+    let mut direct_imports = BTreeSet::new();
     for (at, range) in statements {
         let byte = starts[at];
         let bindings = &mut module_imported[syntax.module_at(byte)];
         let direct = syntax.direct_uses.contains(&byte);
+        if direct {
+            direct_imports.extend(range.clone());
+        }
         for i in range {
             bindings
                 .entry(imports[i].1)
@@ -592,6 +609,9 @@ fn file_facts<'t>(file: &str, text: &'t str) -> Result<FileFacts<'t>, ScanError>
         impls,
         imported,
         module_imported,
+        import_at,
+        ungrouped_imports,
+        direct_imports,
         syntax,
         in_macro,
         imports,
@@ -612,6 +632,8 @@ fn use_statements<'t>(file: &str, tokens: &Tokens<'t>) -> Result<UseStatements<'
     let mut in_use = vec![false; tokens.len()];
     let mut imports = Vec::new();
     let mut statements = Vec::new();
+    let mut import_at = vec![None; tokens.len()];
+    let mut ungrouped_imports = BTreeSet::new();
     let mut use_metavariable = false;
     let mut at = 0;
     while at < tokens.len() {
@@ -655,12 +677,29 @@ fn use_statements<'t>(file: &str, tokens: &Tokens<'t>) -> Result<UseStatements<'
                     }
                 }
             }
+            let statement_imports = first_import..imports.len();
+            if !tokens[at..end]
+                .iter()
+                .any(|(token, _)| *token == Token::Punct(b'{'))
+            {
+                ungrouped_imports.extend(statement_imports.clone());
+            }
+            if imports.len() == first_import + 1 {
+                import_at[at..end].fill(Some(first_import));
+            }
             statements.push((at, first_import..imports.len()));
             at = end;
         }
         at += 1;
     }
-    Ok((imports, statements, in_use, use_metavariable))
+    Ok((
+        imports,
+        statements,
+        import_at,
+        ungrouped_imports,
+        in_use,
+        use_metavariable,
+    ))
 }
 
 /// Which tokens lie inside a macro body: one sweep over the bodies by where they start.
@@ -1508,6 +1547,8 @@ struct Resolver<'a, 's, 't> {
     files: &'a [FileFacts<'t>],
     /// Per file: whether nothing the scan cannot follow may change what names mean there.
     certain: Vec<bool>,
+    /// Per file: whether a local variant import can be proven without macro expansion.
+    local_variant_safe: Vec<bool>,
     /// Unlike unqualified names, a qualified path can be judged in an inline module, or in
     /// the presence of globs that cannot take its name away from a concrete definition.
     qualified_certain: Vec<bool>,
@@ -1575,6 +1616,7 @@ impl<'a, 's, 't> Resolver<'a, 's, 't> {
             module,
             files,
             certain,
+            local_variant_safe: Vec::new(),
             qualified_certain,
             api_root_certain,
             file_modules,
@@ -1582,6 +1624,17 @@ impl<'a, 's, 't> Resolver<'a, 's, 't> {
             mod_globs,
             memo: BTreeMap::new(),
         };
+        let local_variant_safe = files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| {
+                resolver.qualified_certain[index]
+                    && !file.imports.iter().any(|(_, local)| *local == "*")
+                    && file.macro_calls.is_empty()
+                    && resolver.attributes_are_non_expanding(file)
+            })
+            .collect();
+        resolver.local_variant_safe = local_variant_safe;
         resolver.api_aliases = files
             .iter()
             .map(|file| {
@@ -1620,6 +1673,131 @@ impl<'a, 's, 't> Resolver<'a, 's, 't> {
             && file.syntax.defines.contains(name)
             && !self.api_aliases[index].contains(name)
             && !file.imported.contains(name)
+    }
+
+    /// Whether an unqualified import is certainly a variant of an unconditional enum in this
+    /// file. This deliberately accepts only one direct, ungrouped `self`-relative import: a
+    /// glob, conditional or duplicate binding, macro expansion, or alias through another module
+    /// leaves the API attribution in place.
+    fn local_variant_import(&self, index: usize, module: usize, import: usize, name: &str) -> bool {
+        let file = &self.files[index];
+        if !self.local_variant_safe[index]
+            || !file.ungrouped_imports.contains(&import)
+            || !file.direct_imports.contains(&import)
+        {
+            return false;
+        }
+        let Some((path, bound)) = file.imports.get(import) else {
+            return false;
+        };
+        if *bound != name
+            || !matches!(
+                file.module_imported[module].get(name),
+                Some(Some(bound_import)) if *bound_import == import
+            )
+        {
+            return false;
+        }
+        let ["self", middle @ .., enum_name, variant] = path.as_slice() else {
+            return false;
+        };
+        let declared = &file.syntax.scopes[module];
+        if declared.block_items
+            || declared.block_values
+            || declared.types.contains(name)
+            || file
+                .syntax
+                .type_aliases
+                .iter()
+                .any(|(alias, _, item)| *item && *alias == name)
+        {
+            return false;
+        }
+        let mut scope = module;
+        for child in middle {
+            let declared = &file.syntax.scopes[scope];
+            if file.module_imported[scope].contains_key(child) {
+                return false;
+            }
+            let Some(Some(inline)) = declared.children.get(child) else {
+                return false;
+            };
+            scope = *inline;
+        }
+        let declared = &file.syntax.scopes[scope];
+        !file.module_imported[scope].contains_key(enum_name)
+            && declared
+                .enum_variants
+                .get(enum_name)
+                .is_some_and(|variants| variants.contains(variant))
+    }
+
+    fn local_variant_name(&self, index: usize, module: usize, name: &str) -> bool {
+        self.files[index].module_imported[module]
+            .get(name)
+            .and_then(|import| *import)
+            .is_some_and(|import| self.local_variant_import(index, module, import, name))
+    }
+
+    fn local_variant_build(&self, index: usize, build: &syntax::Build<'_>) -> bool {
+        if build.shadowed || build.rooted {
+            return false;
+        }
+        let [name] = build.path.as_slice() else {
+            return false;
+        };
+        let module = self.files[index].syntax.module_at(build.byte);
+        self.local_variant_name(index, module, name)
+    }
+
+    /// Whether an attribute can add an item or otherwise hide what the scan sees.
+    fn attributes_are_non_expanding(&self, file: &FileFacts<'_>) -> bool {
+        file.attributes.iter().all(|(open, close)| {
+            let (path, after) = path_at(&file.tokens, open + 1, *close);
+            match path.as_slice() {
+                ["derive"] => {
+                    punct(&file.tokens, after, b'(')
+                        && file
+                            .closers
+                            .get(after)
+                            .copied()
+                            .flatten()
+                            .is_some_and(|derive_close| {
+                                arguments(&file.tokens, after, derive_close).iter().all(
+                                    |(from, to)| {
+                                        let (derive, after) = path_at(&file.tokens, *from, *to);
+                                        after == *to
+                                            && derive.len() == 1
+                                            && STD_DERIVES.contains(&derive[0])
+                                            && !self.module.rebound_all
+                                            && !self.module.rebound.contains(derive[0])
+                                    },
+                                )
+                            })
+                }
+                [name] => {
+                    BUILTIN_ATTRIBUTES.contains(name) && !matches!(*name, "derive" | "cfg_attr")
+                }
+                _ => false,
+            }
+        })
+    }
+
+    /// Whether `token` is part of a use statement whose one binding is a proven local enum
+    /// variant import. The import declaration itself must not name an API type either.
+    fn local_variant_import_token(&self, index: usize, token: usize) -> bool {
+        let file = &self.files[index];
+        if !file.in_use.get(token).copied().unwrap_or(false) {
+            return false;
+        }
+        let module = file.syntax.module_at(file.starts[token]);
+        file.import_at
+            .get(token)
+            .copied()
+            .flatten()
+            .is_some_and(|import| {
+                self.local_variant_import(index, module, import, file.imports[import].1)
+            })
     }
 
     /// Whether a qualified path is demonstrably a local type or constructor in its namespace.
@@ -1909,7 +2087,23 @@ impl<'s, 't> Walk<'_, '_, 's, 't> {
         let files = resolver.files;
         let file = &files[index];
         let tokens = &file.tokens;
+        let local_variant_builds: BTreeSet<usize> = file
+            .syntax
+            .builds
+            .iter()
+            .filter(|build| resolver.local_variant_build(index, build))
+            .map(|build| build.byte)
+            .collect();
         for (at, (token, line)) in tokens.iter().enumerate() {
+            if file
+                .syntax
+                .enum_variant_declarations
+                .contains(&file.starts[at])
+                || resolver.local_variant_import_token(index, at)
+                || local_variant_builds.contains(&file.starts[at])
+            {
+                continue;
+            }
             let Token::Ident(written_name) = token else {
                 continue;
             };
@@ -1987,6 +2181,9 @@ impl<'s, 't> Walk<'_, '_, 's, 't> {
                 [.., last] => (*last, build.path.len() == 1 && !build.rooted),
                 [] => continue,
             };
+            if unqualified && resolver.local_variant_build(index, build) {
+                continue;
+            }
             resolver.lookup(name);
             let resolver: &Resolver<'_, 's, 't> = resolver;
             let resolved = &resolver.memo[name];
@@ -2052,6 +2249,11 @@ impl<'s, 't> Walk<'_, '_, 's, 't> {
                 continue;
             };
             let unqualified = written.len() == 1 && !rooted;
+            let module = file.syntax.module_at(field.byte);
+            let local_variant = namespace == Namespace::Value
+                && unqualified
+                && !field.tie.shadowed
+                && resolver.local_variant_name(index, module, name);
             resolver.lookup(name);
             let resolver: &Resolver<'_, 's, 't> = resolver;
             let resolved = &resolver.memo[name];
@@ -2068,6 +2270,7 @@ impl<'s, 't> Walk<'_, '_, 's, 't> {
                 || (!unqualified
                     && !rooted
                     && resolver.qualified_own(index, field.byte, written, namespace))
+                || local_variant
                 || (namespace == Namespace::Value
                     && resolver.api_variant(index, field.byte, written, rooted))
             {

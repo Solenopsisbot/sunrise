@@ -1,0 +1,2 @@
+# A copper golem carries nothing to an ender chest. PACKAGE TEST TARGET daily REASON.
+sunrise-sim mobs::transport_items::target_tests::a_golem_does_not_carry_to_an_ender_chest lib daily resources

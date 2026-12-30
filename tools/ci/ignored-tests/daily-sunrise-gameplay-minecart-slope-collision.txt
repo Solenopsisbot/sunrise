@@ -1,0 +1,3 @@
+# PACKAGE TEST TARGET daily REASON; exact logical libtest identities, sorted.
+sunrise-gameplay game::server_side::minecart_moves_server::slope_collision_tests::a_new_minecart_passes_only_the_block_its_slope_climbs_to lib daily resources
+sunrise-gameplay game::server_side::minecart_moves_server::slope_collision_tests::an_old_minecart_keeps_its_collisions_on_a_slope lib daily resources

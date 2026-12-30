@@ -81,7 +81,7 @@ fn about_to_convert(
             sunrise_items::equipment::OFFHAND,
             Some("minecraft:gold_ingot".into()),
         );
-        m.extra.using_item = 1;
+        m.extra.piglin.held_admire.set(0);
     }
     (m, base, synced)
 }
@@ -96,7 +96,7 @@ struct After {
     repellent: Option<[i32; 3]>,
     angry_at: Option<i32>,
     seen_admire: Option<i32>,
-    held_admire: i32,
+    held_admire: Option<i32>,
 }
 
 fn one_tick(
@@ -127,7 +127,7 @@ fn one_tick(
         repellent: m.extra.repellent,
         angry_at: angry_at(&m),
         seen_admire: m.extra.piglin.seen_admire.left(),
-        held_admire: m.extra.using_item,
+        held_admire: m.extra.piglin.held_admire.left(),
     }
 }
 
@@ -176,7 +176,7 @@ fn a_row_cancelling_server_ai_step_skips_the_brain_and_the_conversion() {
                     repellent: Some([7, 7, 7]),
                     angry_at: Some(3),
                     seen_admire: piglin.then_some(3),
-                    held_admire: i32::from(piglin),
+                    held_admire: piglin.then_some(0),
                 },
                 "{name}, step cancelled by the row"
             );
@@ -432,7 +432,7 @@ fn a_held_items_admiring_ends_in_the_brain_before_the_activity_and_the_conversio
                 sunrise_items::equipment::OFFHAND,
                 Some("minecraft:gold_ingot".into()),
             );
-            m.extra.using_item = held;
+            m.extra.piglin.held_admire.set(held);
             m.extra.counter2 = conversion;
             m.extra.piglin.activity = Activity::Admire;
             (m, base, synced)
@@ -443,8 +443,8 @@ fn a_held_items_admiring_ends_in_the_brain_before_the_activity_and_the_conversio
                 .position(|e| matches!(e, MobEvent::FinishAdmiring { mob: 1 }))
         };
         let mut level = crate::health::TestLevel::new(0);
-        // `using_item` keeps the memory as `Ttl` does: at 2, it counts down to its last tick (time to live 0) and stays; at 1, it runs out.
-        let (mut m, mut base, mut synced) = piglin(2, 0);
+        // With 1 tick to live it counts down to its last tick (time to live 0) and stays; at 0 it runs out.
+        let (mut m, mut base, mut synced) = piglin(1, 0);
         let mut events = Vec::new();
         let _ = server_ai_step(
             &mut m,
@@ -471,7 +471,7 @@ fn a_held_items_admiring_ends_in_the_brain_before_the_activity_and_the_conversio
         assert!(finished(&events).is_some(), "the brain finishes it");
         assert_eq!(m.extra.piglin.activity, Activity::Idle);
         // Running out on the conversion tick.
-        let (mut m, mut base, mut synced) = piglin(1, 300);
+        let (mut m, mut base, mut synced) = piglin(0, 300);
         let mut events = Vec::new();
         let _ = server_ai_step(
             &mut m,
@@ -495,6 +495,56 @@ fn a_held_items_admiring_ends_in_the_brain_before_the_activity_and_the_conversio
             "the ingot is not dropped: {events:?}"
         );
         // What the zombified piglin carries is the game's to settle, once it has handled the `FinishAdmiring` (`game::piglin_conversion_tests`).
+    });
+}
+
+/// A piglin with a crossbow and a shield fights a survival player without gold: one use of the crossbow, 25 ticks long, loads it, and it shoots once the attack delay (20 to 39 ticks) is over.
+#[test]
+#[ignore = "daily"]
+fn a_piglin_with_a_shield_charges_its_crossbow_once_and_shoots() {
+    with_prepared_test_world(&[], |w, types| {
+        let mut world = w.clone();
+        world.player = Some(test_player(Vec3::new(6.5, 64.0, 0.5)));
+        let mut m = Mob::new(Arc::new(types.types["minecraft:piglin"].clone()), 0.0);
+        let mut base = crate::mobs::living::test_base(&m, 1, Vec3::new(0.5, 64.0, 0.5));
+        let mut synced = MobSyncedWork::for_mob(&m, None);
+        m.extra.set_main_hand(Some("minecraft:crossbow".into()));
+        m.extra.set_slot_id(
+            sunrise_items::equipment::OFFHAND,
+            Some("minecraft:shield".into()),
+        );
+        m.ai.target = Some(Who::Player);
+        let mut level = crate::health::TestLevel::new(0);
+        let (mut starts, mut loaded, mut shot) = (Vec::new(), None, None);
+        for tick in 0..120 {
+            m.ai.seen_cache = vec![(Who::Player, true)];
+            let mut events = Vec::new();
+            let _ = server_ai_step(
+                &mut m,
+                &mut base,
+                &mut synced,
+                &world,
+                &mut level.level(),
+                &mut events,
+                false,
+            );
+            for event in &events {
+                match event {
+                    MobEvent::Sound("item.crossbow.loading_start", ..) => starts.push(tick),
+                    MobEvent::CrossbowLoad { .. } => loaded = Some(tick),
+                    MobEvent::CrossbowShot { .. } => shot = Some(tick),
+                    _ => {}
+                }
+            }
+            if shot.is_some() {
+                break;
+            }
+        }
+        assert_eq!(starts.len(), 1, "one loading_start for the charge");
+        let loaded = loaded.expect("the charge finishes");
+        assert_eq!(loaded - starts[0], 25);
+        let waited = shot.expect("the piglin shoots") - loaded;
+        assert!((21..=40).contains(&waited), "{waited}");
     });
 }
 

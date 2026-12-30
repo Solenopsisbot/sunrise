@@ -34,8 +34,7 @@ pub struct Tab {
     /// `CreativeModeTab.Type.HOTBAR`: the saved toolbars, filled when the
     /// tab is selected (`set_saved_hotbars`).
     pub hotbar: bool,
-    /// The page of tabs it is on: vanilla's are 0, mods' after, as NeoForge
-    /// pages them.
+    /// The page of tabs it is on: vanilla's are 0, mods' after, ten to a page.
     pub page: u32,
     /// A Polytone creative tab modifier's `name`: its text (a translation key when
     /// the flag is set) and colour, over the tab's own.
@@ -626,7 +625,12 @@ impl Creative {
     pub fn pages(&self) -> u32 {
         self.tabs.iter().map(|t| t.page + 1).max().unwrap_or(1)
     }
-    /// The tabs every page shows (NeoForge's): the right-hand ones, saved
+    /// Whether the screen has page arrows: whenever there is another page to turn to, however few
+    /// tabs a pack left on the first one.
+    pub fn has_page_arrows(&self) -> bool {
+        self.pages() > 1
+    }
+    /// The tabs every page shows: the right-hand ones, saved
     /// hotbars, search, operator blocks and the inventory.
     fn on_every_page(t: &Tab) -> bool {
         t.column >= 5
@@ -635,23 +639,30 @@ impl Creative {
     pub fn on_page(&self, t: &Tab) -> bool {
         t.page == self.page || Self::on_every_page(t)
     }
-    /// Shows page `page` (NeoForge's page buttons) and selects its first tab,
-    /// unless the selected tab is one every page shows.
+    /// Shows page `page`. A selected tab that isn't on it gives way to the page's first tab, a
+    /// left-hand one before one every page shows (Fabric's `updateSelection`).
     pub fn set_page(&mut self, page: u32) {
-        let page = page.min(self.pages() - 1);
-        let kept = self
-            .tabs
-            .get(self.selected_index())
-            .is_some_and(Self::on_every_page);
-        if !kept
-            && let Some(first) = self
-                .tabs
-                .iter()
-                .position(|t| t.page == page && !Self::on_every_page(t))
+        self.page = page.min(self.pages() - 1);
+        let first = (0..self.tabs.len())
+            .filter(|i| self.on_page(&self.tabs[*i]))
+            .min_by_key(|i| Self::on_every_page(&self.tabs[*i]));
+        if let Some(first) = first
+            && !self.on_page(self.tab())
         {
             self.select(first);
         }
-        self.page = page;
+    }
+    /// Turns `step` pages, if there is a page there. Whether it did.
+    pub fn turn_page(&mut self, step: i32) -> bool {
+        let Some(page) = self
+            .page
+            .checked_add_signed(step)
+            .filter(|page| *page < self.pages())
+        else {
+            return false;
+        };
+        self.set_page(page);
+        true
     }
     /// The search tab's stacks.
     pub fn search_items(&self) -> &[ItemStack] {
@@ -677,7 +688,15 @@ impl Creative {
     /// init() makes a fresh search box and a zeroed scrollbar; only the tab
     /// persists (its static selectedTab). selectTab on the reopened screen
     /// takes the oldTab != tab branch, so it empties and refocuses the box.
+    /// The page is the selected tab's.
     pub fn reopen(&mut self) {
+        let tab = self.tab();
+        let page = if Self::on_every_page(tab) {
+            self.page
+        } else {
+            tab.page
+        };
+        self.set_page(page);
         self.search.set_value("");
         self.release();
         self.scroll = 0.0;
@@ -1806,6 +1825,108 @@ mod tests {
         assert_eq!(c.page, 2);
     }
 
+    /// `left` category tabs, ten to a page, and those every page shows: search, inventory and
+    /// saved hotbars, with `operator` the operator blocks too.
+    fn paged(left: u32, operator: bool) -> Creative {
+        let stack = "{count:1,id:\"minecraft:stone\"}";
+        let tab = |id: String, kind: &str, top: bool, column: u32, page: u32| {
+            let build = if kind == "CATEGORY" {
+                vec![row(stack)]
+            } else {
+                Vec::new()
+            };
+            serde_json::json!({"id": id, "type": kind, "row": if top { "TOP" } else { "BOTTOM" },
+                "column": column, "page": page, "title": "", "icon": stack, "build": build})
+        };
+        // The right-hand ones first: a page's first tab is still a left-hand one.
+        let mut tabs = vec![
+            tab("minecraft:hotbar".into(), "HOTBAR", true, 5, 0),
+            tab("minecraft:search".into(), "SEARCH", true, 6, 0),
+            tab("minecraft:inventory".into(), "INVENTORY", false, 6, 0),
+        ];
+        if operator {
+            tabs.push(tab("minecraft:op_blocks".into(), "CATEGORY", false, 5, 0));
+        }
+        tabs.extend(
+            (0..left).map(|i| tab(format!("test:{i}"), "CATEGORY", i % 10 < 5, i % 5, i / 10)),
+        );
+        fixture(serde_json::json!(tabs))
+    }
+
+    #[test]
+    fn page_arrows_need_more_tabs_than_one_page_holds() {
+        for (left, operator, arrows) in [
+            (10, false, false),
+            (11, false, true),
+            // Fourteen tabs again, but the fourth right-hand one is on every page.
+            (10, true, false),
+            (11, true, true),
+            (9, true, false),
+        ] {
+            let c = paged(left, operator);
+            assert_eq!(c.tabs.len() as u32, left + 3 + u32::from(operator));
+            assert_eq!(
+                c.has_page_arrows(),
+                arrows,
+                "{left} tabs, operator {operator}"
+            );
+        }
+        // An empty tab isn't shown, so it doesn't count.
+        let mut c = paged(11, false);
+        c.tabs.pop();
+        assert!(!c.has_page_arrows());
+        // A pack that empties a first-page tab leaves the second page, and the way to it.
+        let mut c = paged(11, false);
+        c.tabs.retain(|t| t.id != "test:0");
+        assert_eq!((c.tabs.len(), c.pages()), (13, 2));
+        assert!(c.has_page_arrows());
+        assert!(c.turn_page(1));
+    }
+
+    #[test]
+    fn turning_the_page_selects_its_first_left_hand_tab_unless_the_tab_stays() {
+        let mut c = paged(21, true);
+        let select = |c: &mut Creative, id: &str| {
+            let tab = c.tabs.iter().position(|t| t.id == id).unwrap();
+            c.select(tab);
+        };
+        select(&mut c, "test:3");
+        assert!(!c.turn_page(-1));
+        assert_eq!((c.page, c.tab().id.as_str()), (0, "test:3"));
+        assert!(c.turn_page(1));
+        assert_eq!((c.page, c.tab().id.as_str()), (1, "test:10"));
+        assert!(c.turn_page(1));
+        assert_eq!((c.page, c.tab().id.as_str()), (2, "test:20"));
+        assert!(!c.turn_page(1));
+        assert_eq!((c.page, c.tab().id.as_str()), (2, "test:20"));
+        for id in [
+            "minecraft:search",
+            "minecraft:inventory",
+            "minecraft:hotbar",
+            "minecraft:op_blocks",
+        ] {
+            select(&mut c, id);
+            assert!(c.turn_page(-1));
+            assert_eq!((c.page, c.tab().id.as_str()), (1, id));
+            assert!(c.turn_page(1));
+            assert_eq!((c.page, c.tab().id.as_str()), (2, id));
+        }
+    }
+
+    #[test]
+    fn the_screen_opens_on_the_selected_tabs_page() {
+        let mut c = paged(21, false);
+        let tab = c.tabs.iter().position(|t| t.id == "test:10").unwrap();
+        c.select(tab);
+        c.page = 0;
+        c.reopen();
+        assert_eq!((c.page, c.tab().id.as_str()), (1, "test:10"));
+        // A tab every page shows keeps the page.
+        c.select(c.search_tab().unwrap());
+        c.reopen();
+        assert_eq!((c.page, c.tab().id.as_str()), (1, "minecraft:search"));
+    }
+
     /// An export built with permissions: the operator tab's stacks, and their
     /// place at the end of the search tab, only with them.
     fn with_operator_tab() -> Creative {
@@ -2544,7 +2665,7 @@ mod tests {
         assert_eq!(at(4.0, 30.0), None);
     }
 
-    /// NeoForge's pages: a tab on another page is not hovered, even where it
+    /// A tab on another page is not hovered, even where it
     /// shares a slot with one on the page shown (#2646).
     #[test]
     fn only_the_shown_pages_tabs_are_hovered() {
@@ -2564,6 +2685,53 @@ mod tests {
         assert_eq!(at(&c, 0), Some(2));
         assert_eq!(at(&c, 1), None);
         assert_eq!(at(&c, 3), Some(3));
+    }
+
+    /// `CreativeModeTab.shouldDisplay`: an empty declared tab is hidden like
+    /// any empty category; once filled it shows with its title, icon and slot.
+    #[test]
+    fn declared_creative_tab_headers_and_empty_visibility() {
+        let stack = |id: &str| format!("{{count:1,id:\"{id}\"}}");
+        let mut c = fixture(serde_json::json!([
+            {"id": "minecraft:building_blocks", "type": "CATEGORY", "row": "TOP", "column": 0, "page": 0,
+             "title": "Building Blocks", "icon": stack("oak_log"), "build": [row(stack("minecraft:oak_log"))]},
+            {"id": "example:cedar_works", "type": "CATEGORY", "row": "TOP", "column": 1, "page": 0,
+             "title": "Cedar Works", "icon": stack("minecraft:oak_log"), "build": []},
+            {"id": "minecraft:op_blocks", "type": "CATEGORY", "row": "BOTTOM", "column": 5, "page": 0,
+             "title": "Operator Utilities", "icon": stack("minecraft:command_block"), "build": []},
+            {"id": "minecraft:search", "type": "SEARCH", "row": "TOP", "column": 6, "page": 0,
+             "title": "Search Items", "icon": stack("minecraft:compass"), "build": [], "search_metadata": []},
+            {"id": "gems:gems", "type": "CATEGORY", "row": "TOP", "column": 0, "page": 1,
+             "title": "Gems", "icon": stack("minecraft:diamond"), "build": [row(stack("minecraft:diamond"))]}
+        ]));
+        let ids: Vec<&str> = c.tabs.iter().map(|tab| tab.id.as_str()).collect();
+        assert!(!ids.contains(&"example:cedar_works"), "{ids:?}");
+        assert!(!ids.contains(&"minecraft:op_blocks"), "{ids:?}");
+        let file = c.headers.iter().find(|tab| tab.id == "gems:gems").unwrap();
+        assert_eq!((file.page, file.top, file.column), (1, true, 0));
+        publish_with(&mut c, false, &Names::default(), |tab, _| {
+            if tab == "example:cedar_works" {
+                vec![ItemStack::new("minecraft:oak_log", 1)]
+            } else {
+                Vec::new()
+            }
+        });
+        let cedar = c
+            .tabs
+            .iter()
+            .find(|tab| tab.id == "example:cedar_works")
+            .unwrap();
+        assert_eq!(
+            (
+                cedar.title.as_str(),
+                cedar.icon.as_str(),
+                cedar.page,
+                cedar.top,
+                cedar.column
+            ),
+            ("Cedar Works", "minecraft:oak_log", 0, true, 1)
+        );
+        assert_eq!(cedar.items[0].item.as_ref(), "minecraft:oak_log");
     }
 }
 

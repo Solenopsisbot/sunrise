@@ -20,6 +20,7 @@ use sunrise_sim::mobs::Mob;
 #[derive(Default)]
 struct Heard {
     events: Vec<String>,
+    own_humanoid_ids: Vec<u32>,
     /// Entity ids whose `render_living_pre` it cancels.
     cancel_living: Vec<u32>,
     /// Whether it cancels `render_player_pre` of this window's own player (`true`) or another.
@@ -45,6 +46,20 @@ fn marker(draw: &mut dyn BlockEntityDrawContext) {
 #[cfg(test)]
 #[mod_api::__subscriptions]
 impl Hooks for Pair {
+    fn humanoid_setup_anim(
+        &self,
+        _: &dyn mod_api::ClientHost,
+        event: &mut mod_api::HumanoidSetupAnimEvent<'_>,
+    ) {
+        if event.entity_type == "minecraft:player" {
+            self.0
+                .lock()
+                .unwrap()
+                .own_humanoid_ids
+                .push(event.entity_id);
+        }
+    }
+
     fn render_player_pre(
         &self,
         _: &dyn mod_api::ClientHost,
@@ -895,6 +910,11 @@ fn the_player_pair_wraps_the_living_pair() {
                 "player_post true model true head Some(false)"
             ],
             "Living Pre and the final Player Post model both see the Player Pre edit"
+        );
+        assert_eq!(
+            heard.lock().unwrap().own_humanoid_ids,
+            [4321],
+            "humanoid setup reports the same id as this window's local player render"
         );
         heard.lock().unwrap().cancel_living.push(4321);
         let out = own_player_frame(game, lp, false);

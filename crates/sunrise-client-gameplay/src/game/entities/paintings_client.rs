@@ -58,31 +58,25 @@ impl crate::game::ClientGame<'_> {
                     2 => mod_api::Direction::North,
                     _ => mod_api::Direction::East,
                 };
-                let mut entity: mod_api::EntityRenderState =
-                    mod_api::__private::built::EntityRenderState {
-                        id,
-                        partial,
-                        age: p.ticks as f32 + partial,
-                        yaw: f32::from(p.facing & 3) * 90.0,
-                        pitch: 0.0,
-                        position: at.to_array(),
-                        // EntityTypes.PAINTING: sized(0.5F, 0.5F), default eyeHeight 0.85 * 0.5.
-                        size: [0.5, 0.5],
-                        eye_height: 0.425,
-                        distance_to_camera_sq: (at - camera).length_squared(),
-                        living: None,
-                        tnt_fuse: None,
-                        orb_value: None,
-                        painting: Some(mod_api::__private::built::PaintingRenderState {
-                            facing,
-                            width: p.width,
-                            height: p.height,
-                        }),
-                        item_frame: None,
-                        attachments: None,
-                        equipment: None,
+                let mut entity = mod_api::EntityRenderStateBuilder::new(
+                    id,
+                    partial,
+                    at.to_array(),
+                    camera.to_array(),
+                )
+                .age(p.ticks as f32 + partial)
+                .rotation(f32::from(p.facing & 3) * 90.0, 0.0)
+                // EntityTypes.PAINTING: sized(0.5F, 0.5F), default eyeHeight 0.85 * 0.5.
+                .size([0.5, 0.5], 0.425)
+                .payload(mod_api::EntityRenderPayload::Painting(
+                    mod_api::__private::built::PaintingRenderState {
+                        facing,
+                        width: p.width,
+                        height: p.height,
                     }
-                    .into();
+                    .into(),
+                ))
+                .build();
                 self.apply_render_state_modifiers(
                     lp,
                     "minecraft:painting",

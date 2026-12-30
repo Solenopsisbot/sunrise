@@ -132,3 +132,77 @@ fn inventory_label_default_follows_image_height_not_inventory_slots() {
         });
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn menu_background_dim_is_independent_of_panel() {
+    mod_platform::testing::with_mods(mod_api::Mods::default(), || {
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            game.with_here(|game, lp| {
+                let (pipe, _server) = sunrise_protocol::connection::Pipe::pair();
+                game.connect_local(lp, pipe, "background").unwrap();
+                let generation = seed_native_menu(game, lp, 1, "test:menu");
+                game.client.remote.as_mut().unwrap().level_load.finish();
+                lp.common
+                    .pl
+                    .player
+                    .set_live(sunrise_sim::motion::PlayerMotion::new(
+                        game.motion,
+                        sunrise_core::geometry::Vec3::new(0.5, 65.0, 0.5),
+                    ));
+                game.client.chat_ui.hide_gui = true;
+                let key = (1, 2, 3);
+                game.client.screen = Screen::Inventory;
+                lp.common.pl.container = Some(key);
+                lp.common.lv.world.block_entities.insert(
+                    key,
+                    sunrise_level::containers::BlockEntity::Chest(vec![None; 1]),
+                );
+                let size = [512, 512];
+                let dim = [rgba(16, 16, 16, 192), rgba(16, 16, 16, 208)];
+                let mut expected = HudBatch::scratch(size);
+                expected.fill_gradient_target(&game.client.gui.atlas, dim[0], dim[1]);
+                let geometry = |batch: &HudBatch, background: bool| {
+                    batch
+                        .vertices
+                        .iter()
+                        .filter(|v| dim.contains(&v.color) == background)
+                        .map(|v| (v.pos, v.uv, v.color))
+                        .collect::<Vec<_>>()
+                };
+                let backdrop = geometry(&expected, true);
+                assert!(!backdrop.is_empty());
+                for own_background in [true, false] {
+                    let mut normal = Vec::new();
+                    for skip in [false, true] {
+                        let mut open =
+                            OpenNativeScreen::shown_for_test("test:menu", 1, generation, key);
+                        let screen = mod_api::MenuScreen::new(mod_api::MenuScreenLayout {
+                            width: 176.0,
+                            height: 166.0,
+                            own_background,
+                            ..open.layout().clone()
+                        });
+                        let screen = if skip {
+                            screen.without_background_dim()
+                        } else {
+                            screen
+                        };
+                        open.screen = mod_api::__private::OwnedMenuScreen::new("test", 0, screen);
+                        game.client.mod_screen.0 = Some(open);
+                        let batch = game.hud_layers(lp, size);
+                        assert_eq!(game.menu_blur(lp), None);
+                        if skip {
+                            assert!(geometry(&batch, true).is_empty());
+                            assert_eq!(geometry(&batch, false), normal);
+                        } else {
+                            assert_eq!(geometry(&batch, true), backdrop);
+                            normal = geometry(&batch, false);
+                            assert!(!normal.is_empty());
+                        }
+                    }
+                }
+            })
+        });
+    });
+}

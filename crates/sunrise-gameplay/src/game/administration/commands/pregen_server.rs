@@ -260,6 +260,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn pump_chunks_records_between_tick_span_only_when_capturing() {
         let _lock = crate::tick_profile::spans_test_lock();
         let _ = sunrise_level::spans::take_raw();

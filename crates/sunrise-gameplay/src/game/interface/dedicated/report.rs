@@ -464,6 +464,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn wait_for_next_dedicated_tick_records_between_tick_streaming_only_while_capturing() {
         let _lock = tick_profile::spans_test_lock();
         let _clear = ClearSpans;

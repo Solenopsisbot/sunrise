@@ -18,7 +18,7 @@ fn resolve(display: &Value, items: &Items) -> Option<Vec<ItemStack>> {
             .collect(),
         "minecraft:item" => vec![ItemStack::new(display.get("item")?.as_str()?, 1)],
         "minecraft:item_stack" => {
-            vec![super::super::Template::parse(display.get("item")?)?.create()]
+            vec![super::super::Template::parse(display.get("item")?, items)?.create()]
         }
         "minecraft:tag" => holder_stacks(display.get("tag")?, items)?,
         "minecraft:composite" => {

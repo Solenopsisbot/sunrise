@@ -92,7 +92,8 @@ impl Panic {
     }
 }
 pub fn should_panic(m: &Mob, base: &EntityBase, tags: &TagGeneration) -> bool {
-    m.last_damage.is_some_and(|(d, t)| {
+    m.last_damage.is_some_and(|hit| {
+        let (d, t) = (hit.damage, hit.tick);
         d.has(DamageTypeTag::PanicCauses, tags) && i64::from(base.tick_count) - t <= 40
     }) || m.is_on_fire(base)
 }
@@ -106,7 +107,8 @@ impl Goal for Panic {
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         let tags = cx.level.damage_tags();
         let wanted = if self.environmental {
-            m.last_damage.is_some_and(|(d, t)| {
+            m.last_damage.is_some_and(|hit| {
+                let (d, t) = (hit.damage, hit.tick);
                 super::armadillo::environmental(&d, tags) && i64::from(cx.base.tick_count) - t <= 40
             }) || m.is_on_fire(cx.base)
         } else {

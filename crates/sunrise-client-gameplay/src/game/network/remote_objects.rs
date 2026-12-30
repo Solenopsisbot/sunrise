@@ -120,7 +120,7 @@ fn is_remote_object_kind(kind: &str) -> bool {
             | "minecraft:lightning_bolt"
             | "minecraft:painting"
     ) || super::text_displays::Shows::from_kind(kind).is_some()
-        || super::minecarts::CartKind::from_id(kind).is_some()
+        || super::minecarts::CartType::from_id(kind).is_some()
         || sunrise_gameplay_common::game::boats_common::any_boat_wood(kind).is_some()
 }
 
@@ -577,7 +577,7 @@ impl ClientGame<'_> {
                 self.client.interactions.remove(&(id as i32));
                 return Placement::Refused;
             }
-        } else if let Some(cart) = super::minecarts::CartKind::from_id(kind) {
+        } else if let Some(cart) = super::minecarts::CartType::from_id(kind) {
             let c = super::minecarts::Minecart::new(cart, at);
             let Some((replica, key)) = self.slot_replica_with_uuid(
                 lp,
@@ -1249,7 +1249,7 @@ impl ClientGame<'_> {
         }
         for (key, c) in bodies.carts.iter() {
             if let (Some(id), Some((p, yaw, _))) = (wire(key), self.object_pose(key)) {
-                out.push(json!({"id": id, "kind": c.kind.id(), "position": at(p), "yaw": yaw}));
+                out.push(json!({"id": id, "kind": c.id(), "position": at(p), "yaw": yaw}));
             }
         }
         for (key, a) in bodies.armor_stands.iter() {

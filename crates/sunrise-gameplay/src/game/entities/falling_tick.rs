@@ -4,7 +4,7 @@ use sunrise_core::{
     geometry::{Aabb, Vec3},
     position::BlockPos,
 };
-use sunrise_gameplay_common::game::{FallStep, FallingBlock, collision_source::Mover};
+use sunrise_gameplay_common::game::{FallStep, FallingBlock};
 use sunrise_sim::store::key::EntityKey;
 use sunrise_world::registry::BlockStateId;
 
@@ -40,8 +40,11 @@ impl ServerGame<'_> {
         };
         let area = f.bounds_at(at).expand_towards(velocity);
         let mut entities = Vec::new();
-        sunrise_sim::entities::ObstacleGrid::new(self.entity_collisions(lp, Mover::Passive))
-            .near(area.inflate(Vec3::new(1.0, 1.0, 1.0)), &mut entities);
+        self.passive_entity_collisions_in(
+            lp,
+            area.inflate(Vec3::new(1.0, 1.0, 1.0)),
+            &mut entities,
+        );
         self.with_entity_held_out(lp, id, |game, lp| {
             game.advance_falling(lp, key, f, velocity, &entities)
         })
@@ -121,5 +124,3 @@ impl ServerGame<'_> {
         );
     }
 }
-
-use sunrise_gameplay_common::game::collision_source::CollisionSourceGameExt1 as _;

@@ -4,6 +4,14 @@ use sunrise_core::nbt::{
     Compound, JavaString, Tag, discard_tag, parse_snbt_utf16, snbt_whitespace,
 };
 
+/// Whether the component is NBT its codec also reads as SNBT text: `CustomData` or `TypedEntityData`.
+pub fn reads_text(id: &str) -> bool {
+    matches!(
+        id.strip_prefix("minecraft:").unwrap_or(id),
+        "custom_data" | "entity_data" | "bucket_entity_data" | "block_entity_data"
+    )
+}
+
 /// `CustomData.COMPOUND_TAG_CODEC`: compounds or fully parsed flattened SNBT.
 /// Compound payloads are opaque NBT, including unknown keys and Java UTF-16.
 pub fn decode(value: Tag) -> Result<Tag, String> {

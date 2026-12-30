@@ -1,0 +1,11 @@
+ids = [
+    "hook:client_chat_error",
+    "method:Hooks::client_chat_error",
+    "type:ClientChatErrorEvent",
+    "type:ClientChatErrorEvent.sender",
+    "type:ClientChatErrorEvent.chat_type",
+    "type:ClientChatErrorEvent.message",
+    "type:HookId.ClientChatError",
+]
+why = "#8381: a mod feed needs to know when the chat shows the red italic `chat.validation_error` line. Vanilla's `ClientPacketListener.handlePlayerChat` calls `ChatListener.handleChatMessageError` on an unknown sender or a failed signature or chain check, and NeoForge posts no event for that line (`ClientChatReceivedEvent` is only for messages that pass validation). `client_chat_error` observes the line after Chat Delay shows it, with the sender's UUID, the bound chat type's registry name (`None` for an id the synced registry does not hold) and the decorated line; it cannot cancel or replace the line and does not fire when the line is hidden. `client_chat_received` keeps NeoForge's contract for validated messages instead of gaining a flag. HookId gains the ClientChatError variant."
+migrate = "Additive. A mod that matches HookId exhaustively adds the ClientChatError arm."

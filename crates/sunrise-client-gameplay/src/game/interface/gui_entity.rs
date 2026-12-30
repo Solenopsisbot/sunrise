@@ -918,6 +918,7 @@ impl ClientGame<'_> {
                 types,
                 u32::MAX,
                 Some(self.common.pack.assets.registry),
+                self.common.res.items(),
             )
             .filter(|(_, m, _)| Arc::ptr_eq(&m.kind, ty))
             .ok_or(GuiEntityError::BadData)

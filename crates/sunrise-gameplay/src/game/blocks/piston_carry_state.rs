@@ -20,6 +20,7 @@ impl ServerGame<'_> {
                     for at in [from, to] {
                         let p = [at.0, at.1, at.2];
                         lp.lv.anims.remove_position(p);
+                        lp.lv.shulker_opener_entities.remove(&p);
                         lp.common.lv.world.shulkers.remove(&p);
                         lp.common.lv.world.chest_openers.remove(&at);
                         lp.lv.lid_openers.remove(&at);

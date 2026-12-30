@@ -233,7 +233,7 @@ impl crate::game::ServerGame<'_> {
                 .and_then(|m| m.merchant.mob)
                 .is_none_or(|id| self.lan_merchant_valid(lp, g, id))
             && p.and_then(|p| p.server.mount_window.as_ref())
-                .is_none_or(|m| self.lan_mount_valid(lp, g, m.mob))
+                .is_none_or(|m| self.lan_mount_valid(lp, g, m.mob, m.columns))
     }
     /// The check before a menu click: a menu that is no longer valid closes
     /// (returning what it held, as `ContainerClose` does) and the client's

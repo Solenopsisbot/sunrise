@@ -2,7 +2,7 @@
 //! SNBT text components, with the data-fixer-upper error messages
 //! (ComponentArgument, StyleArgument and component-valued item data).
 use super::codec::{get, no_key, not_list, not_map};
-use sunrise_core::nbt::{Compound, Tag};
+use sunrise_core::nbt::{Compound, JavaString, Tag};
 
 /// A DataResult error: its message and whether it carries a partial result.
 struct E {
@@ -851,10 +851,7 @@ const CONTENT_TYPES: [&str; 7] = [
     "nbt",
     "object",
 ];
-fn full(t: &Tag) -> R {
-    let Tag::Compound(map) = t else {
-        return err(not_map(t));
-    };
+fn contents(map: &Compound) -> R {
     let contents_ok = if let Some(ty) = get(map, "type") {
         let Some(name) = string_of(ty) else {
             return err("Not a string");
@@ -869,6 +866,13 @@ fn full(t: &Tag) -> R {
     if !contents_ok {
         return err("No matching codec found");
     }
+    Ok(())
+}
+fn full(t: &Tag) -> R {
+    let Tag::Compound(map) = t else {
+        return err(not_map(t));
+    };
+    contents(map)?;
     if let Some(extra) = get(map, "extra") {
         match non_empty_list(extra, &component) {
             Ok(()) => {}
@@ -886,6 +890,85 @@ fn component(t: &Tag) -> R {
 pub fn decode(t: &Tag) -> Result<(), String> {
     sunrise_world::item_defaults::validate_text_tag(t)?;
     component(t).map_err(|e| e.msg)
+}
+/// What the codec reads of `t`, as it writes it back: an unreadable style field or sibling is
+/// left out, and nothing is left without readable contents.
+pub fn readable(t: &Tag) -> Option<Tag> {
+    let read = read_part(t)?;
+    // The numbers of a click event's payload keep their types.
+    sunrise_world::component_value::source::recoded_component_tag("minecraft:custom_name", &read)
+        .ok()
+}
+/// The fields a component is written with after its content, in their order.
+const AFTER_CONTENT: [&str; 12] = [
+    "extra",
+    "color",
+    "shadow_color",
+    "bold",
+    "italic",
+    "underlined",
+    "strikethrough",
+    "obfuscated",
+    "click_event",
+    "hover_event",
+    "insertion",
+    "font",
+];
+/// The fields that are a component's content.
+const CONTENT: [&str; 17] = [
+    "text",
+    "translate",
+    "fallback",
+    "with",
+    "keybind",
+    "score",
+    "selector",
+    "separator",
+    "nbt",
+    "interpret",
+    "plain",
+    "block",
+    "entity",
+    "storage",
+    "object",
+    "atlas",
+    "sprite",
+];
+fn read_part(t: &Tag) -> Option<Tag> {
+    let map = match t {
+        Tag::String(_) => return Some(t.clone()),
+        Tag::List(items) => {
+            let read: Vec<Tag> = items.iter().filter_map(read_part).collect();
+            return (!read.is_empty()).then_some(Tag::List(read));
+        }
+        Tag::Compound(map) => map,
+        _ => return None,
+    };
+    contents(map).ok()?;
+    let mut read = Compound::new();
+    for (key, value) in map {
+        let name = key.to_string_lossy();
+        let known = ["type", "player", "hat"]
+            .iter()
+            .chain(&CONTENT)
+            .chain(&AFTER_CONTENT);
+        if !known.into_iter().any(|known| *known == name) {
+            continue;
+        }
+        let value = if *key == JavaString::from("extra") {
+            match value {
+                Tag::List(_) => read_part(value),
+                _ => None,
+            }
+        } else {
+            let alone = Compound::from_iter([(key.clone(), value.clone())]);
+            style_fields(&alone).is_ok().then(|| value.clone())
+        };
+        if let Some(value) = value {
+            read.insert(key.clone(), value);
+        }
+    }
+    Some(Tag::Compound(read))
 }
 /// Style.Serializer.CODEC.parse.
 pub fn decode_style(t: &Tag) -> Result<(), String> {

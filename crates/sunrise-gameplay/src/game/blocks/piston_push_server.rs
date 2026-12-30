@@ -19,9 +19,9 @@ use sunrise_gameplay_common::game::tnt_common::PrimedTnt;
 use sunrise_level::collisions::{PowderSnowSubject, SceneCollisions, with_piston_noclip};
 use sunrise_sim::entity_rules::EntityRules as _;
 use sunrise_sim::lan::PlayerBodies as _;
+use sunrise_sim::minecart_types::behavior_spec;
 use sunrise_sim::motion::MotionWorld;
 use sunrise_sim::store::base::EntityBase;
-use sunrise_sim::store::classes_generated::kind_spec;
 use sunrise_sim::store::entity_store::{EntityStore, FamilyBody};
 use sunrise_sim::store::family::Family;
 use sunrise_sim::store::key::EntityKey;
@@ -50,7 +50,7 @@ pub(in crate::game) struct StoredMove {
 fn family_in(store: &EntityStore<ServerOccupant>, key: EntityKey) -> Option<Family> {
     store
         .base(key)
-        .and_then(|base| kind_spec(base.kind))
+        .and_then(|base| behavior_spec(base.kind))
         .map(|spec| spec.family)
 }
 
@@ -572,6 +572,12 @@ impl crate::game::ServerGame<'_> {
             return;
         };
         self.release_after_block_move(lp, key);
+        let lv = &lp.common.lv;
+        if let (Some(item), Some(base)) = (lv.bodies.items.get(key), lv.store.base(key))
+            && !item.is_affected_by_blocks(base)
+        {
+            return;
+        }
         if let Some(record) = record {
             self.apply_move_effects(lp, key, &record, pricked);
         }
@@ -1118,6 +1124,17 @@ impl crate::game::ServerGame<'_> {
             return;
         }
         let movement = gate.resolved();
+        // `Entity.move` returns after `setPos` with `noPhysics`: no piston limit, no collision, the velocity kept.
+        if let MoveWho::Entity(key) = target
+            && self
+                .common
+                .pushed_no_physics(lp.common.lv.store.view(), target)
+        {
+            self.place_without_physics(
+                lp, selected, key, &mut gate, before, cause, movement, pricked,
+            );
+            return;
+        }
         let Some(limited) = self.limit_piston(lp, target, movement) else {
             return;
         };
@@ -1726,7 +1743,7 @@ impl crate::game::ServerGame<'_> {
             .map(|b| b.shared_type_name());
         let kind = match family {
             Family::Boat => boat_name.as_deref()?,
-            Family::Cart => lp.common.lv.bodies.carts.get(key)?.kind.id(),
+            Family::Cart => lp.common.lv.bodies.carts.get(key)?.id(),
             Family::Projectile => lp.common.lv.bodies.projectiles.get(key)?.entity_type(),
             Family::Item => "minecraft:item",
             Family::Orb => "minecraft:experience_orb",

@@ -12,6 +12,9 @@ impl SideOps for crate::game::server_side::ServerState {
         vanilla: Option<&'a ResourceSource>,
         id: &mod_api::Identifier,
     ) -> std::io::Result<Option<Box<dyn std::io::Read + 'a>>> {
+        if logical_server && let Some(source) = self.fns.0.reordered_source() {
+            return sunrise_level::datapack::open_resource([], [source], id);
+        }
         let selected = logical_server
             .then(|| self.fns.0.enabled_packs_highest_first())
             .into_iter()
@@ -23,6 +26,11 @@ impl SideOps for crate::game::server_side::ServerState {
         )
     }
     fn side_append_function_pack_sources<'a>(&'a self, to: &mut Vec<&'a ResourceSource>) {
+        if let Some(source) = self.fns.0.reordered_source() {
+            to.clear();
+            to.push(source);
+            return;
+        }
         to.extend(
             self.fns
                 .0

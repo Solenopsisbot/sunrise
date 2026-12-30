@@ -432,6 +432,15 @@ impl Mob {
                 rotate_if_necessary(self.head_yaw, self.body_yaw, self.kind.max_head_y_rot);
         }
     }
+    /// `setYHeadRot`: `LivingEntity` stores `yaw`, `Goat` keeps it within `getMaxHeadYRot` of the body.
+    pub fn set_head_yaw(&mut self, yaw: f32) {
+        self.head_yaw = if self.species() == Species::Goat {
+            let limit = self.kind.max_head_y_rot;
+            self.body_yaw + degrees_difference(self.body_yaw, yaw).clamp(-limit, limit)
+        } else {
+            yaw
+        };
+    }
     fn look_angles(&self, base: &EntityBase, at: [f64; 3]) -> (Option<f32>, Option<f32>) {
         let position = base.position();
         let (xd, yd, zd) = (

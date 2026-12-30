@@ -15,6 +15,7 @@ pub struct Report {
     pub sha256: String,
     pub size: u64,
     pub signed: bool,
+    pub rebuild_hint: Option<String>,
     attestation: Option<Attested>,
 }
 
@@ -137,6 +138,7 @@ pub fn check_release(
     kind: Option<Kind>,
     attestation: Option<&Path>,
     repository: Option<u64>,
+    show_rebuild_hint: bool,
 ) -> Result<Report, String> {
     let bytes =
         bounded::read_bytes(path, index::MAX_FILE, Symlinks::Follow).map_err(|e| e.to_string())?;
@@ -199,6 +201,9 @@ pub fn check_release(
     let mut report = inspect(&copy, kind)?;
     report.attestation = Some(attested);
     report.signed = true;
+    if show_rebuild_hint && matches!(report.kind, Kind::Mod | Kind::NativeMod) {
+        report.rebuild_hint = crate::sdk_cmds::archived_rebuild_hint(&copy);
+    }
     Ok(report)
 }
 
@@ -255,6 +260,7 @@ pub(crate) fn inspect(path: &Path, kind: Kind) -> Result<Report, String> {
         sha256: index::sha256_file(path)?,
         size,
         signed: false,
+        rebuild_hint: None,
         attestation: None,
     })
 }
@@ -979,14 +985,14 @@ mod tests {
     #[test]
     fn unsigned_smod_is_refused_and_an_explicit_bundle_is_read() {
         let smod = fixture("coords_hud-0.1.0.smod");
-        let missing = check_release(&smod, Some(Kind::Mod), None, None)
+        let missing = check_release(&smod, Some(Kind::Mod), None, None, false)
             .err()
             .unwrap();
         assert!(missing.ends_with("coords_hud-0.1.0.smod.sigstore.json"));
 
         let bundle = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../sunrise-attestation/tests/fixtures/ruff-source.sigstore.json");
-        let mismatch = check_release(&smod, None, Some(&bundle), None)
+        let mismatch = check_release(&smod, None, Some(&bundle), None, false)
             .err()
             .unwrap();
         assert!(
@@ -997,7 +1003,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let junk = dir.path().join("junk.smod");
         std::fs::write(&junk, b"not an archive").unwrap();
-        let refused = check_release(&junk, None, Some(&bundle), None)
+        let refused = check_release(&junk, None, Some(&bundle), None, false)
             .err()
             .unwrap();
         assert!(
@@ -1012,12 +1018,14 @@ mod tests {
         let renamed = dir.path().join("pack.zip");
         std::fs::copy(fixture("coords_hud-0.1.0.smod"), &renamed).unwrap();
         for kind in [None, Some(Kind::ResourcePack)] {
-            assert!(check_release(&renamed, kind, None, None).is_err());
+            assert!(check_release(&renamed, kind, None, None, false).is_err());
         }
-        let missing = check_release(&renamed, None, None, None).err().unwrap();
+        let missing = check_release(&renamed, None, None, None, false)
+            .err()
+            .unwrap();
         assert!(missing.ends_with("pack.zip.sigstore.json"), "{missing}");
         let smod = fixture("coords_hud-0.1.0.smod");
-        assert!(check_release(&smod, Some(Kind::ResourcePack), None, None).is_err());
+        assert!(check_release(&smod, Some(Kind::ResourcePack), None, None, false).is_err());
     }
 
     #[test]
@@ -1078,6 +1086,7 @@ mod tests {
             sha256: "0".repeat(64),
             size: 1,
             signed: false,
+            rebuild_hint: None,
             attestation: None,
         };
         let text = report.text();

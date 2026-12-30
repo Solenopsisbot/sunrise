@@ -79,7 +79,7 @@ fn a_ridden_horse_is_not_counted_for_cramming() {
                 &mut events,
             );
             assert_eq!(
-                m.last_damage.map(|(d, _)| d.kind),
+                m.last_damage.map(|hit| hit.damage.kind),
                 hurt.then_some(DamageKind::Cramming),
                 "{name}"
             );

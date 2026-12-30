@@ -1,7 +1,7 @@
 //! The live slot view lent to a `menu_slot_rules` ask.
 use super::{
-    CONTAINER_MAX, Env, GRID, ItemStack, Kind, LinkedSlots, MAIN, Menu, PLAYER, RESULT, Role, Slot,
-    SlotContext, SlotRules, item_max_stack, limit_slot_max_for, vanilla_may_pickup_for_role,
+    Env, GRID, ItemStack, Kind, LinkedSlots, MAIN, Menu, PLAYER, RESULT, Role, Slot, SlotContext,
+    SlotRules, item_max_stack, limit_slot_max_for, vanilla_may_pickup_for_role,
     vanilla_may_place_for_role, vanilla_slot_max_for_role,
 };
 use mod_api::MenuContainer;
@@ -189,7 +189,7 @@ impl<'a> LiveSlotRules<'a> {
                 None,
                 false,
             ),
-            vanilla_slot_max_for_role(self.kind, slot, stack),
+            vanilla_slot_max_for_role(self.kind, slot, stack, item_max_stack(env.items, stack)),
         )
     }
 
@@ -292,6 +292,5 @@ pub fn apply_menu_slot_rules(
             &mut max_stack,
         );
     }
-    let max_stack = max_stack.min(CONTAINER_MAX).min(item_max);
-    (may_place, may_pickup, max_stack)
+    (may_place, may_pickup, max_stack.min(item_max))
 }

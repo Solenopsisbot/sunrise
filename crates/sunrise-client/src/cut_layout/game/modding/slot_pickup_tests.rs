@@ -632,6 +632,44 @@ fn an_allowed_pickup_takes_the_stack_on_both_sides() {
     });
 }
 
+/// `AbstractContainerMenu.doClick` writes only the slots of the click: another slot's stack over
+/// its stack size is stored back whole, and a swap into a slot takes at most the stack size.
+#[test]
+#[ignore = "daily"]
+fn a_click_keeps_an_over_stacked_slot_it_does_not_write() {
+    const PILE: usize = 10;
+    const INTO: usize = 5;
+    with_pot(|game, rx| {
+        game.with_turn(|game, lp| {
+            let mut menu = prediction(&[(0, stone(5)), (PILE, stone(200))], None);
+            menu.set_player_item(0, stone(200));
+            serve(game, lp, &menu);
+            let counts =
+                |game: &sunrise_gameplay::game::ServerGame<'_>,
+                 lp: &sunrise_gameplay::game::server_side::ServerTurn| {
+                    let pot = lp.common.lv.world.block_entities.get(&POS).unwrap().slots();
+                    let guest = &record(game).common;
+                    [
+                        pot[0].as_ref(),
+                        pot[INTO].as_ref(),
+                        pot[PILE].as_ref(),
+                        guest.inventory[0].as_ref(),
+                        guest.carried.as_ref(),
+                    ]
+                    .map(|stack| stack.map_or(0, |s| s.count))
+                };
+            assert_eq!(counts(game, lp), [5, 0, 200, 200, 0]);
+            click(game, lp, rx, (0, 0, Input::Pickup), Vec::new(), None);
+            assert_eq!(counts(game, lp), [0, 0, 200, 200, 5]);
+            click(game, lp, rx, (0, 0, Input::Pickup), Vec::new(), None);
+            assert_eq!(counts(game, lp), [5, 0, 200, 200, 0]);
+            let swap = (INTO as i32, 0, Input::Swap);
+            click(game, lp, rx, swap, Vec::new(), None);
+            assert_eq!(counts(game, lp), [5, 64, 200, 136, 0]);
+        });
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn a_refused_quick_move_moves_nothing_and_asks_before_menu_quick_move() {

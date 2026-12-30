@@ -1677,7 +1677,7 @@ fn f1_subtitles_paint_in_the_container_background_without_redispatch() {
                     let dim = frame
                         .vertices
                         .iter()
-                        .position(|v| v.color == rgba(16, 16, 16, 160))
+                        .position(|v| v.color == rgba(16, 16, 16, 192))
                         .unwrap();
                     let screen = frame
                         .vertices

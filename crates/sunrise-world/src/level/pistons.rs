@@ -150,8 +150,10 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         } else if data.is(super::classes::Class::Note) {
             self.note_trigger_event(pos, state);
             true
-        } else if data.is(super::classes::Class::Bell) {
-            // BellBlockEntity.triggerEvent handles event 1; the caller
+        } else if data.is(super::classes::Class::Bell) || data.is(super::classes::Class::EndGateway)
+        {
+            // BellBlockEntity.triggerEvent and
+            // TheEndGatewayBlockEntity.triggerEvent handle event 1; the caller
             // reports handled events (`runBlockEvents` broadcasts them).
             a == 1
         } else if data.is(super::classes::Class::PotentSulfur) {

@@ -1,0 +1,2 @@
+sunrise-client cut_layout::game::server_side::native_menus::spectator_container_tests::a_spectator_looks_into_a_mod_container_and_changes_nothing lib daily child-process
+sunrise-client cut_layout::game::server_side::native_menus::spectator_container_tests::a_spectators_click_opens_only_a_block_that_provides_a_menu lib daily child-process

@@ -1,0 +1,3 @@
+ids = ["handle:EntityRef::known_uuid"]
+why = "A goal host is a read view, so a mod goal could not read a mob UUID: the only surface was the minting entity_uuid write. known_uuid answers the UUID an entity already has without minting, and the goal view answers it for the ticking mob, live loans, snapshot mobs, the dragon, and the player the tick sees."
+migrate = "New read; no migration. Use entity.known_uuid(host) where a non-minting read is wanted, including inside goals."

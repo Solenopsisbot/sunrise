@@ -993,7 +993,7 @@ impl MobWorld<'_> {
                     bounds: s.bounds,
                     hitbox: s.hitbox,
                     alive: s.alive,
-                    can_be_seen_as_enemy: !s.playing_dead,
+                    can_be_seen_as_enemy: s.seen_as_enemy(),
                     is_player: false,
                     creative: false,
                     passenger: s.passenger,

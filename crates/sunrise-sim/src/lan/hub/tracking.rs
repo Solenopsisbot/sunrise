@@ -35,6 +35,13 @@ impl Hub {
             events.extend(self.tick_level(ctx, TrackPhase::Scheduled, None, slab));
             self.finish_tracking_pass(ctx.level, slab);
             self.end_tick();
+            self.send_chunk_batches(
+                ctx.level,
+                ctx.world,
+                ctx.streaming,
+                ctx.ticking.as_ref(),
+                slab,
+            );
         }
         events
     }
@@ -342,7 +349,9 @@ impl Hub {
         }
         crate::spans::time("lan_sync_world", || self.sync_world(ctx));
         crate::spans::time("lan_chunks", || self.update_chunks(ctx, players));
-        crate::spans::time("lan_viewed_levels", || self.send_viewed(ctx, &*players));
+        crate::spans::time("lan_viewed_levels", || {
+            self.update_viewed_chunks(ctx, &*players)
+        });
         crate::spans::time("lan_block_changes", || {
             self.broadcast_light_changes(level, ctx.world);
             self.broadcast_block_changes(level, ctx.world);
@@ -685,33 +694,99 @@ impl Hub {
         }
     }
 
-    /// Every player's chunks here: the columns that became ready (`poll_ready`), then each
-    /// player's view (`update_view`) and its next batch (PlayerChunkSender.sendNextChunks). The
-    /// batches are chosen first, the columns in them encoded once each, their new sections and
-    /// their light on the warm-up threads too (`ChunkEncoder::warm`, `bodies_with`), then sent:
-    /// nothing changes the level in between, and each player's packets keep their order.
+    /// The level's chunk readiness, view centres and forgets, before the level's
+    /// block, light, container and entity updates. Pending chunks are sent later.
     pub(super) fn update_chunks(&mut self, ctx: &TickCtx, players: &mut impl PlayerBodies) {
-        let mut laps = crate::spans::laps();
         let level = ctx.level;
-        let shape = self.row(level).shape();
         let (streaming, ticking) = (ctx.streaming, ctx.ticking.as_ref());
-        self.poll_ready(level, &*ctx.world, streaming, ticking);
         let world = &*ctx.world;
-        let watching = self.chunk_watches.recording();
-        let mut batches = Vec::new();
+        self.poll_ready(level, world, streaming, ticking);
         for i in 0..self.guests.len() {
             if self.watches(level, &self.guests[i]) {
                 let ready = |key| readiness(world, streaming, ticking, key);
                 self.update_far(level, i, Some(&ready));
                 self.update_view(level, i, Some(&ready), players);
-                if let Some(batch) = self.next_batch(i, world, streaming, ticking, players) {
-                    batches.push((i, batch));
-                }
+            }
+        }
+    }
+
+    /// `MinecraftServer.tickChildren`'s send-chunks step, after the level,
+    /// connection and player-list work. Pick each player's batch once and
+    /// share the encoding of any column sent to several players.
+    pub fn send_chunk_batches(
+        &mut self,
+        level: HubLevelId,
+        world: &World,
+        streaming: Option<&sunrise_level::chunk_streamer::ChunkState>,
+        ticking: Option<&crate::ticket_levels::Levels>,
+        players: &mut impl PlayerBodies,
+    ) {
+        let dimension = self.row(level).key.id();
+        if self.prepare_chunk_batches(dimension) {
+            self.send_prepared_chunk_batches(level, world, streaming, ticking, players);
+        }
+    }
+
+    /// Advance the batch quota of each player in this dimension once, including when
+    /// its queue is empty. Return whether the level has any batches to attempt.
+    pub fn prepare_chunk_batches(&mut self, dimension: &str) -> bool {
+        let mut pending = false;
+        for i in 0..self.guests.len() {
+            let g = &self.guests[i];
+            if g.watches_level(dimension) && g.unacknowledged < g.max_unacknowledged {
+                pending |= self.guests.update(i, |g| {
+                    g.batch_quota =
+                        (g.batch_quota + g.chunks_per_tick).min(g.chunks_per_tick.max(1.0));
+                    g.batch_quota >= 1.0 && !g.pending_chunks.is_empty()
+                });
+            } else if self.viewed.active() && g.views_level(dimension) {
+                pending |= g
+                    .viewed
+                    .views
+                    .get(dimension)
+                    .is_some_and(|view| !view.queue.is_empty());
+            }
+        }
+        pending
+    }
+
+    /// Send after advancing the quotas for this dimension. True if own-level chunks
+    /// were sent, so the caller can publish their watches and attachments.
+    pub fn send_prepared_chunk_batches(
+        &mut self,
+        level: HubLevelId,
+        world: &World,
+        streaming: Option<&sunrise_level::chunk_streamer::ChunkState>,
+        ticking: Option<&crate::ticket_levels::Levels>,
+        players: &mut impl PlayerBodies,
+    ) -> bool {
+        let sent = self.send_own_chunk_batches(level, world, streaming, ticking, players);
+        self.send_viewed_chunk_batches(level, world, streaming);
+        sent
+    }
+
+    fn send_own_chunk_batches(
+        &mut self,
+        level: HubLevelId,
+        world: &World,
+        streaming: Option<&sunrise_level::chunk_streamer::ChunkState>,
+        ticking: Option<&crate::ticket_levels::Levels>,
+        players: &mut impl PlayerBodies,
+    ) -> bool {
+        let mut laps = crate::spans::laps();
+        let shape = self.row(level).shape();
+        let watching = self.chunk_watches.recording();
+        let mut batches = Vec::new();
+        for i in 0..self.guests.len() {
+            if self.watches(level, &self.guests[i])
+                && let Some(batch) = self.next_batch(i, world, streaming, ticking, players)
+            {
+                batches.push((i, batch));
             }
         }
         if batches.is_empty() {
             laps.lap("lan_chunks_select");
-            return;
+            return false;
         }
         // Each column once, however many players it goes to, with the
         // number of batches that take it.
@@ -732,7 +807,7 @@ impl Hub {
         let encoded_results = self
             .encoder
             .bodies_with(shape, &columns.chunks, world, &|x, z| {
-                ctx.streaming.and_then(|s| s.proto_sections(x, z))
+                streaming.and_then(|s| s.proto_sections(x, z))
             });
         let mut encoded: Vec<Option<Vec<u8>>> = encoded_results
             .into_iter()
@@ -753,6 +828,7 @@ impl Hub {
         laps.lap("lan_chunks_encode");
         let uses = &mut columns.uses;
         let chunks = &columns.chunks;
+        let mut sent_any = false;
         for (i, taken, batch) in batches {
             let mut sent_taken = Vec::with_capacity(taken.len());
             let mut sent_batch = Vec::with_capacity(batch.len());
@@ -767,6 +843,7 @@ impl Hub {
             }
             self.guests.update(i, |g| {
                 let size = sent_batch.len();
+                sent_any |= size > 0;
                 // The single-player window shares the sections it is sent (handoff.rs).
                 let memory = g.address() == super::super::conn::MEMORY_ADDRESS;
                 let sync_groups = g.negotiated_connection_groups();
@@ -836,6 +913,7 @@ impl Hub {
             });
         }
         laps.lap("lan_chunks_send");
+        sent_any
     }
 
     /// ChunkMap.move's view change (`applyChunkTrackingView`): the new centre, then the chunks that
@@ -992,17 +1070,14 @@ impl Hub {
         ticking: Option<&crate::ticket_levels::Levels>,
         players: &mut impl PlayerBodies,
     ) -> Option<Vec<((i32, i32), &'w Chunk)>> {
-        let budget = self.guests.update(i, |g| {
-            if self.ticks <= g.placed_at + 1 || g.unacknowledged >= g.max_unacknowledged {
-                return None;
-            }
-            g.batch_quota = (g.batch_quota + g.chunks_per_tick).min(g.chunks_per_tick.max(1.0));
-            if g.batch_quota < 1.0 || g.pending_chunks.is_empty() {
-                return None;
-            }
-            Some(g.batch_quota.floor() as usize)
-        })?;
         let g = &self.guests[i];
+        if g.unacknowledged >= g.max_unacknowledged
+            || g.batch_quota < 1.0
+            || g.pending_chunks.is_empty()
+        {
+            return None;
+        }
+        let budget = g.batch_quota.floor() as usize;
         let memory = g.address() == super::super::conn::MEMORY_ADDRESS;
         let (px, pz) = g.chunk(self.body_of(i, players));
         // `ChunkPos.distanceSquared`, in int arithmetic.

@@ -299,6 +299,22 @@ impl Server {
                         self.hub.ack(conn, p.sequence);
                     }
                 }
+                // As the game applies it: the key state always, the stance once loaded.
+                HostEvent::Input {
+                    conn,
+                    flags,
+                    loaded,
+                } => {
+                    let player = self.hub.update_guest(conn, |g| {
+                        g.input = flags;
+                        g.player
+                    });
+                    if loaded
+                        && let Some(mut body) = player.and_then(|key| self.slab.body_parts(key))
+                    {
+                        body.set_sneaking(flags & 32 != 0);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1696,8 +1712,23 @@ fn a_synced_mod_block_entity_reaches_the_chunks_players_once_a_tick() {
     )
     .unwrap();
     s.hub.encoder = ChunkEncoder::new(states, &builtin, &[], &[], Default::default());
+    let send_level = sunrise_client::lan::chunks::ModSendLevel {
+        level: mod_api::LevelRef::new(
+            mod_api::WorldEpoch::new(1),
+            mod_api::DimensionKey::OVERWORLD,
+        ),
+        game_time: 10,
+        day_time: 20,
+        tick_frozen: false,
+        server_tick_deadline: None,
+    };
+    s.hub.encoder.set_send_level(send_level);
     // A machine shows whether it runs; one without `on` shows nothing.
-    s.hub.encoder.mod_update_tag = Some(|_, entity| {
+    s.hub.encoder.mod_update_tag = Some(|_, entity, send| {
+        assert_eq!(
+            send.pass.level.dimension(),
+            mod_api::DimensionKey::OVERWORLD
+        );
         let on = entity.nbt.get(&JavaString::from("on"))?.clone();
         Some(Compound::from([(JavaString::from("on"), on)]))
     });
@@ -1758,12 +1789,9 @@ fn a_synced_mod_block_entity_reaches_the_chunks_players_once_a_tick() {
     if let Some(BlockEntity::Mod(m)) = s.world.block_entities.get_mut(&shown) {
         m.nbt.insert("on".into(), Tag::Byte(1));
     }
-    let log = s
-        .world
-        .block_log
-        .as_mut()
-        .expect("the hub logs block changes");
-    log.extend([shown, silent, shown]);
+    for pos in [shown, silent, shown] {
+        s.world.log_block_change(pos);
+    }
     let marker = [2, MIN_Y + 21, 2];
     s.world
         .set(marker[0], marker[1], marker[2], BlockStateId(STONE))

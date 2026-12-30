@@ -39,8 +39,8 @@ impl crate::game::ServerGame<'_> {
     // ---- /forceload ----------------------------------------------------------
 
     pub(in crate::game::server_side) fn column_arg(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         ctx: &Context,
         name: &str,
     ) -> R<[i32; 2]> {

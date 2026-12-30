@@ -65,7 +65,7 @@ fn folder_and_archive_feature_scans_load_the_same_resources_without_unpacking() 
         ResourceSource::directory(folder),
         ResourceSource::archive(&archive).unwrap(),
     ] {
-        let rules = ctm::load(&source);
+        let rules = ctm::load(&source, true);
         assert_eq!(rules.len(), 1);
         assert_eq!(
             rules[0].path,

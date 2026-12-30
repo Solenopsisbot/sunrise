@@ -25,6 +25,7 @@ use sunrise_sim::{
         player_record::PlayerBody,
         track::{ConnIncarnation, DataEntry, PairingInputs, TrackKey, TrackTag},
     },
+    minecart_types::behavior_spec,
     mobs::{
         Mob, MobSyncedRef, Species, Who,
         finalize::{self, EquipmentRead},
@@ -348,7 +349,7 @@ fn track_family(bodies: &LevelBodies, key: EntityKey, base: &EntityBase) -> Fami
     if bodies.general.contains(key) {
         return Family::General;
     }
-    if let Some(spec) = kind_spec(base.kind) {
+    if let Some(spec) = behavior_spec(base.kind) {
         return spec.family;
     }
     if bodies.mobs.contains(key) {
@@ -632,24 +633,12 @@ impl<'s> LiveWorld<'s> {
             }
             Family::ItemFrame => {
                 if let Some(frame) = bodies.item_frames.get(key) {
-                    f.pitch = match frame.facing {
-                        0 => 90.0,
-                        1 => -90.0,
-                        _ => 0.0,
-                    };
-                    f.yaw = match frame.facing {
-                        2 => 180.0,
-                        4 => 90.0,
-                        5 => 270.0,
-                        _ => 0.0,
-                    };
                     f.data = i32::from(frame.facing);
                 }
                 f.sync_hint = RowSyncHint::known(false, data_dirty, false);
             }
             Family::Painting => {
                 if let Some(p) = bodies.paintings.get(key) {
-                    f.yaw = f32::from(p.facing & 3) * 90.0;
                     f.data = [3, 4, 2, 5][usize::from(p.facing & 3)];
                 }
                 f.sync_hint = RowSyncHint::known(false, data_dirty, false);
@@ -705,7 +694,10 @@ impl TrackSource for LiveWorld<'_> {
             )
         } else if kind_spec(base.kind).is_some() {
             (None, None)
-        } else if self.bodies.mobs.contains(key) || self.bodies.projectiles.contains(key) {
+        } else if self.bodies.mobs.contains(key)
+            || self.bodies.projectiles.contains(key)
+            || self.bodies.carts.contains(key)
+        {
             (mod_api::__private::entity_type_name(base.kind), None)
         } else {
             (self.bodies.others.get(key).map(|o| o.kind.as_str()), None)

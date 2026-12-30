@@ -284,6 +284,7 @@ impl HudAtlas {
                             | "gui/title/background/panorama_2"
                             | "gui/title/background/panorama_3"
                             | "gui/presets/isles"
+                            | crate::creative_page_sprites::FABRIC_SHEET
                     )
                     || name.starts_with("font/")))
             .then_some(((name, w, h, pixels), flags, gui_size, animated, maps))
@@ -397,7 +398,7 @@ impl HudAtlas {
         }
         images.push(("sunrise/white".into(), 4, 4, vec![255; 64]));
         images.push((MISSING_GLYPH_SPRITE.into(), 5, 8, missing_glyph_rgba()));
-        for image in crate::mark_sprite::image() {
+        for image in crate::mark_sprite::image().chain(crate::creative_page_sprites::images()) {
             if !images.iter().any(|i| i.0 == image.0) {
                 images.push(image);
             }
@@ -459,6 +460,9 @@ impl HudAtlas {
             placed_sprites,
             translucent,
         } = stitch_pixels(base_images, placements, size, &gui_sizes, &sprite_borders)?;
+        if let Some(&sheet) = sprites.get(crate::creative_page_sprites::FABRIC_SHEET) {
+            sprites.extend(crate::creative_page_sprites::sheet_cells(sheet));
+        }
         let mut loaded = crate::sprites::Sprites::new(root.clone());
         animated.sort();
         let (sprite_animations, sprite_animation_placements) = initialize_animations(
@@ -586,6 +590,7 @@ impl HudAtlas {
             sky_expressions: Vec::new(),
             stars_expressions: Vec::new(),
             lightmap_shader: None,
+            lightmap_origin: crate::gfx::ShaderOrigin::Vanilla,
             lightmap_expressions: Vec::new(),
             clouds_shader: None,
             sprite_modifiers: Default::default(),

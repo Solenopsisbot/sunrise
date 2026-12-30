@@ -100,9 +100,9 @@ pub use sunrise_gameplay_common::game::native_hooks::{
     mob_effect_events, mob_kind, mob_source, mob_spawn_checks, mob_split, mod_api_host,
     mod_data_root, mod_list, mod_mismatch, mod_particles_ok, mod_settings, must_survive,
     native_add_section_geometry, native_block_entity_on_load, native_block_entity_type_add_blocks,
-    native_block_entity_update_tag, native_blocks, native_can_place_item, native_component_types,
-    native_create_skull_models, native_extend_poi_types, native_items, native_map_decoration_types,
-    native_menu_button, native_menu_quick_move, native_menu_slot_take, native_note_block_change,
+    native_blocks, native_can_place_item, native_component_types, native_create_skull_models,
+    native_extend_poi_types, native_items, native_map_decoration_types, native_menu_button,
+    native_menu_quick_move, native_menu_slot_take, native_note_block_change,
     native_piston_push_reaction, native_potential_spawns, native_register_block_state_models,
     native_register_block_tint_sources, native_register_cauldron_fluid_content,
     native_register_cauldron_interaction, native_register_color_resolvers,
@@ -316,6 +316,7 @@ impl crate::game::ClientGame<'_> {
         lp: &mut crate::game::ClientTurn,
         stack: &ItemStack,
     ) {
+        self.client_apply_use_remainder(lp, stack);
         self.client_apply_use_cooldown(lp, stack);
     }
     pub(in crate::game) fn observe_client_packet(
@@ -614,11 +615,26 @@ impl crate::game::ClientGame<'_> {
     /// rebuilds layout, publishes `screen_state.observed`, and mounts the
     /// incoming screen's widgets immediately.
     pub(in crate::game) fn commit_screen_transition(&mut self, lp: &mut crate::game::ClientTurn) {
+        self.client.screen_state.0.covered.clear();
+        self.commit_screen(lp, None);
+    }
+    /// The shared commit; `overlay` is an opening overlay's id and the screen it opened over.
+    fn commit_screen(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+        overlay: Option<(&'static str, Option<(ObservedScreen, u64)>)>,
+    ) {
         self.client.screen_state.0.bump_instance();
         self.clear_screen_widgets();
         self.build_screen(lp);
         let observed = self.observed_now(lp);
         self.client.screen_state.0.observed = observed.clone();
+        if let Some((id, under)) = overlay {
+            self.client
+                .screen_state
+                .0
+                .cover(id, under, observed.as_ref());
+        }
         if !self.common.options.execution_role.is_client() {
             return;
         }
@@ -640,6 +656,17 @@ impl crate::game::ClientGame<'_> {
         closes: bool,
     ) -> ScreenDecision {
         self.decide_screen(lp, current, new, closes, true)
+    }
+    /// The shown screen with its identity, for an overlay about to cover it.
+    fn screen_to_cover(&mut self, lp: &crate::game::ClientTurn) -> Option<(ObservedScreen, u64)> {
+        let shown = self.observed_now(lp)?;
+        let state = &mut self.client.screen_state.0;
+        // With no screen hook heard, a change since the last observation is still unseen.
+        let seen = state
+            .observed
+            .as_ref()
+            .is_some_and(|seen| seen.same_receiver(&shown));
+        (seen || state.reveal(Some(&shown))).then_some((shown, state.identity))
     }
     /// The open mod screen: a plain panel with its slots' frames, the mod's
     /// drawing over it, then the title and the inventory's label. False when
@@ -1035,7 +1062,16 @@ impl crate::game::ClientGame<'_> {
                         .last()
                         .is_some_and(|(saved, _)| saved.same_receiver(new))
                 });
-            self.client.screen_state.0.bump_instance();
+            let overlay = self.observed_overlay_now();
+            let state = &mut self.client.screen_state.0;
+            let under = state.observed.clone().map(|old| (old, state.identity));
+            state.bump_instance();
+            if !state.reveal(current.as_ref()) {
+                match overlay {
+                    Some(id) => state.cover(id, under, current.as_ref()),
+                    None => state.covered.clear(),
+                }
+            }
             if opening_overlay {
                 if let Some(prev) = self.client.screen_state.0.observed.take() {
                     let next_id = self.client.screen_state.0.widgets.next_id.get();
@@ -1338,10 +1374,11 @@ impl crate::game::ClientGame<'_> {
         open: impl FnOnce(&mut Self, &mut crate::game::ClientTurn),
     ) -> bool {
         if !self.screen_hooks_heard() {
+            let under = self.screen_to_cover(lp);
             open(self, lp);
             self.release_mappings_on_screen_open();
             self.client.screen_state.0.build.reopened();
-            self.commit_screen_transition(lp);
+            self.commit_screen(lp, Some((id, under)));
             return true;
         }
         // What changed earlier this frame is told first, so `screen_state`
@@ -1378,10 +1415,11 @@ impl crate::game::ClientGame<'_> {
             }
             ScreenDecision::Open => {}
         }
+        let under = self.screen_to_cover(lp);
         open(self, lp);
         self.release_mappings_on_screen_open();
         self.client.screen_state.0.build.reopened();
-        self.commit_screen_transition(lp);
+        self.commit_screen(lp, Some((id, under)));
         true
     }
     /// Opens vanilla screen `target` as it opens on its own, in place of the
@@ -2405,6 +2443,7 @@ impl crate::game::ClientGame<'_> {
         &self,
         lp: &crate::game::ClientTurn,
         kind: mod_api::ToastKind,
+        source: mod_api::ToastSource<'_>,
         title: &mut Text,
         description: &mut Option<Text>,
     ) -> bool {
@@ -2413,7 +2452,7 @@ impl crate::game::ClientGame<'_> {
             return false;
         }
         let mut cancel = false;
-        self.native_toast_add(lp, kind, title, description, &mut cancel);
+        self.native_toast_add(lp, kind, source, title, description, &mut cancel);
         !cancel
     }
     pub(in crate::game) fn tick_rate(&self) -> Option<mod_api::ClientTickRate> {

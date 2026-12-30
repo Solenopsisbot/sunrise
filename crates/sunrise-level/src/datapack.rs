@@ -183,6 +183,8 @@ use std::{
     path::{Path, PathBuf},
 };
 use sunrise_core::java_string::java_trim;
+mod selection;
+pub use selection::{IncompleteDiscovery, PackSelectionError, SavedSelection};
 use {
     sunrise_core::nbt::Tag,
     sunrise_world::worldgen::{
@@ -197,7 +199,7 @@ pub struct DataPack {
     /// `file/<name>` in `/datapack` and level.dat.
     pub id: String,
     source: ResourceSource,
-    filter: Vec<Filter>,
+    filter: Option<Filter>,
     /// Presentation and selection supplied by an additional repository source.
     pub selection: Option<crate::pack_meta::PackInfo>,
 }
@@ -215,7 +217,7 @@ impl DataPack {
         Self {
             id,
             source: Self::with_overlays(source),
-            filter: Vec::new(),
+            filter: None,
             selection: None,
         }
     }
@@ -264,8 +266,8 @@ impl DataPack {
         }
         ResourceSource::indexed(files)
     }
-    /// Retain the pack's parsed `filter.block` section for this generation.
-    pub fn with_filter(mut self, filter: Vec<Filter>) -> Self {
+    /// Retain the pack's parsed `filter` section for this generation.
+    pub fn with_filter(mut self, filter: Option<Filter>) -> Self {
         self.filter = filter;
         self
     }
@@ -356,7 +358,12 @@ pub struct DataPacks {
     source: ResourceSource,
     /// The index in `layers` each copy of `source`'s stack of a name came from.
     owners: BTreeMap<String, Vec<usize>>, // LOOKUP
+    /// The names of the vanilla layer that a `filter` above it hides.
+    hidden: std::collections::BTreeSet<String>, // LOOKUP
 }
+
+/// The id of the game's own layer.
+const VANILLA: &str = "vanilla";
 
 impl Default for DataPacks {
     fn default() -> Self {
@@ -365,24 +372,35 @@ impl Default for DataPacks {
 }
 
 impl DataPacks {
+    /// The filtered view of all selected resources.
+    pub fn source(&self) -> &ResourceSource {
+        &self.source
+    }
+
     /// The view over `layers`, lowest first.
     pub fn new(layers: &[&DataPack]) -> Self {
         let mut copies: BTreeMap<String, Vec<(usize, crate::resource_source::Resource)>> = // LOOKUP
             BTreeMap::new();
+        let vanilla = layers.iter().position(|pack| pack.id == VANILLA);
+        let mut hidden = std::collections::BTreeSet::new(); // LOOKUP
         for (index, pack) in layers.iter().enumerate() {
-            if !pack.filter.is_empty() {
+            if pack.filter.is_some() {
                 // ORDER-FREE: retain by name, order-free
-                copies.retain(|name, _| {
+                copies.retain(|name, found| {
                     let Some((namespace, path)) = name
                         .strip_prefix("data/")
                         .and_then(|rest| rest.split_once('/'))
                     else {
                         return true;
                     };
-                    !pack
+                    let kept = !pack
                         .filter
                         .iter()
-                        .any(|filter| filter.matches(namespace, path))
+                        .any(|filter| filter.matches(namespace, path));
+                    if !kept && found.iter().any(|(index, _)| Some(*index) == vanilla) {
+                        hidden.insert(name.clone());
+                    }
+                    kept
                 });
             }
             for name in pack.list("data/") {
@@ -416,6 +434,7 @@ impl DataPacks {
                 .collect(),
             source: ResourceSource::indexed_with_layers(files, stacks, None),
             owners,
+            hidden,
         }
     }
     /// Each layer's id and source, lowest first.
@@ -441,6 +460,47 @@ impl DataPacks {
             .map(|(&index, resource)| (self.layers[index].0.as_str(), resource))
             .collect()
     }
+    /// The tag file `id` that clears the prepared copy down to the built-in convention entries,
+    /// which sit below every pack.
+    fn built_in_tag(id: &Identifier) -> crate::resource_source::Resource {
+        let path = id.path();
+        let name = path.strip_prefix("tags/").unwrap_or(path);
+        let name = name.strip_suffix(".json").unwrap_or(name);
+        let entries = name.match_indices('/').find_map(|(at, _)| {
+            let tag = format!("{}:{}", id.namespace(), &name[at + 1..]);
+            sunrise_world::tag_layers::convention::json_entries(&name[..at])
+                .iter()
+                .find(|(id, _)| *id == tag)
+        });
+        let mut file = entries.map_or_else(
+            || serde_json::json!({ "values": [] }),
+            |(_, json)| {
+                serde_json::from_str(json).expect("built-in convention tag JSON must parse")
+            },
+        );
+        file["replace"] = true.into();
+        crate::resource_source::Resource::bytes(file.to_string().into_bytes())
+    }
+
+    /// Table loaders already start with prepared vanilla data. Drop shadowed
+    /// files, but replay a conflicting tag stack in full, clearing that
+    /// prepared copy first so a lower replace cannot erase vanilla entries.
+    /// A tag that hides vanilla's by a `filter` clears the prepared copy too.
+    fn table_stack(&self, id: &Identifier) -> Vec<(&str, crate::resource_source::Resource)> {
+        let mut stack = self.stack(id);
+        let vanilla = stack.iter().position(|(layer, _)| *layer == VANILLA);
+        let clear = match vanilla {
+            Some(index) => index > 0,
+            None => !self.hidden.is_empty() && self.hidden.contains(&Self::name(id)),
+        };
+        if clear && id.path().starts_with("tags/") {
+            stack.insert(0, (VANILLA, Self::built_in_tag(id)));
+        } else if let Some(index) = vanilla {
+            stack.drain(..=index);
+        }
+        stack
+    }
+
     /// `ResourceManager.listResources`: the ids `<namespace>:<folder>/<path><suffix>` of every
     /// namespace, in `Identifier` order. A path no identifier can spell is reported and ignored.
     pub fn list(&self, folder: &str, suffix: &str) -> Vec<Identifier> {
@@ -518,80 +578,103 @@ pub fn discover(world: &Path) -> Vec<DataPack> {
     discover_folder(&world.join("datapacks"))
 }
 /// `FolderRepositorySource.loadPacks`: packs in Create World's temporary
-/// folder or a world's data-pack directory, with required folder metadata.
+/// folder or a world's data-pack directory, with required folder metadata. What cannot be read
+/// is logged: a caller that saves the selection needs [`discover_folder_with`].
 pub fn discover_folder(dir: &Path) -> Vec<DataPack> {
     discover_folder_with(dir, &crate::pack_meta::DirectoryValidator::game())
+        .unwrap_or_else(IncompleteDiscovery::warn_and_take_packs)
 }
 /// [`discover_folder`] under an explicit `allowed_symlinks.txt` validator.
 pub fn discover_folder_with(
     dir: &Path,
     validator: &crate::pack_meta::DirectoryValidator,
-) -> Vec<DataPack> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
+) -> Result<Vec<DataPack>, IncompleteDiscovery> {
+    let mut errors = Vec::new();
     let mut packs = Vec::new();
-    for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        // `PackDetector.detectPackResources`: a link, or a pack holding one, is
-        // not a pack unless the validator allows the target; the id stays the
-        // entry's name while the contents come from the target.
-        let path = match crate::pack_meta::detected_pack_path(&e.path(), validator) {
-            Ok(Some(path)) => path,
-            Ok(None) => continue,
-            Err(err) => {
-                log::warn!(
-                    "Failed to read properties of '{}', ignoring: {err}",
-                    e.path().display()
-                );
-                continue;
-            }
-        };
-        if path.is_dir()
-            && let Some(meta) = folder_metadata(&path)
-        {
-            packs.push(
-                DataPack::from_source(format!("file/{name}"), ResourceSource::directory(path))
-                    .with_filter(filter_of(&meta)),
-            );
-        } else if path
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().ends_with(".zip"))
-            && let Ok(z) = Zip::open(&path)
-            && z.contains("pack.mcmeta")
-        {
-            let filter = match z.read("pack.mcmeta").and_then(|bytes| {
-                crate::pack_meta::first_json(&bytes).map_err(std::io::Error::other)
-            }) {
-                Ok(meta) => {
-                    if !has_description(&meta, &name) || !accepted_overlays(&meta, &name) {
-                        continue;
-                    }
-                    filter_of(&meta)
-                }
-                Err(error) => {
-                    log::error!("Failed to read the metadata of data pack {name}: {error}");
-                    continue;
-                }
-            };
-            packs.push(
-                DataPack::from_source(format!("file/{name}"), ResourceSource::opened_archive(z))
-                    .with_filter(filter),
-            );
+    for entry in selection::entries(dir, &mut errors) {
+        match folder_pack(&entry, validator) {
+            Ok(pack) => packs.extend(pack),
+            Err(error) => errors.push(error),
         }
     }
     packs.sort_by(|a, b| compare_ids(&a.id, &b.id));
-    packs
+    selection::discovered(packs, errors)
+}
+/// The pack at `entry` of a pack folder; `None` when it is not one vanilla loads.
+fn folder_pack(
+    entry: &Path,
+    validator: &crate::pack_meta::DirectoryValidator,
+) -> Result<Option<DataPack>, PackSelectionError> {
+    let failed = |error| PackSelectionError::discover(entry, error);
+    let name = entry
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    // `PackDetector.detectPackResources`: a link, or a pack holding one, is
+    // not a pack unless the validator allows the target; the id stays the
+    // entry's name while the contents come from the target.
+    let Some(path) = crate::pack_meta::detected_pack_path(entry, validator).map_err(failed)? else {
+        return Ok(None);
+    };
+    let is_dir = match std::fs::metadata(&path) {
+        Ok(meta) => meta.is_dir(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failed(error)),
+    };
+    let (source, meta) = if is_dir {
+        let Some(meta) = folder_metadata(&path)? else {
+            return Ok(None);
+        };
+        (ResourceSource::directory(path), meta)
+    } else {
+        if !path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().ends_with(".zip"))
+        {
+            return Ok(None);
+        }
+        // Only the operating system's errors leave the pack unknown: vanilla drops a broken archive.
+        let unreadable = |error: io::Error| {
+            if error.raw_os_error().is_some() {
+                return Err(failed(error));
+            }
+            log::error!("Failed to read data pack {name}: {error}");
+            Ok(None)
+        };
+        let zip = match Zip::open(&path) {
+            Ok(zip) => zip,
+            Err(error) => return unreadable(error),
+        };
+        if !zip.contains("pack.mcmeta") {
+            return Ok(None);
+        }
+        let meta: serde_json::Value = match zip
+            .read("pack.mcmeta")
+            .and_then(|bytes| crate::pack_meta::first_json(&bytes).map_err(io::Error::other))
+        {
+            Ok(meta) => meta,
+            Err(error) => return unreadable(error),
+        };
+        if !has_description(&meta, &name) || !accepted_overlays(&meta, &name) {
+            return Ok(None);
+        }
+        (ResourceSource::opened_archive(zip), meta)
+    };
+    Ok(Some(
+        DataPack::from_source(format!("file/{name}"), source)
+            .with_filter(filter_of(&format!("file/{name}"), &meta)),
+    ))
 }
 /// The `pack.mcmeta` of a folder pack that `Pack.readPackMetadata` accepts: a pack section with a description and valid overlays.
-fn folder_metadata(path: &Path) -> Option<serde_json::Value> {
-    let meta = std::fs::read(path.join("pack.mcmeta"))
-        .ok()
-        .and_then(|bytes| crate::pack_meta::parse_meta(&bytes))?;
-    if !has_description(&meta, &path.display().to_string()) {
-        return None;
-    }
-    accepted_overlays(&meta, &path.display().to_string()).then_some(meta)
+fn folder_metadata(path: &Path) -> Result<Option<serde_json::Value>, PackSelectionError> {
+    let Some(meta) =
+        selection::read_metadata(path)?.and_then(|bytes| crate::pack_meta::parse_meta(&bytes))
+    else {
+        return Ok(None);
+    };
+    let pack = path.display().to_string();
+    Ok((has_description(&meta, &pack) && accepted_overlays(&meta, &pack)).then_some(meta))
 }
 /// `PackMetadataSection` needs a `pack` section whose `description` decodes as a component; a pack without one is logged and not loaded.
 fn has_description(meta: &serde_json::Value, pack: &str) -> bool {
@@ -615,16 +698,28 @@ fn accepted_overlays(meta: &serde_json::Value, pack: &str) -> bool {
 /// `pack.mcmeta`, a feature pack (`PackSource.FEATURE`). Off until a world
 /// selects them.
 pub fn feature_packs(resources: &Path) -> Vec<DataPack> {
-    let Ok(entries) = std::fs::read_dir(resources.join("data").join("minecraft").join("datapacks"))
-    else {
-        return Vec::new();
-    };
+    discover_feature_packs(resources).unwrap_or_else(IncompleteDiscovery::warn_and_take_packs)
+}
+/// The folder of `resources` holding the feature packs.
+fn feature_folder(resources: &Path) -> PathBuf {
+    resources.join("data").join("minecraft").join("datapacks")
+}
+/// [`feature_packs`], with what could not be read.
+fn discover_feature_packs(resources: &Path) -> Result<Vec<DataPack>, IncompleteDiscovery> {
+    let folder = feature_folder(resources);
+    let mut errors = Vec::new();
     let mut packs = Vec::new();
-    for e in entries.flatten() {
-        let path = e.path();
-        if path.join("pack.mcmeta").exists() {
+    for path in selection::entries(&folder, &mut errors) {
+        let metadata = selection::read_metadata(&path).unwrap_or_else(|error| {
+            errors.push(error);
+            None
+        });
+        if metadata.is_some() {
             let mut pack = DataPack::from_source(
-                e.file_name().to_string_lossy().into_owned(),
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
                 ResourceSource::directory(path),
             );
             let meta = pack.mcmeta();
@@ -636,7 +731,7 @@ pub fn feature_packs(resources: &Path) -> Vec<DataPack> {
                 );
                 continue;
             };
-            pack.filter = filter_of(&meta);
+            pack.filter = filter_of(&pack.id, &meta);
             let name = format!("dataPack.{}.name", pack.id);
             pack.selection = Some(crate::pack_meta::PackInfo {
                 id: pack.id.clone(),
@@ -662,20 +757,38 @@ pub fn feature_packs(resources: &Path) -> Vec<DataPack> {
         }
     }
     packs.sort_by(|a, b| compare_ids(&a.id, &b.id));
-    packs
+    selection::discovered(packs, errors)
 }
 /// The packs of `<world>/datapacks` plus the resources root's feature packs:
 /// the world's whole repository, as `PackRepository.reload` sees it.
-pub fn discover_with_features(world_root: &Path, resources: &Path) -> Vec<DataPack> {
+pub fn discover_with_features(
+    world_root: &Path,
+    resources: &Path,
+) -> Result<Vec<DataPack>, IncompleteDiscovery> {
     discover_folder_with_features(&world_root.join("datapacks"), resources)
 }
 /// [`discover_with_features`] over a pack folder itself: Create World's `mcworld-` folder holds
 /// its packs directly, as its Data Packs screen lists them.
-pub fn discover_folder_with_features(dir: &Path, resources: &Path) -> Vec<DataPack> {
-    let mut packs = discover_folder(dir);
-    packs.extend(feature_packs(resources));
+pub fn discover_folder_with_features(
+    dir: &Path,
+    resources: &Path,
+) -> Result<Vec<DataPack>, IncompleteDiscovery> {
+    let mut packs = Vec::new();
+    let mut errors = Vec::new();
+    for found in [
+        discover_folder_with(dir, &crate::pack_meta::DirectoryValidator::game()),
+        discover_feature_packs(resources),
+    ] {
+        match found {
+            Ok(found) => packs.extend(found),
+            Err(incomplete) => {
+                packs.extend(incomplete.packs);
+                errors.extend(incomplete.errors);
+            }
+        }
+    }
     packs.sort_by(|a, b| compare_ids(&a.id, &b.id));
-    packs
+    selection::discovered(packs, errors)
 }
 
 /// Built-in and contributed feature packs offered as world experiments.
@@ -868,10 +981,8 @@ pub fn for_recreate(world: &Path) -> (Option<PathBuf>, Vec<String>) {
     // `enabled_features`, and the flag-aware load re-adds the feature packs
     // it asks for (`for_recreate`'s selection only seeds the new world's
     // `datapacks.json`).
-    let mut selected = enabled_ids(world, &packs, &[]);
-    if !vanilla_disabled(world) {
-        selected.insert(0, "vanilla".into());
-    }
+    let saved = SavedSelection::read_or_warn(world);
+    let selected = select_enabled(&saved, &packs, &[], saved.vanilla_disabled());
     if packs.is_empty() {
         return (None, selected);
     }
@@ -884,15 +995,6 @@ pub fn for_recreate(world: &Path) -> (Option<PathBuf>, Vec<String>) {
         }
     });
     (dir, selected)
-}
-/// Whether the world's `datapacks.json` lists the built-in `vanilla` pack as
-/// disabled (`DataPackConfig` keeps it in `Disabled`).
-pub fn vanilla_disabled(world: &Path) -> bool {
-    std::fs::read(world.join("datapacks.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| v["disabled"].as_array().cloned())
-        .is_some_and(|a| a.iter().any(|id| id.as_str() == Some("vanilla")))
 }
 /// A file, or a folder and everything in it.
 fn copy(from: &Path, to: &Path) -> Result<(), String> {
@@ -1155,6 +1257,7 @@ fn content_id(file: &str) -> Option<String> {
         | "test_environment"
         | "test_instance"
         | "slot_source"
+        | "trial_spawner"
         | "world_clock" => kind,
         "worldgen" => {
             return ["worldgen/biome", "worldgen/structure"]
@@ -1217,7 +1320,7 @@ pub fn registry_files(
     kinds.dedup();
     let mut sources: BTreeMap<String, _> = BTreeMap::new(); // LOOKUP
     for pack in packs {
-        if !pack.filter.is_empty() {
+        if pack.filter.is_some() {
             // ORDER-FREE: retain by file, order-free
             sources.retain(|file, _| {
                 let (namespace, path) = file
@@ -1315,6 +1418,7 @@ impl DataStore {
             "test_environment",
             "test_instance",
             "trade_set",
+            "trial_spawner",
             "trim_material",
             "trim_pattern",
             "villager_trade",
@@ -1345,6 +1449,12 @@ impl DataStore {
                 }
             }
         }
+        // ORDER-FREE: sorted keys
+        for name in &data.hidden {
+            if let Some(id) = content_id(name) {
+                s.files.entry(id).or_default();
+            }
+        }
         // `tags` walks the whole tags tree, so a name can be listed by more than one kind:
         // handle every name once.
         let listed: std::collections::BTreeSet<Identifier> = // LOOKUP
@@ -1352,22 +1462,27 @@ impl DataStore {
         // ORDER-FREE: sorted keys
         for name in listed {
             let f = format!("data/{}/{}", name.namespace(), name.path());
-            for (layer, resource) in data.stack(&name) {
-                let builtin = layer == "vanilla";
-                // Preserve JSON stacks independently of the command views
-                // below. World-table readers evaluate the winning resource's
-                // conditions using their captured server inventory.
-                if !builtin && let Some(id) = content_id(&f) {
+            if let Some(id) = content_id(&f) {
+                for (layer, resource) in data.table_stack(&name) {
                     match resource.read() {
                         Ok(bytes) => {
                             s.file_errors.remove(&id);
-                            s.files.entry(id).or_default().push(bytes);
+                            s.files.entry(id.clone()).or_default().push(bytes);
                         }
                         Err(error) => {
-                            s.file_errors.insert(id, format!("{layer}: {error}"));
+                            s.file_errors
+                                .insert(id.clone(), format!("{layer}: {error}"));
                         }
                     }
                 }
+            }
+            if !["function/", "tags/function/", "tags/slot_source/"]
+                .iter()
+                .any(|prefix| name.path().starts_with(prefix))
+            {
+                continue;
+            }
+            for (_, resource) in data.stack(&name) {
                 if let Some(id) = resource_id(&f, "function", ".mcfunction")
                     && let Some(bytes) = resource.read().ok()
                 {
@@ -1589,32 +1704,52 @@ fn features_enabled(pack: &DataPack, enabled_features: &[String]) -> bool {
 /// (`MinecraftServer.configurePackRepository`), and a feature pack whose
 /// features the world enables is forced on however the world's selection
 /// feels about it (`MinecraftServer.enableForcedFeaturePacks`).
+///
+/// The built-in `vanilla` is left out. A selection that cannot be read is logged and counts as
+/// none: a caller that saves the selection reads it with [`SavedSelection::read`] and calls
+/// [`select_enabled`].
 pub fn enabled_ids(world: &Path, packs: &[DataPack], enabled_features: &[String]) -> Vec<String> {
-    let saved: Option<serde_json::Value> = std::fs::read(world.join("datapacks.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok());
-    let list = |key: &str| -> Vec<String> {
-        saved
-            .as_ref()
-            .and_then(|v| v[key].as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|s| s.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let disabled = list("disabled");
-    let mut enabled: Vec<String> = list("enabled")
-        .into_iter()
-        .filter(|id| packs.iter().any(|p| &p.id == id))
+    select_enabled(
+        &SavedSelection::read_or_warn(world),
+        packs,
+        enabled_features,
+        true,
+    )
+}
+
+/// The full repository order of the selection `saved`, lowest priority first, with the built-in
+/// `vanilla` at its saved place unless `vanilla_disabled`.
+pub fn select_enabled(
+    saved: &SavedSelection,
+    packs: &[DataPack],
+    enabled_features: &[String],
+    vanilla_disabled: bool,
+) -> Vec<String> {
+    let disabled = &saved.disabled;
+    let mut seen = FxHashSet::default(); // LOOKUP
+    let mut enabled: Vec<String> = saved
+        .enabled
+        .iter()
+        .filter(|id| seen.insert(id.as_str()))
+        .filter(|id| {
+            if *id == "vanilla" {
+                !vanilla_disabled
+            } else {
+                packs.iter().any(|p| &p.id == *id)
+            }
+        })
         .filter(|id| {
             packs
                 .iter()
-                .find(|p| &p.id == id)
+                .find(|p| &p.id == *id)
                 .is_none_or(|p| features_enabled(p, enabled_features))
         })
+        .cloned()
         .collect();
+    // Older saves recorded vanilla only when disabled.
+    if !vanilla_disabled && !enabled.iter().any(|id| id == "vanilla") {
+        enabled.insert(0, "vanilla".into());
+    }
     for p in packs {
         // A pack nobody mentions comes on (`PackRepository.reload` selects
         // every new pack), but a feature pack stays off until the world
@@ -1627,6 +1762,20 @@ pub fn enabled_ids(world: &Path, packs: &[DataPack], enabled_features: &[String]
             enabled.push(p.id.clone());
         }
     }
+    force_feature_packs(packs, enabled_features, &mut enabled);
+    selected_ids(packs.iter(), &enabled)
+}
+
+/// Safe mode's selection beside `vanilla`: the feature packs the world's flags force on and the
+/// packs that cannot be turned off. What the world's own settings say is not asked.
+pub fn safe_mode_selection(packs: &[DataPack], enabled_features: &[String]) -> Vec<String> {
+    let mut enabled = Vec::new();
+    force_feature_packs(packs, enabled_features, &mut enabled);
+    selected_ids(packs.iter(), &enabled)
+}
+
+/// Adds the feature packs whose flags the world has on.
+fn force_feature_packs(packs: &[DataPack], enabled_features: &[String], enabled: &mut Vec<String>) {
     for p in packs {
         if p.is_feature()
             && !p.features().is_empty()
@@ -1636,7 +1785,6 @@ pub fn enabled_ids(world: &Path, packs: &[DataPack], enabled_features: &[String]
             enabled.push(p.id.clone());
         }
     }
-    selected_ids(packs.iter(), &enabled)
 }
 
 /// Rebuild a data-pack selection, preserving its order and inserting required packs.
@@ -1653,6 +1801,9 @@ pub fn selected_ids<'a>(
                 crate::pack_meta::PackInfo::selectable,
             )
         })
+        .chain(std::iter::once(crate::pack_meta::Selectable::optional(
+            "vanilla", true,
+        )))
         .collect();
     crate::pack_meta::SelectionModel::new(available, selected)
         .selected
@@ -1722,10 +1873,7 @@ pub fn worldgen_overrides_over(
         for id in data.list(folder, "") {
             let file = DataPacks::name(&id);
             // `getResourceStack`: every copy, lowest layer first, so tags merge in layer order.
-            for (layer, resource) in data.stack(&id) {
-                if layer == "vanilla" {
-                    continue;
-                }
+            for (layer, resource) in data.table_stack(&id) {
                 if let Some(template) = overrides::template_id(&file) {
                     out.set_template(template, resource);
                     continue;
@@ -1810,7 +1958,7 @@ mod tests {
             {"namespace": "^test$", "path": "^function/[xz][.]mcfunction$"},
         ]}});
         let high = memory_pack("high", &[("data/test/function/x.mcfunction", "high x")])
-            .with_filter(filter_of(&meta));
+            .with_filter(filter_of("test", &meta));
         let data = DataPacks::new(&[&low, &high]);
         assert_eq!(
             texts(&data, &function("x")),
@@ -1832,6 +1980,76 @@ mod tests {
             listed,
             ["test:function/x.mcfunction", "test:function/y.mcfunction"]
         );
+    }
+
+    #[test]
+    fn vanilla_in_the_middle_shadows_lower_files_and_merges_tags_in_order() {
+        let recipe = "data/test/recipe/x.json";
+        let tag = "data/test/tags/item/x.json";
+        let function = "data/test/function/x.mcfunction";
+        let low = memory_pack(
+            "file/a",
+            &[
+                (recipe, "low"),
+                (tag, r#"{"replace":true,"values":["test:a"]}"#),
+                (function, "say low"),
+            ],
+        );
+        let vanilla = memory_pack(
+            "vanilla",
+            &[
+                (recipe, "base"),
+                (tag, r#"{"values":["test:base"]}"#),
+                (function, "say base"),
+            ],
+        );
+        let high = memory_pack("file/b", &[(recipe, "high")]);
+        let data = DataPacks::new(&[&low, &vanilla]);
+        let store = DataStore::load(&data);
+        assert!(!store.files.contains_key("recipe/test:x"));
+        assert_eq!(
+            store.functions["test:x"].lines,
+            [FunctionLine::Command("say base".into())]
+        );
+        let tags = &store.files["tags/test:item/x"];
+        assert_eq!(tags.len(), 3);
+        assert_eq!(tags[2], br#"{"values":["test:base"]}"#);
+        let store = DataStore::load(&DataPacks::new(&[&low, &vanilla, &high]));
+        assert_eq!(store.files["recipe/test:x"], [b"high".to_vec()]);
+    }
+
+    #[test]
+    fn a_pack_below_vanilla_keeps_the_built_in_convention_entries() {
+        let tag = "data/c/tags/worldgen/biome/is_aquatic_icy.json";
+        let low = memory_pack("file/a", &[(tag, r#"{"values":["test:a"]}"#)]);
+        let vanilla = memory_pack("vanilla", &[(tag, r#"{"values":["test:base"]}"#)]);
+        let store = DataStore::load(&DataPacks::new(&[&low, &vanilla]));
+        let first: serde_json::Value =
+            serde_json::from_slice(&store.files["tags/c:worldgen/biome/is_aquatic_icy"][0])
+                .unwrap();
+        assert_eq!(first["replace"], true);
+        let values = first["values"].as_array().unwrap();
+        assert!(values.contains(&"minecraft:frozen_ocean".into()), "{first}");
+    }
+
+    #[test]
+    fn saved_selection_prunes_missing_ids_without_moving_vanilla() {
+        let root = tempfile::tempdir().unwrap();
+        let packs = [memory_pack("file/a", &[]), memory_pack("file/b", &[])];
+        let settings = root.path().join("datapacks.json");
+        let select = |vanilla_disabled| {
+            let saved = SavedSelection::read(root.path()).unwrap();
+            select_enabled(&saved, &packs, &[], vanilla_disabled)
+        };
+        fs::write(
+            &settings,
+            r#"{"enabled":["file/b","file/gone","vanilla","file/a","vanilla"]}"#,
+        )
+        .unwrap();
+        assert_eq!(select(false), ["file/b", "vanilla", "file/a"]);
+        fs::write(&settings, r#"{"enabled":["file/b","file/a"]}"#).unwrap();
+        assert_eq!(select(false), ["vanilla", "file/b", "file/a"]);
+        assert_eq!(select(true), ["file/b", "file/a"]);
     }
 
     #[test]
@@ -1961,8 +2179,12 @@ mod tests {
                 Resource::bytes(b"mod pack".to_vec()),
             ),
             (
-                "data/demo/test.txt".into(),
+                "data/demo/other.txt".into(),
                 Resource::bytes(b"unfiltered".to_vec()),
+            ),
+            (
+                "data/demo/test.txt".into(),
+                Resource::bytes(b"by two entries".to_vec()),
             ),
         ]));
         let vanilla = ResourceSource::indexed(BTreeMap::from([(
@@ -1988,6 +2210,7 @@ mod tests {
             for (id, expected) in [
                 ("demo:value/hidden.json", "lower world pack"),
                 ("demo:value/mod.json", "mod pack"),
+                ("demo:test.txt", "by two entries"),
                 ("minecraft:test.txt", "vanilla pack"),
             ] {
                 assert_eq!(read(&[low], id).as_deref(), Some(expected));
@@ -1998,7 +2221,7 @@ mod tests {
                 Some("higher world pack")
             );
             assert_eq!(
-                read(&[high, low], "demo:test.txt").as_deref(),
+                read(&[high, low], "demo:other.txt").as_deref(),
                 Some("unfiltered")
             );
         };
@@ -2069,6 +2292,13 @@ mod tests {
     }
 
     #[test]
+    fn a_packs_trial_spawner_settings_are_content() {
+        assert_eq!(
+            super::content_id("data/pack/trial_spawner/deep/husks.json").as_deref(),
+            Some("trial_spawner/pack:deep/husks")
+        );
+    }
+    #[test]
     fn a_pack_level_outside_the_worlds_folder_is_not_a_level() {
         let dir = std::env::temp_dir().join(format!("sunrise-pack-ids-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2098,6 +2328,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The tables start with the root's files: the names a filter hides reach them as ids without a
+    /// file, unless vanilla lies above the filter or another pack gives the file back.
+    #[test]
+    fn a_filter_above_vanilla_hides_the_roots_own_files() {
+        let predicate = ("data/minecraft/predicate/a.json", "{}");
+        let tag = ("data/minecraft/tags/item/t.json", r#"{"values":["stone"]}"#);
+        let vanilla = memory_pack("vanilla", &[predicate, tag]);
+        let meta = serde_json::json!({"filter": {"block": [
+            {"namespace": "minecraft", "path": "predicate/a|tags/item/t"}
+        ]}});
+        let filter = memory_pack("filter", &[]).with_filter(filter_of("test", &meta));
+        let back = memory_pack("back", &[predicate, tag]);
+        let files = |layers: &[&DataPack]| DataStore::load(&DataPacks::new(layers)).files;
+        let ids = ["predicate/minecraft:a", "tags/minecraft:item/t"];
+
+        let hidden = files(&[&vanilla, &filter]);
+        for id in ids {
+            assert_eq!(hidden.get(id), Some(&Vec::new()), "{id}");
+        }
+        let list: Vec<_> = hidden.into_iter().collect(); // ORDER-FREE: read by name
+        let overlay = sunrise_world::loot::PackOverlay::new(&list);
+        assert_eq!(overlay.kind("predicate").count(), 0);
+        assert_eq!(
+            overlay.hidden("predicate").collect::<Vec<_>>(),
+            ["minecraft:a"]
+        );
+        assert_eq!(overlay.tag_kind("item").count(), 0);
+        assert_eq!(
+            overlay.hidden_tags("item").collect::<Vec<_>>(),
+            ["minecraft:t"]
+        );
+
+        assert!(files(&[&filter, &vanilla]).is_empty());
+
+        let given = files(&[&vanilla, &filter, &back]);
+        assert_eq!(given[ids[0]], [predicate.1.as_bytes()]);
+        let cleared = br#"{"replace":true,"values":[]}"#.to_vec();
+        assert_eq!(given[ids[1]], [cleared, tag.1.as_bytes().to_vec()]);
+    }
+
     #[test]
     fn a_filter_hides_a_lower_packs_worldgen_file_from_the_generator() {
         let low = memory_pack(
@@ -2111,7 +2381,7 @@ mod tests {
         let meta = serde_json::json!({"filter": {"block": [
             {"namespace": "^test$", "path": "^(worldgen/noise|dimension)/hidden[.]json$"},
         ]}});
-        let high = memory_pack("high", &[]).with_filter(filter_of(&meta));
+        let high = memory_pack("high", &[]).with_filter(filter_of("test", &meta));
         let data = DataPacks::new(&[&low, &high]);
         let (o, warnings) = worldgen_overrides_over(
             &[],
@@ -2422,6 +2692,35 @@ mod tests {
         assert!(selection.position == crate::pack_meta::Position::Top);
         assert!(!selection.required && !selection.fixed);
         std::fs::remove_dir_all(resources).unwrap();
+    }
+
+    #[test]
+    fn safe_mode_keeps_vanilla_and_the_feature_packs_the_world_asks_for() {
+        let root = tempfile::tempdir().unwrap();
+        for (path, meta) in [
+            (
+                "resources/data/minecraft/datapacks/asked",
+                r#"{"pack":{"description":""},"features":{"enabled":["minecraft:trade_rebalance"]}}"#,
+            ),
+            (
+                "resources/data/minecraft/datapacks/other",
+                r#"{"pack":{"description":""},"features":{"enabled":["minecraft:minecart_improvements"]}}"#,
+            ),
+            ("world/datapacks/own", r#"{"pack":{"description":""}}"#),
+        ] {
+            let pack = root.path().join(path);
+            std::fs::create_dir_all(&pack).unwrap();
+            std::fs::write(pack.join("pack.mcmeta"), meta).unwrap();
+        }
+        let packs =
+            discover_with_features(&root.path().join("world"), &root.path().join("resources"))
+                .unwrap();
+        assert_eq!(packs.len(), 3);
+        assert!(safe_mode_selection(&packs, &[]).is_empty());
+        assert_eq!(
+            safe_mode_selection(&packs, &["minecraft:trade_rebalance".to_owned()]),
+            ["asked"]
+        );
     }
 
     #[test]
@@ -3082,6 +3381,40 @@ mod tests {
         );
         assert!(store.function_tags["demo:unknown"].is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_removed_pack_leaves_the_saved_disabled_list() {
+        let world = temp_folder().unwrap();
+        let add = |name: &str| {
+            let dir = world.join("datapacks").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("pack.mcmeta"),
+                r#"{"pack":{"description":"removed"}}"#,
+            )
+            .unwrap();
+        };
+        add("gone");
+        add("kept");
+        std::fs::write(
+            world.join("datapacks.json"),
+            r#"{"enabled":[],"disabled":["file/gone","file/kept"]}"#,
+        )
+        .unwrap();
+        std::fs::remove_dir_all(world.join("datapacks").join("gone")).unwrap();
+        let packs = discover(&world);
+        let enabled = enabled_ids(&world, &packs, &[]);
+        let mut saved = SavedSelection::read(&world).unwrap();
+        saved.prune_missing(&packs, &world, &world, &[]);
+        let saved = saved.merged(packs.iter().map(|p| p.id.as_str()), &enabled, false);
+        assert_eq!(saved.disabled, ["file/kept"]);
+        assert!(saved.enabled.is_empty());
+        std::fs::write(world.join("datapacks.json"), saved.to_json()).unwrap();
+        add("gone");
+        let selected = enabled_ids(&world, &discover(&world), &[]);
+        std::fs::remove_dir_all(world).unwrap();
+        assert_eq!(selected, ["file/gone"]);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! every case (a dispenser or dropper with items, blocks and target entities
 //! around it) through `dispense_from` on a fresh headless world and prints what
 //! changed in the format of `VanillaDispenserOracle`.
-use super::dispenser::{Slot, body_equipment_species, mob_set_slot, mob_slot_item};
+use super::dispenser::{Slot, mob_set_slot, mob_slot_item};
 use serde_json::Value;
 use std::{cell::RefCell, fmt::Write as _, io::Write as _, sync::Arc};
 use sunrise_command::args::GameMode;
@@ -367,7 +367,6 @@ impl crate::game::ServerGame<'_> {
                 .is_some_and(|v| v == "true");
             if let Some(BlockEntity::Crafter(c)) = lp.common.lv.world.block_entities.get_mut(&p) {
                 c.triggered = i32::from(triggered);
-                c.state_triggered = Some(triggered);
             }
         }
         for d in case["disabled"].as_array().into_iter().flatten() {
@@ -1033,7 +1032,7 @@ impl crate::game::ServerGame<'_> {
         // Reload the stack just as a player inventory does between sessions.
         let saved = sunrise_items::item_nbt::item_to_nbt(&stack, self.common.res.items());
         lp.common.pl.inventory[lp.common.pl.selected] =
-            sunrise_items::item_nbt::item_from_nbt(&saved);
+            sunrise_items::item_nbt::item_from_nbt_as_written(&saved);
         let (creative, mode) = (lp.common.pl.creative, lp.common.pl.mode);
         lp.common.pl.creative = op["creative"].as_bool().unwrap_or(false);
         lp.common.pl.mode = if lp.common.pl.creative {
@@ -1335,7 +1334,6 @@ impl crate::game::ServerGame<'_> {
                         items: [stack],
                         ticks: 0,
                         playing: false,
-                        loaded_clock: false,
                     }),
                 );
             }
@@ -1641,7 +1639,7 @@ impl crate::game::ServerGame<'_> {
         if flag("baby") && ageable {
             mob.extra.age = -24000;
         }
-        let tamable = body_equipment_species(s)
+        let tamable = sunrise_sim::mobs::drops::body_slot_species(s)
             || matches!(s, Species::Cat | Species::Parrot | Species::Ocelot);
         if flag("tame") && tamable {
             mob.extra.tame = true;

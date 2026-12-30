@@ -132,6 +132,7 @@ fn load_inputs_are_vanilla_common(root: &Path, load_role: mods::LoadRole) -> boo
         return false;
     }
     if !mod_api::__private::attribute_declarations().is_empty()
+        || !mod_api::__private::creative_tab_declarations().is_empty()
         || !mod_api::__private::attribute_bounds_widenings().is_empty()
         || !mod_api::__private::entity_attribute_declarations().is_empty()
         || !mod_api::__private::entity_attribute_modifications().is_empty()
@@ -367,6 +368,7 @@ pub fn hydrate_common_hit(
             registry,
             properties: cached.pack.assets.properties.clone(),
             material_states: cached.pack.assets.material_states,
+            block_tags: cached.pack.assets.block_tags.clone(),
             blocks_fluid_flow: cached.pack.assets.blocks_fluid_flow.clone(),
         });
         let old = &cached.pack.chunk_context;

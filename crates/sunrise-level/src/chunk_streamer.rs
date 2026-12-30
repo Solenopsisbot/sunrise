@@ -532,6 +532,12 @@ pub enum SaveStep {
     Protos(Vec<ProtoSave>),
 }
 
+enum SaveMail<O> {
+    Applied,
+    Defer(Mail<O>),
+    Full(Chunk),
+}
+
 /// Planning work retained while the caller submits a deferred full-chunk save.
 pub struct ChunkPlanResume<O = NoOutput> {
     sweep: bool,
@@ -720,7 +726,7 @@ pub struct ChunkState {
 pub struct ChunkStreamer<A: AuxiliaryJobs = NoAuxiliary> {
     state: ChunkState,
     shared: Arc<Shared<A::Payload, A::Output>>,
-    /// Results received while `save` waited, for the next `update`.
+    /// Results received while `save` or `update_light` ran, for the next `update` or save.
     deferred: Vec<Mail<A::Output>>,
     /// This streamer's place in the shared pool (`sunrise_threads::jobs`);
     /// dropping it waits for its running jobs and must remain the last field.
@@ -1363,8 +1369,9 @@ impl ChunkState {
             crate::spans::raw_flight_guard("load_block_entities")
         };
         let mut inserted = 0;
-        for (pos, entity) in writes.block_entities {
+        for (pos, mut entity) in writes.block_entities {
             if world.chunks.contains_key(&(pos.0 >> 4, pos.2 >> 4)) {
+                entity.settle_stacks(&world.item_catalog);
                 world.block_entities.insert(pos, entity);
                 inserted += usize::from(load.is_some());
             }
@@ -3340,6 +3347,71 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
             }
         }
     }
+    fn save_waiting(&self) -> bool {
+        let aborted = self.is_aborted();
+        (self.state.saving > 0)
+            || (!aborted
+                && (self.state.decorating > 0
+                    || !self.state.finishing.is_empty()
+                    || !self.state.viewing.is_empty()))
+    }
+    fn apply_save_mail(&mut self, world: &mut World, mail: Mail<A::Output>) -> SaveMail<A::Output> {
+        match mail {
+            // `abort_generation` already cleared the counts and sets these results would settle.
+            Mail::Chunk(done) if self.is_aborted() && !matches!(done, Done::Saved(_)) => {
+                SaveMail::Applied
+            }
+            Mail::Chunk(Done::Decorated(x, z, region, finals, writes)) => {
+                self.state
+                    .receive_decorated(x, z, *region, finals, writes, world);
+                SaveMail::Applied
+            }
+            Mail::Chunk(Done::Generated(chunk)) => {
+                if let Some(chunk) = self.state.receive_generated(chunk, world) {
+                    SaveMail::Full(chunk)
+                } else {
+                    SaveMail::Applied
+                }
+            }
+            Mail::Chunk(Done::Saved(protos)) => {
+                self.state.receive_saved(protos);
+                SaveMail::Applied
+            }
+            Mail::Chunk(Done::LightView(x, z, proto, view)) => {
+                self.state.receive_light_view(x, z, proto, view);
+                SaveMail::Applied
+            }
+            other => SaveMail::Defer(other),
+        }
+    }
+    fn drain_deferred_for_save(
+        &mut self,
+        world: &mut World,
+        mut can_continue: impl FnMut(&Self) -> bool,
+    ) -> Option<Chunk> {
+        if self.deferred.is_empty() || !can_continue(self) {
+            return None;
+        }
+        let mut deferred = std::mem::take(&mut self.deferred).into_iter();
+        let mut kept = Vec::new();
+        while can_continue(self) {
+            let Some(mail) = deferred.next() else {
+                break;
+            };
+            match self.apply_save_mail(world, mail) {
+                SaveMail::Applied => {}
+                SaveMail::Defer(other) => kept.push(other),
+                SaveMail::Full(chunk) => {
+                    kept.extend(deferred);
+                    self.deferred = kept;
+                    return Some(chunk);
+                }
+            }
+        }
+        kept.extend(deferred);
+        self.deferred = kept;
+        None
+    }
     /// Check out the proto saves, yielding for late full saves first.
     pub fn prepare_save(
         &mut self,
@@ -3351,28 +3423,17 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
             let written: Vec<(i32, i32)> = self.state.written.drain().collect();
             return SaveStep::Protos(self.state.checkout_protos(written));
         }
-        let aborted = self.is_aborted();
-        while (self.state.saving > 0)
-            || (!aborted
-                && (self.state.decorating > 0
-                    || !self.state.finishing.is_empty()
-                    || !self.state.viewing.is_empty()))
-        {
+        if let Some(chunk) = self.drain_deferred_for_save(world, Self::save_waiting) {
+            return SaveStep::Full(chunk);
+        }
+        while self.save_waiting() {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             match self.shared.done.recv_timeout(left) {
-                Some(Mail::Chunk(Done::Decorated(x, z, region, finals, writes))) => self
-                    .state
-                    .receive_decorated(x, z, *region, finals, writes, world),
-                Some(Mail::Chunk(Done::Generated(chunk))) => {
-                    if let Some(chunk) = self.state.receive_generated(chunk, world) {
-                        return SaveStep::Full(chunk);
-                    }
-                }
-                Some(Mail::Chunk(Done::Saved(protos))) => self.state.receive_saved(protos),
-                Some(Mail::Chunk(Done::LightView(x, z, proto, view))) => {
-                    self.state.receive_light_view(x, z, proto, view)
-                }
-                Some(other) => self.deferred.push(other),
+                Some(mail) => match self.apply_save_mail(world, mail) {
+                    SaveMail::Applied => {}
+                    SaveMail::Defer(other) => self.deferred.push(other),
+                    SaveMail::Full(chunk) => return SaveStep::Full(chunk),
+                },
                 None => {
                     log::warn!("Sunrise: chunk generation did not finish before saving");
                     break;
@@ -3416,36 +3477,20 @@ impl<A: AuxiliaryJobs> ChunkStreamer<A> {
         deadline: std::time::Instant,
         mut now: impl FnMut() -> std::time::Instant,
     ) -> SaveStep {
+        if let Some(chunk) = self.drain_deferred_for_save(world, |_| now() < deadline) {
+            return SaveStep::Full(chunk);
+        }
         while now() < deadline {
             let Some(done) = self.shared.done.try_recv() else {
                 break;
             };
-            match done {
-                Mail::Chunk(Done::Decorated(x, z, region, finals, writes)) => self
-                    .state
-                    .receive_decorated(x, z, *region, finals, writes, world),
-                Mail::Chunk(Done::Generated(chunk)) => {
-                    if let Some(chunk) = self.state.receive_generated(chunk, world) {
-                        return SaveStep::Full(chunk);
-                    }
-                }
-                Mail::Chunk(Done::Saved(protos)) => self.state.receive_saved(protos),
-                Mail::Chunk(Done::LightView(x, z, proto, view)) => {
-                    self.state.receive_light_view(x, z, proto, view)
-                }
-                other => self.deferred.push(other),
+            match self.apply_save_mail(world, done) {
+                SaveMail::Applied => {}
+                SaveMail::Defer(other) => self.deferred.push(other),
+                SaveMail::Full(chunk) => return SaveStep::Full(chunk),
             }
         }
-        if now() >= deadline {
-            return SaveStep::Pending;
-        }
-        let aborted = self.is_aborted();
-        if (self.state.saving > 0)
-            || (!aborted
-                && (self.state.decorating > 0
-                    || !self.state.finishing.is_empty()
-                    || !self.state.viewing.is_empty()))
-        {
+        if now() >= deadline || self.save_waiting() {
             return SaveStep::Pending;
         }
         let written: Vec<_> = self.state.written.drain().collect();
@@ -4079,6 +4124,11 @@ impl Ranges<'_> {
 impl<A: AuxiliaryJobs> Drop for ChunkStreamer<A> {
     fn drop(&mut self) {
         self.abort_generation();
+        for mail in std::mem::take(&mut self.deferred) {
+            if matches!(mail, Mail::Chunk(Done::Saved(_))) {
+                self.state.saving -= 1;
+            }
+        }
         // Saves in flight hold proto chunks nothing else would save.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while self.state.saving > 0 {
@@ -6216,6 +6266,295 @@ mod tests {
         assert!(ranges.in_range(15, 0, 0));
         assert!(ranges.in_range(16, 1, 1));
         assert!(!ranges.unloaded(15, 0, true));
+    }
+
+    fn inert_streamer() -> (World, ChunkStreamer) {
+        use sunrise_world::registry::BlockStateId;
+
+        struct InertSource;
+        impl Source for InertSource {
+            fn next(&self) -> Option<Rank> {
+                None
+            }
+            fn run(&self, _: usize) -> bool {
+                false
+            }
+        }
+        struct InertGenerator;
+        impl ChunkGenerator for InertGenerator {
+            type Worker = ();
+            fn worker(&self) {}
+            fn proto(&self, _: &mut (), _: i32, _: i32) -> Result<Proto, String> {
+                unreachable!()
+            }
+            fn finish(&self, _: Proto) -> Chunk {
+                unreachable!()
+            }
+        }
+
+        let saves: Arc<dyn Saves> = Arc::new(InertGenerator);
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(BinaryHeap::new()),
+            done: Mailbox::default(),
+            aborted: std::sync::atomic::AtomicBool::new(false),
+        });
+        let jobs = sunrise_threads::jobs::pool().register(Arc::new(InertSource));
+        let state = ChunkState {
+            spawn_height: 64,
+            non_air_sections: Arc::new(|_| None),
+            proto_bytes: Arc::new(|_| ([0; 6], [0; 16])),
+            caches: Arc::new(Vec::new),
+            workers: 1,
+            order: 0,
+            scan_age: 0,
+            scan_area: ((i32::MIN, i32::MIN), i32::MIN),
+            generating: Default::default(),
+            failed: Default::default(),
+            generation_scan: GenerationScan::default(),
+            protos: Default::default(),
+            light_views: Default::default(),
+            decorated: Default::default(),
+            proto_revision: next_proto_revision(),
+            dropped_new: Default::default(),
+            decorating: 0,
+            decorating_finals: FxHashSet::default(),
+            saving: 0,
+            viewing: Default::default(),
+            decoration_order: DecorationOrder::default(),
+            order_area: None,
+            decoration_order_dirty: false,
+            decoration_changed: false,
+            decoration_revision: 0,
+            decoration_basis: None,
+            queue_basis: Default::default(),
+            finishing: Default::default(),
+            decorates: true,
+            saves_beside_final: false,
+            lighting: Default::default(),
+            lit: Default::default(),
+            written: Default::default(),
+            saves,
+            light_scratch: Vec::new(),
+            gone_scratch: Vec::new(),
+            finalize_scratch: Vec::new(),
+            sequence: 0,
+            center: (0, 0),
+            radius: 0,
+            forced: FxHashSet::default(),
+            commanded: HashSet::new(),
+            ordered_commanded: BTreeSet::new(),
+            mod_tickets: ModTickets::default(),
+            paused: false,
+            sky_light: true,
+            biome_zoom: BiomeZoom::new(0),
+            light_tables: Arc::new(crate::light::tests::tables()),
+            light_log: Vec::new(),
+            light_edit_sequence: 0,
+            generated_total: 0,
+            remote: false,
+            relight_resent: false,
+            extra: Vec::new(),
+            unknown: Vec::new(),
+            recent_full: std::cell::Cell::new([None; 4]),
+            cover: None,
+            cover_current: false,
+            forced_cover: None,
+            band: None,
+            band_ranked: None,
+            async_requests: FxHashSet::default(),
+            async_request_cover: None,
+            dirty_visibility_on_load: false,
+        };
+        let streaming = ChunkStreamer {
+            state,
+            shared,
+            deferred: Vec::new(),
+            jobs,
+        };
+        (World::new(BlockStateId(0), 0), streaming)
+    }
+
+    #[test]
+    fn prepare_save_drains_deferred_results_from_update_light() {
+        let (mut world, mut streaming) = inert_streamer();
+        let region: [Proto; 9] = std::array::from_fn(|_| Box::new(()) as Proto);
+        let mut late = Chunk::empty(100, 0);
+        late.fresh = true;
+        let mut resident = Chunk::empty(0, 0);
+        resident.fresh = true;
+
+        streaming.state.decorating = 1;
+        streaming.state.finishing.extend([(100, 0), (0, 0)]);
+        streaming.state.saving = 1;
+        streaming
+            .shared
+            .done
+            .send(Mail::Chunk(Done::Proto(5, 5, Box::new(()), false, None)));
+        streaming.shared.done.send(Mail::Chunk(Done::Decorated(
+            0,
+            0,
+            Box::new(region),
+            Vec::new(),
+            FinalWrites::default(),
+        )));
+        streaming
+            .shared
+            .done
+            .send(Mail::Chunk(Done::Generated(late)));
+        streaming
+            .shared
+            .done
+            .send(Mail::Chunk(Done::Generated(resident)));
+        streaming
+            .shared
+            .done
+            .send(Mail::Chunk(Done::Saved(vec![((2, 2), Box::new(()))])));
+
+        // Parked dimension light updates drain the mailbox and defer non-light completions.
+        streaming.update_light(&mut world);
+        assert_eq!(streaming.deferred.len(), 5);
+
+        let timeout = Duration::from_millis(50);
+        let start = Instant::now();
+        let deadline = start + timeout;
+        let first = streaming.prepare_save(&mut world, true, deadline);
+        let first_elapsed = start.elapsed();
+        let second = streaming.prepare_save(&mut world, true, Instant::now() + timeout);
+        let saving_after = streaming.state.saving;
+        // Ensure Drop cannot block if assertions below fail.
+        streaming.state.saving = 0;
+
+        assert!(
+            first_elapsed < timeout,
+            "prepare_save stalled for {first_elapsed:?} instead of draining deferred results"
+        );
+        let SaveStep::Full(chunk) = first else {
+            panic!("expected deferred late Generated chunk to yield SaveStep::Full");
+        };
+        assert_eq!((chunk.x, chunk.z), (100, 0));
+        let SaveStep::Protos(protos) = second else {
+            panic!("expected SaveStep::Protos after draining deferred completions");
+        };
+        assert_eq!(protos.len(), 9, "decorated 3x3 protos checked out for save");
+        assert_eq!(streaming.state.decorating, 0);
+        assert_eq!(saving_after, 0);
+        assert!(streaming.state.finishing.is_empty());
+        assert!(world.chunks.contains_key(&(0, 0)));
+        assert_eq!(
+            streaming.deferred.len(),
+            1,
+            "unrelated Done::Proto stays deferred"
+        );
+    }
+
+    #[test]
+    fn prepare_poll_save_drains_deferred_results_from_update_light() {
+        let (mut world, mut streaming) = inert_streamer();
+        let region: [Proto; 9] = std::array::from_fn(|_| Box::new(()) as Proto);
+        let mut late_a = Chunk::empty(100, 0);
+        late_a.fresh = true;
+        let mut late_b = Chunk::empty(101, 0);
+        late_b.fresh = true;
+
+        streaming.state.decorating = 1;
+        streaming.state.finishing.extend([(100, 0), (101, 0)]);
+        streaming
+            .shared
+            .done
+            .send(Mail::Chunk(Done::Proto(5, 5, Box::new(()), false, None)));
+        streaming.shared.done.send(Mail::Chunk(Done::Decorated(
+            0,
+            0,
+            Box::new(region),
+            Vec::new(),
+            FinalWrites::default(),
+        )));
+        streaming
+            .shared
+            .done
+            .send(Mail::Chunk(Done::Generated(late_a)));
+        streaming
+            .shared
+            .done
+            .send(Mail::Chunk(Done::Generated(late_b)));
+
+        streaming.update_light(&mut world);
+        assert_eq!(streaming.deferred.len(), 4);
+
+        let before = Instant::now();
+        let poll_deadline = before + Duration::from_millis(2);
+        let SaveStep::Full(chunk_a) =
+            streaming.prepare_poll_save_with_clock(&mut world, poll_deadline, || before)
+        else {
+            panic!("expected first deferred late chunk to yield SaveStep::Full");
+        };
+        assert_eq!((chunk_a.x, chunk_a.z), (100, 0));
+
+        // Hitting the tick deadline preserves remaining deferred completions for the next tick.
+        assert!(matches!(
+            streaming.prepare_poll_save_with_clock(&mut world, poll_deadline, || poll_deadline),
+            SaveStep::Pending
+        ));
+
+        let next_deadline = poll_deadline + Duration::from_millis(2);
+        let SaveStep::Full(chunk_b) =
+            streaming.prepare_poll_save_with_clock(&mut world, next_deadline, || poll_deadline)
+        else {
+            panic!("expected second deferred late chunk to yield SaveStep::Full");
+        };
+        assert_eq!((chunk_b.x, chunk_b.z), (101, 0));
+
+        let SaveStep::Protos(protos) =
+            streaming.prepare_poll_save_with_clock(&mut world, next_deadline, || poll_deadline)
+        else {
+            panic!("expected SaveStep::Protos once deferred completions drained");
+        };
+        assert_eq!(protos.len(), 9);
+        assert_eq!(streaming.state.decorating, 0);
+        assert!(streaming.state.finishing.is_empty());
+        assert_eq!(
+            streaming.deferred.len(),
+            1,
+            "unrelated Done::Proto stays deferred"
+        );
+    }
+
+    #[test]
+    fn an_aborted_streamer_saves_without_applying_cancelled_generation() {
+        let (mut world, mut streaming) = inert_streamer();
+        let decorated = |x| {
+            let region: [Proto; 9] = std::array::from_fn(|_| Box::new(()) as Proto);
+            let writes = FinalWrites::default();
+            Mail::Chunk(Done::Decorated(x, 0, Box::new(region), Vec::new(), writes))
+        };
+        let mut late = Chunk::empty(100, 0);
+        late.fresh = true;
+        streaming.state.decorating = 2;
+        streaming.state.saving = 1;
+        streaming.deferred.push(decorated(0));
+        streaming.abort_generation();
+        for mail in [
+            decorated(8),
+            Mail::Chunk(Done::Generated(late)),
+            Mail::Chunk(Done::Saved(vec![((2, 2), Box::new(()))])),
+        ] {
+            streaming.shared.done.send(mail);
+        }
+
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let step = streaming.prepare_save(&mut world, true, deadline);
+        let saving_after = streaming.state.saving;
+        // Ensure Drop cannot block if assertions below fail.
+        streaming.state.saving = 0;
+
+        let SaveStep::Protos(protos) = step else {
+            panic!("a cancelled column must not be saved");
+        };
+        assert!(protos.is_empty());
+        assert_eq!(saving_after, 0);
+        assert_eq!(streaming.state.decorating, 0);
+        assert!(streaming.state.protos.contains_key(&(2, 2)));
+        assert!(streaming.state.decorated.is_empty());
     }
 }
 

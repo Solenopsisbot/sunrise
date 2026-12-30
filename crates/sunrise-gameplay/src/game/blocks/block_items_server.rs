@@ -1,6 +1,7 @@
 //! Server-owned block entity item helpers and placement tests.
 use crate::game::ServerGame;
 use sunrise_core::nbt::Tag;
+use sunrise_gameplay_common::hoppers::HopperState;
 #[allow(unused_imports)]
 use sunrise_items::{item_data, items::ItemStack};
 #[allow(unused_imports)]
@@ -18,7 +19,16 @@ impl ServerGame<'_> {
         entity: &BlockEntity,
         block: &str,
     ) -> Tag {
-        self.encode_live_block_entity(lp, key, entity, block, self.common.res.items())
+        let mut tag =
+            self.encode_live_block_entity(lp, key, entity, block, self.common.res.items());
+        // `HopperBlockEntity.saveAdditional`: the live cooldown, kept outside the model.
+        if block == "minecraft:hopper"
+            && let Tag::Compound(map) = &mut tag
+        {
+            let cooldown = self.hopper_cooldown(lp, key);
+            map.insert("TransferCooldown".into(), Tag::Int(cooldown));
+        }
+        tag
     }
 
     /// `ShulkerBoxBlock.playerWillDestroy`: a Creative player's filled box is
@@ -42,6 +52,7 @@ impl ServerGame<'_> {
         let mut stack = ItemStack::new(&self.common.res.facts().get(state).item, 1);
         let patch = block_entity_item::collected_components(&saved);
         (stack.damage, stack.extra) = item_data::decode_components(Some(&Tag::Compound(patch)));
+        stack.settle(self.common.res.items());
         self.spawn_item_own(lp, stack, pos.map(|v| f64::from(v) + 0.5), 10);
     }
 
@@ -141,9 +152,13 @@ impl ServerGame<'_> {
         let state = lp.common.lv.world.block(pos[0], pos[1], pos[2]);
         self.sculk_place_entity(lp, state);
         let was_auto = self.command_block_auto(lp, key);
-        if let Some(custom_data_loaded) = self.apply_placed_item_common(lp, pos, stack, game_master)
+        if let Some((placed, custom_data_loaded)) =
+            self.apply_placed_item_common(lp, pos, stack, game_master)
         {
             if custom_data_loaded {
+                if self.data_block_name(&lp.common, pos) == "minecraft:hopper" {
+                    lp.lv.hoppers.insert(key, HopperState::load(&placed));
+                }
                 self.notify_block_entity_load_additional(lp, key);
                 // `CommandBlockEntity.loadAdditional` ends in `setAutomatic`: data that
                 // turns the block automatic schedules its first tick, as `/setblock` does.
@@ -157,6 +172,16 @@ impl ServerGame<'_> {
 #[cfg(test)]
 #[path = "command_block_placement_tests.rs"]
 mod command_block_placement_tests;
+
+#[cfg(test)]
+#[path = "container_kept_fields_tests.rs"]
+mod container_kept_fields_tests;
+#[cfg(test)]
+#[path = "container_lock_tests.rs"]
+mod container_lock_tests;
+#[cfg(test)]
+#[path = "locked_container_pick_tests.rs"]
+mod locked_container_pick_tests;
 
 use sunrise_gameplay_common::game::side_ops::presentation::PresentationSideGameExt as _;
 

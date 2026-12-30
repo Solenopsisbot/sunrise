@@ -4,6 +4,10 @@ use sunrise_gameplay_common::game::inventory_slots::MOD_MENU_SLOT_BASE;
 use sunrise_gameplay_common::game::inventory_slots::SLOT_POSITIONS;
 use sunrise_gameplay_common::game::inventory_slots::container_slot_index;
 
+fn hotbar_item_draw_source_slot(slot: usize, drag_preview: bool) -> Option<usize> {
+    (!drag_preview && slot < 9).then_some(slot)
+}
+
 fn open_container_entity(lp: &crate::game::ClientTurn) -> Option<&BlockEntity> {
     lp.common
         .pl
@@ -105,10 +109,21 @@ impl crate::game::ClientGame<'_> {
         let (ox, oy) = self.inventory_origin(lp, batch);
         {
             let atlas = &self.client.gui.atlas;
-            self.render_transparent_background(lp, "inventory", batch);
+            let has_container = open_container_entity(lp).is_some();
+            if has_container
+                && self
+                    .shown_native_screen(lp)
+                    .is_some_and(|s| s.screen.skips_background_dim())
+            {
+                // A screen that omits extractBackground still gets deferred subtitles.
+                if !sunrise_client::widgets::is_collecting_widgets() {
+                    self.draw_deferred_subtitles(batch);
+                }
+            } else {
+                self.render_transparent_background(lp, "inventory", batch);
+            }
             let grey = rgba(64, 64, 64, 255);
-            let handled = (open_container_entity(lp).is_some()
-                && self.draw_native_screen(lp, batch, ox, oy))
+            let handled = (has_container && self.draw_native_screen(lp, batch, ox, oy))
                 || (matches!(open_container_entity(lp), Some(BlockEntity::Chest(_)))
                     && self.draw_machine_screen(lp, batch, ox, oy));
             if !handled {
@@ -468,7 +483,9 @@ impl crate::game::ClientGame<'_> {
         y: f32,
     ) {
         let carried;
-        let (stack, capped) = match drag.and_then(|d| d.slots.get(&slot)) {
+        let dragged = drag.and_then(|d| d.slots.get(&slot));
+        let source_slot = hotbar_item_draw_source_slot(slot, dragged.is_some());
+        let (stack, capped) = match dragged {
             Some(None) => return,
             Some(Some((count, capped))) => {
                 batch.fill(
@@ -490,7 +507,11 @@ impl crate::game::ClientGame<'_> {
             None => (stack.as_ref(), false),
         };
         if let Some(stack) = stack {
-            self.draw_item_model(lp, batch, stack, x, y, 0);
+            if let Some(source_slot) = source_slot {
+                self.draw_item_model_from_slot(lp, batch, stack, source_slot, x, y, 0);
+            } else {
+                self.draw_item_model(lp, batch, stack, x, y, 0);
+            }
             let mut count = [0; 13];
             let text = if capped {
                 Some(hud_overlays::item_count_text(stack.count, true, &mut count))
@@ -918,6 +939,19 @@ impl crate::game::ClientGame<'_> {
             }
         }
         v
+    }
+}
+
+#[cfg(test)]
+mod hotbar_item_draw_source_tests {
+    use super::*;
+
+    #[test]
+    fn only_undragged_hotbar_items_keep_their_source_slot() {
+        assert_eq!(hotbar_item_draw_source_slot(4, false), Some(4));
+        assert_eq!(hotbar_item_draw_source_slot(3, false), Some(3));
+        assert_eq!(hotbar_item_draw_source_slot(4, true), None);
+        assert_eq!(hotbar_item_draw_source_slot(9, false), None);
     }
 }
 

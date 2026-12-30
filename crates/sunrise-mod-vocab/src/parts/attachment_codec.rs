@@ -276,7 +276,12 @@ pub(crate) fn codec_context_from_raw<'a>(ctx: RawCodecContext<'a>) -> &'a CodecC
 // hidden: engine-side codec context construction; not part of the mod surface.
 #[doc(hidden)]
 pub fn shared_codec_context(backend: Option<Arc<dyn CodecRegistryBackend>>) -> SharedCodecContext {
-    SharedCodecContext::new(Arc::new(CodecContext { backend }))
+    match backend {
+        Some(backend) => SharedCodecContext::new(Arc::new(CodecContext {
+            backend: Some(backend),
+        })),
+        None => SharedCodecContext::empty(),
+    }
 }
 
 /// Log a save-time attachment encode failure at `error` level naming the mod, attachment, and

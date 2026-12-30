@@ -116,10 +116,11 @@ impl Source {
     }
 }
 
+/// The `filter` section of a pack: what it hides of the packs below it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Filter {
-    namespace: Option<Pattern>,
-    path: Option<Pattern>,
+    /// The namespace and the path of each entry; one left out is every one.
+    block: Vec<(Option<Pattern>, Option<Pattern>)>,
 }
 impl Filter {
     pub fn blocks(&self, file: &str) -> bool {
@@ -132,11 +133,15 @@ impl Filter {
         self.matches(namespace, path)
     }
 
+    /// Whether an entry has the namespace and an entry, not always the same one, has the path.
     pub fn matches(&self, namespace: &str, path: &str) -> bool {
-        self.namespace
-            .as_ref()
-            .is_none_or(|p| p.is_match(namespace))
-            && self.path.as_ref().is_none_or(|p| p.is_match(path))
+        let finds = |pattern: &Option<Pattern>, text| {
+            pattern
+                .as_ref()
+                .is_none_or(|pattern| pattern.is_match(text))
+        };
+        self.block.iter().any(|(entry, _)| finds(entry, namespace))
+            && self.block.iter().any(|(_, entry)| finds(entry, path))
     }
 }
 /// A text component from JSON, legacy `§` codes resolved as the font does; empty when vanilla refuses it.
@@ -802,16 +807,40 @@ pub fn is_overlay_directory(d: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
-pub fn filter_of(meta: &serde_json::Value) -> Vec<Filter> {
-    meta["filter"]["block"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|b| Filter {
-            namespace: b["namespace"].as_str().and_then(Pattern::new),
-            path: b["path"].as_str().and_then(Pattern::new),
+/// The filter of pack `id`. A section with anything wrong in it hides nothing.
+pub fn filter_of(id: &str, meta: &serde_json::Value) -> Option<Filter> {
+    let section = meta.get("filter")?;
+    let filter = read_filter(section);
+    if let Err(error) = &filter {
+        log::error!("Failed to get filter section from pack {id}: {error}");
+    }
+    filter.ok()
+}
+fn read_filter(section: &serde_json::Value) -> Decoded<Filter> {
+    let entries = section
+        .get("block")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("no list `block`")?;
+    let pattern = |entry: &serde_json::Map<String, serde_json::Value>, key: &str| {
+        // A `null` counts as left out.
+        let Some(value) = entry.get(key).filter(|value| !value.is_null()) else {
+            return Ok(None);
+        };
+        let source = value
+            .as_str()
+            .ok_or_else(|| format!("`{key}` is not a string"))?;
+        Pattern::new(source)
+            .map(Some)
+            .ok_or_else(|| format!("invalid regex pattern '{source}'"))
+    };
+    let block = entries
+        .iter()
+        .map(|entry| {
+            let entry = entry.as_object().ok_or("an entry is not an object")?;
+            Ok((pattern(entry, "namespace")?, pattern(entry, "path")?))
         })
-        .collect()
+        .collect::<Decoded<_>>()?;
+    Ok(Filter { block })
 }
 
 pub fn read_meta(source: &Source) -> Option<serde_json::Value> {
@@ -1029,7 +1058,7 @@ pub struct PackMeta {
     pub overlays: Vec<String>,
     /// `filter.block` entries (namespace and path patterns) hiding resources
     /// of the packs below this one.
-    pub filter: Vec<Filter>,
+    pub filter: Option<Filter>,
     /// Presentation and selection supplied by an additional repository source.
     pub selection: Option<PackInfo>,
 }
@@ -1083,6 +1112,7 @@ fn build_pack_meta(
     (raw_description, description_style): (Text, Style),
 ) -> PackMeta {
     PackMeta {
+        filter: filter_of(&id, meta),
         id,
         title,
         description: raw_description.resolve_legacy(),
@@ -1091,7 +1121,6 @@ fn build_pack_meta(
         compatible: compatible(meta),
         compatibility: compatibility_for(meta, format),
         overlays: vanilla_overlays_of(meta),
-        filter: filter_of(meta),
         source,
         selection: None,
     }
@@ -1426,6 +1455,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_filter_asks_namespace_and_path_apart() {
+        let filter = |block| filter_of("p", &serde_json::json!({"filter": {"block": block}}));
+        let two = filter(serde_json::json!([
+            {"namespace": "^foo$", "path": "^recipe/"},
+            {"namespace": "^minecraft$", "path": "^dialog/"},
+        ]))
+        .unwrap();
+        assert!(two.matches("minecraft", "recipe/stick.json"));
+        assert!(two.matches("foo", "dialog/a.json"));
+        assert!(!two.matches("bar", "recipe/stick.json"));
+        assert!(!two.matches("minecraft", "tags/a.json"));
+        assert!(!filter(serde_json::json!([])).unwrap().matches("a", "b"));
+        assert!(filter(serde_json::json!([{}])).unwrap().matches("a", "b"));
+        let null = filter(serde_json::json!([{"namespace": null, "path": "^b$"}])).unwrap();
+        assert!(null.matches("a", "b") && !null.matches("a", "c"));
+        let null = filter(serde_json::json!([{"namespace": "^a$", "path": null}])).unwrap();
+        assert!(null.matches("a", "b") && !null.matches("b", "b"));
+    }
+
+    #[test]
+    fn a_filter_with_a_broken_entry_is_dropped_whole() {
+        for block in [
+            serde_json::json!([{"path": "["}]),
+            serde_json::json!([{"path": "^recipe/"}, {"namespace": "(a"}]),
+            serde_json::json!([{"path": 3}]),
+            serde_json::json!(["recipe"]),
+            serde_json::json!({"path": "a"}),
+        ] {
+            let meta = serde_json::json!({"filter": {"block": block}});
+            assert_eq!(filter_of("p", &meta), None, "{meta}");
+        }
+        assert_eq!(filter_of("p", &serde_json::json!({"filter": {}})), None);
+        assert_eq!(filter_of("p", &serde_json::json!({"pack": {}})), None);
+    }
+
+    #[test]
     fn a_description_event_needs_its_action_and_payload() {
         let refused = |event: serde_json::Value| {
             let meta =
@@ -1583,6 +1648,7 @@ mod tests {
                 .collect();
             ids.extend(
                 crate::datapack::discover_folder_with(&packs, validator)
+                    .unwrap_or_else(crate::datapack::IncompleteDiscovery::warn_and_take_packs)
                     .into_iter()
                     .map(|p| p.id),
             );

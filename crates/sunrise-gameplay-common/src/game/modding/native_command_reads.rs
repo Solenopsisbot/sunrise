@@ -10,10 +10,13 @@ pub mod tests {
             conditions: sunrise_world::lazy_json::LazyJson::new(&serde_json::json!({})),
             player: None,
         };
-        let mut icon = sunrise_sim::crafting::recipe_result(&serde_json::json!({
-            "id": "minecraft:wooden_pickaxe",
-            "components": {"minecraft:enchantment_glint_override": true}
-        }))
+        let mut icon = sunrise_sim::crafting::recipe_result(
+            &serde_json::json!({
+                "id": "minecraft:wooden_pickaxe",
+                "components": {"minecraft:enchantment_glint_override": true}
+            }),
+            &Default::default(),
+        )
         .unwrap();
         icon.count = 1;
         Advancement {

@@ -25,25 +25,17 @@ fn render_state(
 ) -> mod_api::EntityRenderState {
     let lerp = |from: f32, to: f32| from + partial * (to - from);
     let (width, height) = dimensions;
-    mod_api::__private::built::EntityRenderState {
-        id,
-        partial,
-        age: look.age + partial,
-        yaw: lerp(look.previous_rotation[0], look.rotation[0]),
-        pitch: lerp(look.previous_rotation[1], look.rotation[1]),
-        position: at.to_array(),
-        size: [width as f32, height as f32],
-        eye_height: (height * 0.85) as f32,
-        distance_to_camera_sq: (at - camera).length_squared(),
-        living: None,
-        tnt_fuse: None,
-        orb_value: None,
-        painting: None,
-        item_frame: None,
-        attachments: Some(look.attachments.clone()),
-        equipment: None,
-    }
-    .into()
+    mod_api::EntityRenderStateBuilder::new(id, partial, at.to_array(), camera.to_array())
+        .age(look.age + partial)
+        .rotation(
+            lerp(look.previous_rotation[0], look.rotation[0]),
+            lerp(look.previous_rotation[1], look.rotation[1]),
+        )
+        .size([width as f32, height as f32], (height * 0.85) as f32)
+        .payload(mod_api::EntityRenderPayload::General(
+            look.attachments.clone(),
+        ))
+        .build()
 }
 
 pub(in crate::game) struct GeneralDrawFrame {
@@ -208,6 +200,8 @@ mod tests {
         assert_eq!(state.size, [0.6, 1.2]);
         assert!((state.eye_height - 1.02).abs() < 1e-6);
         assert_eq!(state.distance_to_camera_sq, 25.0);
-        assert!(state.living.is_none() && state.tnt_fuse.is_none() && state.painting.is_none());
+        assert!(
+            state.living().is_none() && state.tnt_fuse().is_none() && state.painting().is_none()
+        );
     }
 }

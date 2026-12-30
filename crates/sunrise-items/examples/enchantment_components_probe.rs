@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 use sunrise_core::nbt::parse_snbt;
-use sunrise_items::{enchant::Enchantments, item_nbt::item_from_nbt};
+use sunrise_items::{enchant::Enchantments, item_nbt::item_from_nbt_as_written};
 
 fn describe(enchantments: &Enchantments, levels: &[(Arc<str>, u32)]) -> String {
     let mut rows: Vec<_> = levels
@@ -34,7 +34,7 @@ fn main() -> sunrise_items::Result<()> {
         let (tag, _) = parse_snbt(&format!(
             "{{id:'minecraft:diamond_sword',count:1,components:{snbt}}}"
         ))?;
-        let stack = item_from_nbt(&tag).ok_or("decoded item")?;
+        let stack = item_from_nbt_as_written(&tag).ok_or("decoded item")?;
         writeln!(
             out,
             "{label}\t{}\t{}\t{}",

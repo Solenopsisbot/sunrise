@@ -110,10 +110,7 @@ impl BodyDigest for MobRead<'_> {
             .hash(h);
         equipment(h, &e.equipment, items);
         slots(h, e.items.iter(), items);
-        e.inventory.len().hash(h);
-        for item in &e.inventory {
-            stack(h, Some(item), items);
-        }
+        slots(h, e.inventory.slots().iter(), items);
         let a = m.attrs;
         (
             [
@@ -199,7 +196,7 @@ impl BodyDigest for Boat {
 impl BodyDigest for Minecart {
     fn hash_body(&self, h: &mut DefaultHasher, items: &Items) {
         (
-            self.kind.id(),
+            self.id(),
             self.fuel,
             self.fuse,
             self.enabled,

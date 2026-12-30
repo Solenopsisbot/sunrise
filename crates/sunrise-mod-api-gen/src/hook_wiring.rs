@@ -1547,7 +1547,11 @@ mod tests {
             EFFECTS,
             "fn dispatch_mob_effect_tick() {
                 part.should_apply_effect_tick_this_tick();
-                crate::runtime::invoke(|| part.apply_effect_tick());
+                crate::runtime::invoke(|| {
+                    crate::HostTransaction::transaction(&mut *host, |host, _| {
+                        part.apply_effect_tick();
+                    })
+                });
             }",
         );
         for (fence, expected) in [

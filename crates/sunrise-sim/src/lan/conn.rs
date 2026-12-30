@@ -2566,7 +2566,19 @@ fn receive_configuration(
         send_payload_control(c, control).inspect_err(|_| unsent = true)
     })
     .map_err(|e| if unsent { e } else { payload_disconnect(c, e) })?;
-    take_application(packet, |payload| c.application(payload))
+    let packet = take_application(packet, |payload| c.application(payload))?;
+    // ServerConfigurationPacketListenerImpl.handleCookieResponse: this server sends no
+    // configuration CookieRequest, so every response is unexpected.
+    match packet {
+        Some(cfg::Serverbound::CookieResponse(_)) => {
+            c.disconnect(translatable(
+                "multiplayer.disconnect.unexpected_query_response",
+                &[],
+            ));
+            Err("unexpected configuration cookie response".to_owned())
+        }
+        packet => Ok(packet),
+    }
 }
 
 /// Read packets from `next` until `answer` has a result.
@@ -4582,6 +4594,116 @@ mod tests {
         use sunrise_protocol::ids::configuration::clientbound::CUSTOM_PAYLOAD;
         let ((id, _), _) = login_with_stray_packet(None);
         assert_eq!(id, CUSTOM_PAYLOAD);
+    }
+
+    fn memory_configuration_connection() -> (Connection, crate::lan::Lan) {
+        let config = crate::lan::NetConfig {
+            announce: false,
+            listen: false,
+            ..crate::lan::NetConfig::loopback(0, "Configuration cookie".into(), 8)
+        };
+        let lan = crate::lan::Lan::start_with(Arc::new(SyncData::empty()), config).unwrap();
+        let mut c = Connection::local(lan.connect_local().unwrap());
+        c.reader
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        login_profile(&mut c, "Alex");
+        c.send(&login::Serverbound::LoginAcknowledged(Empty).encode())
+            .unwrap();
+        (c, lan)
+    }
+
+    fn receive_known_packs(c: &mut Connection) -> cfg::SelectKnownPacks {
+        loop {
+            let (id, payload) = c.recv().unwrap();
+            match cfg::Clientbound::decode(id, &payload).unwrap() {
+                cfg::Clientbound::SelectKnownPacks(packs) => return packs,
+                cfg::Clientbound::Disconnect(reason) => {
+                    panic!("unexpected configuration refusal: {:?}", reason.reason)
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn assert_unexpected_configuration_cookie_disconnect(c: &mut Connection) {
+        let (id, payload) = c.recv().unwrap();
+        let cfg::Clientbound::Disconnect(disconnect) =
+            cfg::Clientbound::decode(id, &payload).unwrap()
+        else {
+            panic!("configuration cookie response was not refused with a disconnect")
+        };
+        assert_eq!(
+            disconnect.reason,
+            translatable("multiplayer.disconnect.unexpected_query_response", &[])
+        );
+    }
+
+    fn send_configuration_cookie_response(c: &mut Connection) {
+        c.send(
+            &cfg::Serverbound::CookieResponse(cfg::CookieResponse {
+                key: "minecraft:test".into(),
+                payload: None,
+            })
+            .encode(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn an_unsolicited_configuration_cookie_response_at_known_packs_disconnects() {
+        let (mut c, _lan) = memory_configuration_connection();
+        let _packs = receive_known_packs(&mut c);
+        send_configuration_cookie_response(&mut c);
+        assert_unexpected_configuration_cookie_disconnect(&mut c);
+    }
+
+    #[test]
+    fn an_unsolicited_configuration_cookie_response_at_finish_disconnects() {
+        let (mut c, _lan) = memory_configuration_connection();
+        let packs = receive_known_packs(&mut c);
+        c.send(&cfg::Serverbound::SelectKnownPacks(packs).encode())
+            .unwrap();
+        loop {
+            let (id, payload) = c.recv().unwrap();
+            match cfg::Clientbound::decode(id, &payload).unwrap() {
+                cfg::Clientbound::FinishConfiguration(_) => break,
+                cfg::Clientbound::Disconnect(reason) => {
+                    panic!("unexpected configuration refusal: {:?}", reason.reason)
+                }
+                _ => {}
+            }
+        }
+        send_configuration_cookie_response(&mut c);
+        assert_unexpected_configuration_cookie_disconnect(&mut c);
+    }
+
+    #[test]
+    fn legitimate_known_packs_and_finish_replies_still_complete_configuration() {
+        let (mut c, lan) = memory_configuration_connection();
+        let packs = receive_known_packs(&mut c);
+        c.send(&cfg::Serverbound::SelectKnownPacks(packs).encode())
+            .unwrap();
+        loop {
+            let (id, payload) = c.recv().unwrap();
+            match cfg::Clientbound::decode(id, &payload).unwrap() {
+                cfg::Clientbound::FinishConfiguration(_) => {
+                    c.send(&cfg::Serverbound::FinishConfiguration(Empty).encode())
+                        .unwrap();
+                    break;
+                }
+                cfg::Clientbound::Disconnect(reason) => {
+                    panic!("unexpected configuration refusal: {:?}", reason.reason)
+                }
+                _ => {}
+            }
+        }
+        let (event, _credit) = lan
+            .events
+            .recv_timeout_owned(Duration::from_secs(10))
+            .unwrap()
+            .into_parts();
+        assert!(matches!(event, NetEvent::Joined(_, _)));
     }
 
     fn unpack(out: Out) -> Vec<Vec<u8>> {

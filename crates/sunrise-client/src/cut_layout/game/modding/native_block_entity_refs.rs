@@ -618,7 +618,7 @@ pub(crate) mod tests {
                 // A menu the acting player's action opened counts before the hub records it,
                 // and only once when the hub already has it.
                 game.as_player(lp, 13, |game, lp| {
-                    lp.common.pl.container = Some((0, 64, 0));
+                    game.record_open_container(lp, (0, 64, 0));
                     assert_eq!(
                         single.viewers(&sunrise_gameplay::game::server_side::ServerAtRef {
                             g: game,
@@ -638,7 +638,7 @@ pub(crate) mod tests {
                         .unwrap()
                 );
                 game.as_player(lp, 12, |game, lp| {
-                    lp.common.pl.container = Some((0, 64, 0));
+                    game.record_open_container(lp, (0, 64, 0));
                     assert_eq!(
                         single.viewers(&sunrise_gameplay::game::server_side::ServerAtRef {
                             g: game,

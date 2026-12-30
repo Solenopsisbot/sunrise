@@ -1,6 +1,6 @@
 //! Behaviour tables built once from the pinned client resources.
 use super::{
-    Behaviours, GameplayStateSource,
+    Behaviours, BlockTables, GameplayStateSource,
     classes::{Class, ClassSet, Interface},
     states::{BlockId, PropKey, StateTable},
 };
@@ -722,18 +722,17 @@ pub(super) fn load_with_gameplay<G: GameplayStateSource>(
     })
 }
 
-/// The snapshot when it matches, else `build` and refresh the snapshot.
+/// The tables this process already holds or the snapshot when either matches,
+/// else `build` and refresh the snapshot.
 fn cached(
     registry: &BlockRegistry,
     root: &Path,
     build: impl FnOnce() -> io::Result<Behaviours>,
 ) -> io::Result<Behaviours> {
-    if let Some(behaviours) = cache::load(registry, root) {
-        return Ok(behaviours);
+    match cache::get() {
+        Some(cache) => cache.load_or_build(registry, root, build),
+        None => build(),
     }
-    let behaviours = build()?;
-    cache::store(registry, root, &behaviours);
-    Ok(behaviours)
 }
 
 fn load_uncached(registry: &BlockRegistry, root: &Path) -> io::Result<Behaviours> {
@@ -1166,7 +1165,8 @@ fn build_with_gameplay<G: GameplayStateSource>(
             }
         }
     }
-    let behaviours = Behaviours {
+    let leaf_distances = resolve_leaf_distances(&table, &props, &tags.prevents_nearby_leaf_decay);
+    Ok(Behaviours::from(BlockTables {
         table,
         props,
         named,
@@ -1174,6 +1174,7 @@ fn build_with_gameplay<G: GameplayStateSource>(
         item_axes,
         all_tags,
         facts,
+        leaf_distances,
         shapes,
         shape_info,
         fluid_tags,
@@ -1183,13 +1184,27 @@ fn build_with_gameplay<G: GameplayStateSource>(
         potted_by_content,
         liquid_blocks,
         dynamic,
-        occlusion_cache: Default::default(),
-        growth: Default::default(),
-        block_maps: Default::default(),
-        fluid_interactions: Default::default(),
-    };
-    behaviours.install_vanilla_fluid_interactions();
-    Ok(behaviours)
+    }))
+}
+
+pub(super) fn resolve_leaf_distances(
+    table: &StateTable,
+    props: &Props,
+    prevents_nearby_leaf_decay: &BlockSet,
+) -> Box<[i32]> {
+    (0..table.state_count())
+        .map(|id| {
+            let state = BlockStateId(id as u32);
+            if prevents_nearby_leaf_decay.contains(table.block(state)) {
+                0
+            } else {
+                match table.value(state, props.distance) {
+                    Some(value) => value.int.unwrap_or(0),
+                    None => 7,
+                }
+            }
+        })
+        .collect()
 }
 
 pub(super) fn potted_by_content(
@@ -1386,14 +1401,17 @@ pub(super) fn inert_support_fixture() -> Behaviours {
             collision_offset: None,
         })
         .collect();
-    Behaviours {
+    let tags = Tags::default();
+    let leaf_distances = resolve_leaf_distances(&table, &props, &tags.prevents_nearby_leaf_decay);
+    Behaviours::from(BlockTables {
         table,
         props,
         named,
-        tags: Tags::default(),
+        tags,
         item_axes: Arc::default(),
         all_tags: FxHashMap::default(),
         facts,
+        leaf_distances,
         shapes: Vec::new(),
         shape_info: Vec::new(),
         fluid_tags: FluidTags::default(),
@@ -1403,11 +1421,7 @@ pub(super) fn inert_support_fixture() -> Behaviours {
         potted_by_content: FxHashMap::default(),
         liquid_blocks: FluidBlockBindings::new(&registry).unwrap(),
         dynamic: FxHashMap::default(),
-        occlusion_cache: Default::default(),
-        growth: Default::default(),
-        block_maps: Default::default(),
-        fluid_interactions: Default::default(),
-    }
+    })
 }
 
 /// Minimal in-memory behaviour tables for `Behaviours::can_place` unit tests
@@ -1551,14 +1565,17 @@ pub(super) fn can_place_fixture() -> (BlockRegistry, Behaviours) {
         })
         .collect();
     let liquid_blocks = FluidBlockBindings::new(&registry).unwrap();
-    let behaviours = Behaviours {
+    let tags = Tags::default();
+    let leaf_distances = resolve_leaf_distances(&table, &props, &tags.prevents_nearby_leaf_decay);
+    let behaviours = Behaviours::from(BlockTables {
         table,
         props,
         named,
-        tags: Tags::default(),
+        tags,
         item_axes: Arc::default(),
         all_tags: FxHashMap::default(),
         facts,
+        leaf_distances,
         shapes: Vec::new(),
         shape_info: Vec::new(),
         fluid_tags: FluidTags::default(),
@@ -1568,11 +1585,168 @@ pub(super) fn can_place_fixture() -> (BlockRegistry, Behaviours) {
         potted_by_content: FxHashMap::default(),
         liquid_blocks,
         dynamic: FxHashMap::default(),
-        occlusion_cache: Default::default(),
-        growth: Default::default(),
-        block_maps: Default::default(),
-        fluid_interactions: Default::default(),
-    };
+    });
+    (registry, behaviours)
+}
+
+/// Minimal in-memory behaviour tables for scaffolding placement unit tests
+/// (air, solid stone floor, and `minecraft:scaffolding` with `ItemKind::Scaffolding`).
+#[cfg(test)]
+pub(super) fn scaffolding_fixture() -> (BlockRegistry, Behaviours) {
+    use serde_json::{Map, json};
+
+    let mut states = Vec::new();
+    let mut defaults = Map::new();
+    for &name in Named::TEST_NAMES.iter().chain(&["minecraft:stone"]) {
+        if defaults.contains_key(name) {
+            continue;
+        }
+        defaults.insert(name.into(), json!(states.len()));
+        if matches!(name, "minecraft:water" | "minecraft:lava") {
+            for level in 0..16 {
+                states.push(json!([name, false, false, "", {
+                    "id": name, "properties": {"level": level.to_string()}
+                }]));
+            }
+        } else if name == "minecraft:scaffolding" {
+            for bottom in ["true", "false"] {
+                for distance in 0..=7 {
+                    for waterlogged in ["true", "false"] {
+                        states.push(json!([name, false, false, "", {
+                            "id": name,
+                            "properties": {
+                                "bottom": bottom,
+                                "distance": distance.to_string(),
+                                "waterlogged": waterlogged,
+                            }
+                        }]));
+                    }
+                }
+            }
+        } else {
+            states.push(json!([name, false, false, "", name]));
+        }
+    }
+    let registry = BlockRegistry::from_facts_json(
+        json!({"defaults": defaults, "states": states})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let mut table = StateTable::new(&registry).unwrap();
+    let props = Props::resolve(&mut table);
+    let named = Named::resolve(&table).unwrap();
+    let stone = table.block_by_name("minecraft:stone").unwrap();
+    let blocks = (0..table.block_count())
+        .map(|index| {
+            let block = BlockId(index as u16);
+            let class = if block == named.scaffolding {
+                Class::Scaffolding
+            } else {
+                Class::Block
+            };
+            let item: Arc<str> = if block == named.scaffolding {
+                "minecraft:scaffolding".into()
+            } else {
+                "".into()
+            };
+            BlockData {
+                class,
+                chain: vec![class],
+                classes: ClassSet::default(),
+                interfaces: 0,
+                set_type: None,
+                gate_open: [None, None, None],
+                gate_close: [None, None, None],
+                open_sound: None,
+                close_sound: None,
+                ticks_to_stay_pressed: 0,
+                max_weight: 0,
+                link: None,
+                link2: None,
+                support_tag: None,
+                support_tag2: None,
+                feature: None,
+                grow_probability: 0.0,
+                growth_direction: Direction::Up,
+                schedule_fluid_ticks: false,
+                declared_waterlogged: false,
+                weather: 0,
+                ignite_odds: 0,
+                burn_odds: 0,
+                item,
+                dynamic_shape: false,
+                declared_vegetation: false,
+                declared_redstone_conductor: None,
+            }
+        })
+        .collect();
+    let silent = SoundEventKey::parse("").unwrap();
+    let facts = (0..table.state_count())
+        .map(|index| {
+            let block = table.block(BlockStateId(index as u32));
+            let flags = if block == named.air {
+                state_flags::AIR | state_flags::REPLACEABLE
+            } else {
+                0
+            };
+            let sturdy = if block == stone { 0b11_1111 } else { 0 };
+            StateFacts {
+                flags,
+                sturdy,
+                weak: 0,
+                strong: 0,
+                fluid: FluidState::EMPTY,
+                emission: 0,
+                dampening: 0,
+                hardness: 0.0,
+                placement_sound: BlockSound {
+                    event: silent.clone(),
+                    volume: 0.0,
+                    pitch: 0.0,
+                },
+                push: PushReaction::PushPull,
+                resolved_push: super::piston_reactions::CachedReaction::new(PushReaction::PushPull),
+                instrument: 0,
+                shape: -1,
+                collision_offset: None,
+            }
+        })
+        .collect();
+    let mut items = FxHashMap::default();
+    items.insert(
+        "minecraft:scaffolding".to_owned(),
+        ItemBinding {
+            block: named.scaffolding,
+            wall_block: None,
+            attachment: None,
+            kind: ItemKind::Scaffolding,
+            game_master: false,
+        },
+    );
+    let liquid_blocks = FluidBlockBindings::new(&registry).unwrap();
+    let tags = Tags::default();
+    let leaf_distances = resolve_leaf_distances(&table, &props, &tags.prevents_nearby_leaf_decay);
+    let behaviours = BlockTables {
+        table,
+        props,
+        named,
+        tags,
+        item_axes: Arc::default(),
+        all_tags: FxHashMap::default(),
+        facts,
+        leaf_distances,
+        shapes: Vec::new(),
+        shape_info: Vec::new(),
+        fluid_tags: FluidTags::default(),
+        fluid_definitions: HashMap::new(),
+        blocks,
+        items,
+        potted_by_content: FxHashMap::default(),
+        liquid_blocks,
+        dynamic: FxHashMap::default(),
+    }
+    .into();
     (registry, behaviours)
 }
 

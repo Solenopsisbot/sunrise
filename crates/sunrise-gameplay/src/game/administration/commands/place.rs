@@ -69,8 +69,8 @@ impl crate::game::ServerGame<'_> {
     }
     /// `BlockPosArgument.getLoadedBlockPos(pos)`, or the source's block.
     pub(in crate::game::server_side) fn place_pos(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         ctx: &Context,
         name: &str,
     ) -> R<[i32; 3]> {
@@ -352,7 +352,7 @@ mod tests {
             "filter": {"block": [{"namespace": namespace, "path": path}]}
         });
         DataPack::from_source("file/blocker".to_owned(), ResourceSource::default())
-            .with_filter(filter_of(&meta))
+            .with_filter(filter_of("test", &meta))
     }
 
     fn marker(data: &DataPacks, ns: &str, path: &str) -> Option<Tag> {

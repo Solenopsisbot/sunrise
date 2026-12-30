@@ -305,7 +305,9 @@ impl crate::game::ServerGame<'_> {
         if let Some(BlockEntity::Brushable(b)) = lp.common.lv.world.block_entities.get_mut(&key) {
             b.loot_table = tag.get("LootTable").cloned();
             b.table_seed_tag = tag.get("LootTableSeed").cloned();
-            b.item = tag.get("item").and_then(save::item_from_nbt);
+            b.item = tag
+                .get("item")
+                .and_then(|tag| save::item_from_nbt(tag, self.common.res.items()));
         }
         lp.common
             .lv

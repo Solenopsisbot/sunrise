@@ -4,6 +4,7 @@ use crate::store::base::{DEFAULT_MAX_AIR, EntityBase};
 use mod_api::EntityId;
 
 /// The base, mob and synced slots a saved compound describes; without a `registry` a block-state field is left out.
+/// It has no item catalog: the stacks keep their patches as written.
 pub fn mob_from_nbt(
     tag: &Tag,
     types: &HashMap<String, Arc<MobType>>,
@@ -13,7 +14,16 @@ pub fn mob_from_nbt(
     let kind = types.get(&kind(tag)?)?.clone();
     let position = loaded_mob_position(tag);
     let random = crate::mobs::entity_random(id, position);
-    load_with_base(tag, kind, id, registry, random, true, None)
+    load_with_base(
+        tag,
+        kind,
+        id,
+        registry,
+        &Default::default(),
+        random,
+        true,
+        None,
+    )
 }
 
 /// `mob_from_nbt` as `Entity.load` into `live`: the max health the tag omits stays.
@@ -22,12 +32,13 @@ pub fn mob_from_nbt_into(
     types: &HashMap<String, Arc<MobType>>,
     id: u32,
     registry: Option<&BlockRegistry>,
+    items: &crate::items::Items,
     live: Option<&Mob>,
 ) -> Option<(EntityBase, Mob, MobSyncedWork)> {
     let kind = types.get(&kind(tag)?)?.clone();
     let position = loaded_mob_position(tag);
     let random = crate::mobs::entity_random(id, position);
-    load_with_base(tag, kind, id, registry, random, true, live)
+    load_with_base(tag, kind, id, registry, items, random, true, live)
 }
 
 /// `mob_from_nbt` for a mob that is only drawn, built as a client's copy so no mod part registers.
@@ -36,11 +47,12 @@ pub fn mob_from_nbt_remote(
     types: &HashMap<String, Arc<MobType>>,
     id: u32,
     registry: Option<&BlockRegistry>,
+    items: &crate::items::Items,
 ) -> Option<(EntityBase, Mob, MobSyncedWork)> {
     let kind = types.get(&kind(tag)?)?.clone();
     let position = loaded_mob_position(tag);
     let random = crate::mobs::entity_random(id, position);
-    load_with_base(tag, kind, id, registry, random, false, None)
+    load_with_base(tag, kind, id, registry, items, random, false, None)
 }
 
 /// Decode a deferred server mob into the caller's provisional base, without mod dispatch.
@@ -49,9 +61,10 @@ pub fn mob_from_nbt_deferred(
     kind: Arc<MobType>,
     base: &mut EntityBase,
     registry: &BlockRegistry,
+    items: &crate::items::Items,
     random: sunrise_core::random::LegacyRandom,
 ) -> (Mob, MobSyncedWork) {
-    mob_from_nbt_at(tag, kind, base, Some(registry), random, false, None)
+    mob_from_nbt_at(tag, kind, base, Some(registry), items, random, false, None)
 }
 
 fn loaded_mob_position(tag: &Tag) -> Vec3 {
@@ -64,6 +77,7 @@ fn load_with_base(
     kind: Arc<MobType>,
     id: u32,
     registry: Option<&BlockRegistry>,
+    items: &crate::items::Items,
     random: sunrise_core::random::LegacyRandom,
     authoritative: bool,
     live: Option<&Mob>,
@@ -75,8 +89,16 @@ fn load_with_base(
         loaded_mob_position(tag),
         DEFAULT_MAX_AIR,
     );
-    let (mob, synced) =
-        mob_from_nbt_at(tag, kind, &mut base, registry, random, authoritative, live);
+    let (mob, synced) = mob_from_nbt_at(
+        tag,
+        kind,
+        &mut base,
+        registry,
+        items,
+        random,
+        authoritative,
+        live,
+    );
     Some((base, mob, synced))
 }
 
@@ -86,8 +108,9 @@ pub fn mob_from_nbt_with_random(
     types: &HashMap<String, Arc<MobType>>,
     id: u32,
     registry: Option<&BlockRegistry>,
+    items: &crate::items::Items,
     random: sunrise_core::random::LegacyRandom,
 ) -> Option<(EntityBase, Mob, MobSyncedWork)> {
     let kind = types.get(&kind(tag)?)?.clone();
-    load_with_base(tag, kind, id, registry, random, true, None)
+    load_with_base(tag, kind, id, registry, items, random, true, None)
 }

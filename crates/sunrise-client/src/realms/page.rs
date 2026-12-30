@@ -329,6 +329,16 @@ pub(super) fn reset_tile(cx: f32, top: f32, i: usize) -> (f32, f32) {
     (cx - 122.0 + column * 92.0, top + row * 85.0)
 }
 
+/// The reset screen's six `FrameButton`s, in vanilla's draw and tab order.
+pub(super) const RESET_TILES: [(&str, &str); 6] = [
+    ("mco.reset.world.generate", "gui/realms/new_world"),
+    ("mco.upload.select.world.title", "gui/realms/upload"),
+    ("mco.reset.world.template", "gui/realms/survival_spawn"),
+    ("mco.reset.world.adventure", "gui/realms/adventure"),
+    ("mco.reset.world.experience", "gui/realms/experience"),
+    ("mco.reset.world.inspiration", "gui/realms/inspiration"),
+];
+
 /// `Unit.humanReadable`: binary units without carrying a rounded 1024.0 to
 /// the next unit. Also used by the server resource-pack download toast.
 pub fn human_readable(bytes: u64) -> String {

@@ -3264,8 +3264,8 @@ impl OverworldGenerator {
     ) -> Result<Self, GeneratorError> {
         Self::for_world_with_settings(data, seed, preset, dimension, with_structures, None, None)
     }
-    /// A saved level stem supplies the generator and dimension type when no data
-    /// pack replaces that dimension. Worlds without one use the preset's stem.
+    /// `stem`: the level's own generator and dimension type, a data pack's or the
+    /// save's. Without one it is the preset's.
     /// `regions` is the dimension's saved region layout, if it has one.
     pub fn for_world_with_settings(
         data: Arc<GeneratorData>,
@@ -3273,12 +3273,10 @@ impl OverworldGenerator {
         preset: &str,
         dimension: &str,
         with_structures: bool,
-        saved_stem: Option<&Value>,
+        stem: Option<&Value>,
         regions: Option<Arc<RegionLayout>>,
     ) -> Result<Self, GeneratorError> {
-        let stem = if let Some(json) = data.dimensions.get(dimension) {
-            serde_json::from_str(json)?
-        } else if let Some(stem) = saved_stem {
+        let stem = if let Some(stem) = stem {
             stem.clone()
         } else {
             let preset_json: Value = serde_json::from_str(
@@ -4057,23 +4055,31 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_level_stem_naming_an_unknown_generator_is_an_error() {
-        let mut ov = WorldgenOverrides::default();
-        ov.set(
-            overrides::DIMENSIONS,
-            "test:gone",
-            r#"{"type":"minecraft:overworld","generator":{"type":"test:gone"}}"#.to_owned(),
-        );
-        let data = prepared_with(&ov);
-        let open = |dimension| {
-            OverworldGenerator::for_world(data.clone(), 0, "minecraft:normal", dimension, false)
+        let gone: Value = serde_json::from_str(
+            r#"{"type":"minecraft:overworld","generator":{"type":"test:gone"}}"#,
+        )
+        .unwrap();
+        let data = prepared_data();
+        let open = |dimension, stem| {
+            OverworldGenerator::for_world_with_settings(
+                data.clone(),
+                0,
+                "minecraft:normal",
+                dimension,
+                false,
+                stem,
+                None,
+            )
         };
-        let error = open("test:gone").err().expect("no such generator");
+        let error = open("test:gone", Some(&gone))
+            .err()
+            .expect("no such generator");
         assert!(
             error
                 .to_string()
                 .contains("test:gone is not a noise generator")
         );
-        assert!(open("minecraft:overworld").is_ok());
+        assert!(open("minecraft:overworld", None).is_ok());
     }
     #[test]
     #[ignore = "daily"]
@@ -4091,14 +4097,18 @@ mod tests {
         stem["generator"]["settings"] = "sunrise:tall".into();
         let mut ov = WorldgenOverrides::default();
         ov.set("settings", "sunrise:tall", settings.to_string());
-        ov.set(
-            overrides::DIMENSIONS,
-            "minecraft:overworld",
-            stem.to_string(),
-        );
         let packed = GeneratorData::load_with(&dir, registry, &ov).unwrap();
         assert!(packed.warnings().is_empty(), "{:?}", packed.warnings());
-        let (asked, kept) = OverworldGenerator::new(packed, 0)
+        let open = OverworldGenerator::for_world_with_settings(
+            packed,
+            0,
+            "minecraft:normal",
+            "minecraft:overworld",
+            true,
+            Some(&stem),
+            None,
+        );
+        let (asked, kept) = open
             .unwrap()
             .noise_clamped()
             .expect("the pack's noise reaches past the build height");

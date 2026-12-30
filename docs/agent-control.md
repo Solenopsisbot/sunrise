@@ -224,6 +224,9 @@ turn the switch off.
   focus (X11 does, and Windows can): the focus alone claims nothing. Closing the window still
   works. That first press makes it an ordinary window and takes the pointer; the agent's own
   input plays before and after it.
+- **Offscreen rendering** hides the game window but still needs a display server and GPU. On
+  Linux, a start without a configured display returns a usage error; use Xvfb to render in a
+  display-less session. Use `--headless` when control-only play without screenshots is enough.
 - **Headless:** `sunrise-ctl launch --headless` (`sunrise-client --headless --control`) starts a
   game with no display, no window and no GPU: it runs where no display server is (an SSH session,
   a server) and runs its own loop instead of winit's (`game/runtime/headless.rs`), one frame a tick. It

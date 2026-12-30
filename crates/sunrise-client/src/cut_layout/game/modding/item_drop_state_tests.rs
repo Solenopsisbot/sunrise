@@ -272,6 +272,57 @@ fn a_targeted_drop_is_picked_up_only_by_its_target() {
     });
 }
 
+/// `Player.aiStep`'s `pickupArea`: a standing player's box (0.6 by 1.8) grown by (1, 0.5, 1), which
+/// an item's quarter-block box has to meet. The items go in as the level's sections hold them.
+#[test]
+#[ignore = "daily"]
+fn a_guest_touches_the_items_vanillas_pickup_area_meets_in_section_order() {
+    super::native_guest_turn_tests::with_guests(|game| {
+        game.with_turn(|game, lp| {
+            let gi = game.guest_index(12).unwrap();
+            let player = game.server.lan.as_ref().unwrap().hub.guests[gi].player;
+            let take_inventory = |game: &mut sunrise_gameplay::game::ServerGame<'_>| {
+                let play = game.server.players.get_mut(player).unwrap();
+                play.common
+                    .inventory
+                    .iter_mut()
+                    .filter_map(Option::take)
+                    .map(|stack| stack.item.to_string())
+                    .collect::<Vec<_>>()
+            };
+            // The guest stands at (3, 64, 5).
+            for (item, at, touched) in [
+                ("minecraft:stone", [4.42, 64.0, 5.0], true),
+                ("minecraft:stone", [4.43, 64.0, 5.0], false),
+                ("minecraft:dirt", [3.0, 63.26, 5.0], true),
+                ("minecraft:dirt", [3.0, 63.24, 5.0], false),
+                ("minecraft:sand", [3.0, 66.29, 5.0], true),
+                ("minecraft:sand", [3.0, 66.31, 5.0], false),
+            ] {
+                take_inventory(game);
+                game.spawn_item(lp, ItemStack::new(item, 1), at, [0.0; 3], 0);
+                let id = game.server.next_entity;
+                game.guest_pickups(lp, gi);
+                assert_eq!(on_ground(game, lp, &[id]) == 0, touched, "{item} at {at:?}");
+            }
+            take_inventory(game);
+            // The clay lies in the section below the others'.
+            for (item, y) in [
+                ("minecraft:gravel", 64.0),
+                ("minecraft:clay", 63.5),
+                ("minecraft:sand", 64.0),
+            ] {
+                game.spawn_item(lp, ItemStack::new(item, 1), [3.0, y, 5.0], [0.0; 3], 0);
+            }
+            game.guest_pickups(lp, gi);
+            assert_eq!(
+                take_inventory(game),
+                ["minecraft:clay", "minecraft:gravel", "minecraft:sand"]
+            );
+        });
+    });
+}
+
 /// A world of one empty column (0, 0) for item ticks.
 fn item_world(
     game: &mut sunrise_gameplay::game::ServerGame<'_>,

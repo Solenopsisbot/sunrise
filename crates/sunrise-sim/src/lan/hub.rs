@@ -739,15 +739,11 @@ pub enum HostEvent {
         open: bool,
         filtering: bool,
     },
-    /// A guest changed sneaking in a player input packet, already applied.
-    Sneak {
-        conn: u32,
-        sneaking: bool,
-    },
-    /// A loaded guest sent their current player input flags.
+    /// Apply keys after earlier clicks and before the next movement check.
     Input {
         conn: u32,
-        flags: i32,
+        flags: u8,
+        loaded: bool,
     },
     /// A guest was kicked, with the reason rendered by the hub.
     Kicked {
@@ -1943,7 +1939,14 @@ impl Hub {
             Holder::Player(uuid) => self.holder_guest(uuid, dimension),
             _ => None,
         };
-        self.guests.iter().filter(move |g| {
+        let candidates = match holder {
+            Holder::Menu { opening, .. } => self
+                .guests
+                .menu_viewer(opening)
+                .map_or(&[][..], std::slice::from_ref),
+            _ => self.guests.as_slice(),
+        };
+        candidates.iter().filter(move |g| {
             let sees = match holder {
                 Holder::Entity(id) => self.watches(level, g) && g.tracker.is_tracking(id as i32),
                 Holder::Player(_) => owner.is_some_and(|o| {
@@ -1954,6 +1957,17 @@ impl Hub {
                 Holder::Chunk([x, z]) => self.here(level, g) && g.sent_chunks.contains(&(x, z)),
                 Holder::BlockEntity([x, _, z]) => {
                     self.here(level, g) && g.sent_chunks.contains(&(x >> 4, z >> 4))
+                }
+                Holder::Menu { window, opening } => {
+                    window != 0
+                        && g.participates_online()
+                        && !g.disconnect_pending
+                        && g.menu_generation == opening
+                        && g.menu
+                            .as_ref()
+                            .is_some_and(|menu| menu.window == window && !menu.removed)
+                        && g.sender.menu_extra_rev
+                            >= sunrise_protocol::menu_extra::ATTACHMENT_REVISION
                 }
                 _ => false,
             };
@@ -3206,7 +3220,7 @@ impl Hub {
         use sunrise_level::particle_options::ParticleType as T;
         // Custom types use the existing Sunrise-only particle envelope.
         if let Some(name) = &options.mod_particle {
-            let bytes = if let Some((value, _)) = &options.typed_particle {
+            let bytes = if let Some(value) = &options.typed_particle {
                 match mod_api::__private::encode_particle_stream(
                     value,
                     sunrise_protocol::frame::MAX_UNCOMPRESSED,
@@ -4070,6 +4084,7 @@ impl Hub {
                 glowing: flags.glowing,
                 pose: g.pose(view, mode),
                 living_flags: view.presence.living_flags,
+                living_flags_dirty: view.presence.living_flags_dirty,
                 effect_particles: particles.unwrap_or(&no_particles),
                 ambient,
                 stuck: view.presence.stuck,
@@ -4082,6 +4097,7 @@ impl Hub {
         };
         if let Some(entity) = body.body.entity_mut() {
             entity.sync_live_metadata(&input);
+            body.presence.living_flags_dirty = false;
         }
     }
 
@@ -4835,6 +4851,7 @@ pub(super) mod tests {
     mod body_respawn_tests;
     mod carried_check_tests;
     mod cave_air_tests;
+    mod chat_visibility_tests;
     mod collision_exclusion_tests;
     mod collision_part_tests;
     mod connection_group_sync_tests;
@@ -4965,7 +4982,8 @@ pub(super) mod tests {
         let states = ["minecraft:air", "test:machine"].map(|n| (Arc::<str>::from(n), false, None));
         hub.encoder =
             ChunkEncoder::with_types(states, &builtin, &[], &[], Some(&types), Default::default());
-        hub.encoder.mod_update_tag = Some(|_, entity| {
+        crate::lan::chunks::tests::send_boundary(&mut hub.encoder);
+        hub.encoder.mod_update_tag = Some(|_, entity, _| {
             BUILT.fetch_add(1, Ordering::Relaxed);
             Some(entity.nbt.clone())
         });
@@ -5091,7 +5109,8 @@ pub(super) mod tests {
         let states = ["minecraft:air", "test:machine"].map(|n| (Arc::<str>::from(n), false, None));
         hub.encoder =
             ChunkEncoder::with_types(states, &builtin, &[], &[], Some(&types), Default::default());
-        hub.encoder.mod_update_tag = Some(|_, entity| Some(entity.nbt.clone()));
+        crate::lan::chunks::tests::send_boundary(&mut hub.encoder);
+        hub.encoder.mod_update_tag = Some(|_, entity, _| Some(entity.nbt.clone()));
 
         let mut world = World::new(sunrise_world::registry::BlockStateId(0), 0);
         let bad_pos = (1, 64, 3);
@@ -5361,6 +5380,55 @@ pub(super) mod tests {
         hub_with_sync(sync)
     }
 
+    #[test]
+    fn a_guests_living_flags_go_to_its_client() {
+        use crate::lan::entity::{TrackFixture, TrackPhase};
+        use sunrise_protocol::entity_data::Value;
+        let (mut hub, rx, mut slab) = hub_with_a_guest();
+        let level = overworld(&hub);
+        {
+            let mut parts = parts_of(&hub, &mut slab, 0);
+            parts.body.install(|_| {
+                Box::new(crate::motion::PlayerMotion::for_test_at(
+                    sunrise_core::geometry::Vec3::new(0.5, 64.0, 0.5),
+                ))
+            });
+            parts.body.settle(crate::lan::HealthApply::Always);
+        }
+        hub.entity_types.insert("minecraft:player".into(), 0);
+        let mut fx = TrackFixture::new();
+        for (flags, dirty, expected) in [
+            (3, false, Some(3)),
+            (3, false, None),
+            (0, false, Some(0)),
+            (0, true, Some(0)),
+            (0, false, None),
+        ] {
+            let presence = parts_of(&hub, &mut slab, 0).presence;
+            presence.living_flags = flags;
+            presence.living_flags_dirty = dirty;
+            hub.track_level_entities(
+                level,
+                TrackPhase::Scheduled,
+                &fx.keys(),
+                &mut fx,
+                None,
+                &mut slab,
+            );
+            let sent = queued_play_packets(&rx)
+                .filter_map(|packet| match packet {
+                    C::SetEntityData(data) if data.id == 1 => {
+                        data.values.into_iter().find_map(|entry| match entry {
+                            (8, _, Value::Byte(value)) => Some(value),
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(sent, expected.as_slice());
+        }
+    }
     #[test]
     fn is_op_follows_player_list_on_integrated_and_dedicated_servers() {
         let (mut hub, _rx, _slab) = hub_with_a_guest();
@@ -6090,6 +6158,7 @@ pub(super) mod tests {
                     drag: None,
                     sent_data: Vec::new(),
                     reported_unsent_data_len: None,
+                    attachments: None,
                     blockless_data: Vec::new(),
 
                     mod_type: Some(mod_type),
@@ -7285,6 +7354,13 @@ pub(super) mod tests {
                 hub.guests.update(0, |g| g.unacknowledged = value);
             }
             hub.update_chunks(&ctx, slab);
+            hub.send_chunk_batches(
+                ctx.level,
+                ctx.world,
+                ctx.streaming,
+                ctx.ticking.as_ref(),
+                slab,
+            );
         }
     }
 
@@ -7436,6 +7512,13 @@ pub(super) mod tests {
             ticking,
         };
         hub.update_chunks(&ctx, slab);
+        hub.send_chunk_batches(
+            ctx.level,
+            ctx.world,
+            ctx.streaming,
+            ctx.ticking.as_ref(),
+            slab,
+        );
     }
 
     /// The ticket levels `rebuild_chunk_tickets` gives a level whose players stand at `players`
@@ -8156,6 +8239,27 @@ pub(super) mod tests {
         }
     }
 
+    #[test]
+    fn chunk_sender_accrues_quota_without_pending_chunks() {
+        let (mut hub, _rx, _slab) = hub_with_a_guest();
+        hub.guests.update(0, |g| {
+            g.batch_quota = 0.0;
+            g.chunks_per_tick = 0.5;
+        });
+
+        assert!(!hub.prepare_chunk_batches("minecraft:the_nether"));
+        assert_eq!(hub.guests[0].batch_quota, 0.0);
+        assert!(!hub.prepare_chunk_batches("minecraft:overworld"));
+        assert_eq!(hub.guests[0].batch_quota, 0.5);
+        hub.guests
+            .update(0, |g| g.unacknowledged = g.max_unacknowledged);
+        assert!(!hub.prepare_chunk_batches("minecraft:overworld"));
+        assert_eq!(hub.guests[0].batch_quota, 0.5);
+        hub.guests.update(0, |g| g.unacknowledged = 0);
+        assert!(!hub.prepare_chunk_batches("minecraft:overworld"));
+        assert_eq!(hub.guests[0].batch_quota, 1.0);
+    }
+
     /// `PlayerChunkSender.collectChunksToSend` on a memory connection (single player's own
     /// window): every pending chunk goes in each batch, before `PlayerLoaded`, after it and on a
     /// respawn, where a socket guest's batch is capped at `chunks_per_tick` (64). A pending chunk
@@ -8188,6 +8292,7 @@ pub(super) mod tests {
             }
         });
         let sizes = |hub: &mut Hub, slab: &mut crate::lan::TestSlab| {
+            hub.prepare_chunk_batches("minecraft:overworld");
             hub.next_batch(0, &world, None, None, slab)
                 .map(|batch| batch.len())
         };
@@ -8239,8 +8344,8 @@ pub(super) mod tests {
         hub.ticks = hub.guests[0].placed_at + 1;
         assert_eq!(
             sizes(&mut hub, &mut slab),
-            None,
-            "the tick after placement still waits"
+            Some(70),
+            "the first send step uses the available quota without a placement-age gate"
         );
         hub.ticks = 3;
         hub.guests.update(0, |g| g.pending_chunks.remove_all());
@@ -8381,6 +8486,7 @@ pub(super) mod tests {
                 drag: None,
                 sent_data: Vec::new(),
                 reported_unsent_data_len: None,
+                attachments: None,
                 blockless_data: Vec::new(),
 
                 mod_type: Some(&MENU_TYPE),
@@ -8707,6 +8813,133 @@ pub(super) mod tests {
                 "no stale badge after placement"
             );
         }
+    }
+
+    #[test]
+    fn menu_attachment_sync_routes_only_to_the_viewing_player() {
+        use sunrise_mod_runtime::attachments::Holder;
+        use sunrise_protocol::{
+            menu_extra,
+            payload_negotiation::{Control, Negotiation},
+        };
+
+        let mut sync = SyncData::empty();
+        sync.builtin.registries.insert(
+            "minecraft:menu".to_string(),
+            sunrise_protocol::registry::Ids::from_names(vec!["minecraft:generic_9x1".to_string()]),
+        );
+        let (mut hub, _bob_rx, mut slab) = hub_with_sync(sync);
+        hub.sync_attachments = true;
+
+        let make_sender = || {
+            let local =
+                crate::raw_payloads::Local::capture(crate::raw_payloads::Side::Server).unwrap();
+            let mut neg = Negotiation::new(local.manifest.clone());
+            neg.receive(Control::Offer(local.manifest.clone())).unwrap();
+            let accepted = neg.accepted().unwrap().to_vec();
+            let transport = crate::raw_payloads::Transport::new(
+                local,
+                crate::raw_payloads::Side::Server,
+                crate::lan::PAYLOAD_RECORD_OVERHEAD,
+            );
+            transport.accept(&accepted).unwrap();
+            transport.finish_configuration().unwrap();
+            let (mut sender, _queued) =
+                crate::lan::PlayerSender::payload_executor_test_sender(transport);
+            sender.menu_extra_rev = menu_extra::ATTACHMENT_REVISION;
+            sender
+        };
+
+        let bob_conn = hub.guests[0].conn;
+        hub.guests.update(0, |g| g.sender = make_sender());
+        let mut ann = Guest::new(
+            slab.alloc_at([2.5, 64., 0.5]),
+            crate::lan::Joined {
+                conn: 2,
+                uuid: 2,
+                name: "Ann".into(),
+                properties: Vec::new(),
+                info: sunrise_protocol::packets::configuration::ClientInformation::new(8),
+                brand: "sunrise".into(),
+                sender: make_sender(),
+                latency: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
+                address: "127.0.0.1:25566".parse().unwrap(),
+                expected: false,
+            },
+            2,
+            [2.5, 64.0, 0.5],
+            8,
+        );
+        ann.dimension = "minecraft:overworld".into();
+        ann.placed = true;
+        hub.guests.push(ann, &mut slab);
+
+        let title = sunrise_core::nbt::Tag::String("Menu".into());
+        let bob_window = hub
+            .open_native_menu(bob_conn, 1, title.clone(), vec![None], &mut slab)
+            .unwrap();
+        let ann_window = hub
+            .open_native_menu(2, 1, title, vec![None], &mut slab)
+            .unwrap();
+        assert_eq!(bob_window, ann_window);
+        let bob_gen = hub.guest(bob_conn).unwrap().menu_generation;
+        let ann_gen = hub.guest(2).unwrap().menu_generation;
+        assert_ne!(bob_gen, ann_gen);
+
+        let recipients = |hub: &Hub, holder| -> Vec<u32> {
+            hub.attachment_recipient_rows(overworld(hub), holder)
+                .map(|g| g.conn)
+                .collect()
+        };
+        let bob_holder = Holder::Menu {
+            window: bob_window,
+            opening: bob_gen,
+        };
+        let ann_holder = Holder::Menu {
+            window: ann_window,
+            opening: ann_gen,
+        };
+        assert_eq!(recipients(&hub, bob_holder), vec![bob_conn]);
+        assert_eq!(recipients(&hub, ann_holder), vec![2]);
+        assert!(
+            recipients(
+                &hub,
+                Holder::Menu {
+                    window: bob_window + 1,
+                    opening: bob_gen,
+                }
+            )
+            .is_empty()
+        );
+        assert!(
+            recipients(
+                &hub,
+                Holder::Menu {
+                    window: 0,
+                    opening: bob_gen,
+                }
+            )
+            .is_empty()
+        );
+
+        // Knowing the opening id alone does not imply support for attachment holder kind 5.
+        hub.guests.update(0, |g| {
+            g.sender.menu_extra_rev = menu_extra::OPENING_REVISION
+        });
+        assert!(recipients(&hub, bob_holder).is_empty());
+        hub.guests.update(0, |g| {
+            g.sender.menu_extra_rev = menu_extra::ATTACHMENT_REVISION
+        });
+        assert_eq!(recipients(&hub, bob_holder), vec![bob_conn]);
+
+        // Removing or closing the opening stops routing sync to the viewer.
+        assert!(
+            hub.remove_container_menu(bob_conn, bob_window, &mut slab)
+                .is_some()
+        );
+        assert!(recipients(&hub, bob_holder).is_empty());
+        hub.finish_close_container(bob_conn, bob_gen);
+        assert!(recipients(&hub, bob_holder).is_empty());
     }
 
     #[test]

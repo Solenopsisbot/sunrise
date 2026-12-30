@@ -139,7 +139,7 @@ mod added_preservation_tests {
     use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1;
     use sunrise_items::items::ItemStack;
     use sunrise_level::containers::BlockEntity;
-    use sunrise_sim::{merchant::exploration_map_from_json, structure_blocks};
+    use sunrise_sim::structure_blocks;
 
     fn game<'a>(
         label: &str,
@@ -183,9 +183,13 @@ mod added_preservation_tests {
         let mut item = ItemStack::new("minecraft:map", 1);
         structure_blocks::set_pending_map(
             &mut item,
-            &exploration_map_from_json(&json!({
-                "destination": "#mapcmd:empty", "skip_existing_chunks": false
-            })),
+            &mod_api::ExplorationMap::new(
+                "mapcmd:empty".to_owned(),
+                "minecraft:mansion".to_owned(),
+                2,
+                50,
+                false,
+            ),
         );
         item
     }

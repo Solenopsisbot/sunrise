@@ -70,6 +70,7 @@ pub(crate) mod tests {
             options: None,
             vanilla_root: PathBuf::new(),
             pack_error: None,
+            rollback: sunrise_client_gameplay::game::client_side::loading_screen::Rollback::None,
             started: Instant::now(),
             panorama_rotation: Default::default(),
             progress: Progress::new(),

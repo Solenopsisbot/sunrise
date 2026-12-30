@@ -39,7 +39,7 @@ LootPredicates	skip:data		registry bootstrap; loot conditions are matched in loo
 MatchBlock.blockMatches	skip:java		static builder
 MatchBlock.getReferencedContextParams	skip:data		validation metadata for context params
 MatchBlock.test	port	crates/sunrise-world/src/loot/conditions.rs::block_predicate_holds	match_block arm: block id, state, property ranges and the block-entity part
-MatchTool.test	port	crates/sunrise-world/src/loot_item_predicates.rs::matches	match_tool arm; gap: minor: item ids, tags and enchantment levels only, other ItemPredicate parts are not read
+MatchTool.test	port	crates/sunrise-world/src/loot/conditions.rs::evaluate	match_tool arm
 TimeCheck	missing		no `time_check` arm in `loot.rs::condition`; no vanilla data file uses it, so only a datapack reaches it
 WeatherCheck.test	port	crates/sunrise-sim/src/advancements.rs::conditions	named command predicates compare both optional fields against Game View's effective weather; channeling remains a separate thunder-only caller
 NbtProviders	skip:data		registry bootstrap
@@ -150,7 +150,7 @@ IdenticalMerger.forMergedIndexes	port	crates/sunrise-core/src/geometry/shape/joi
 IndirectMerger.<init>	skip:java		list wrapper constructor
 IndirectMerger.forMergedIndexes	port	crates/sunrise-core/src/geometry/shape/join.rs::merge
 IndirectMerger.getList	skip:java		list accessor
-MinecartCollisionContext	missing		`game/entities/minecarts.rs::move_cart` has no exclusion for the block a rail rests on or the slope block of an ascending rail, so a cart's move collides with them as with any other block
+MinecartCollisionContext	port	crates/sunrise-world/src/collision_context.rs::CollisionContext::passing	minecart_moves_server.rs::blocks_cart_passes finds the block below the rail and the one a slope climbs to
 NonOverlappingMerger.forMergedIndexes	port	crates/sunrise-core/src/geometry/shape/join.rs::merge
 NonOverlappingMerger.forNonSwappedIndexes	port	crates/sunrise-core/src/geometry/shape/join.rs::merge
 NonOverlappingMerger.getDouble	skip:java		list accessor

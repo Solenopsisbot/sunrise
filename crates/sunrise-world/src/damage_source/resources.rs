@@ -69,6 +69,9 @@ pub fn resource_tags<T: Clone + Ord>(
     for (id, bytes) in resource_files(root, "tags/damage_type")? {
         files.entry(id).or_default().push(bytes);
     }
+    for id in overlay.hidden_tags("damage_type") {
+        files.remove(&id);
+    }
     for (id, versions) in overlay.tag_kind("damage_type") {
         files
             .entry(id)
@@ -215,10 +218,14 @@ impl Catalog {
     /// the separately synchronized registry's, looked up by name.
     pub fn with_packs(&self, root: &Path, overlay: &PackOverlay<'_>) -> io::Result<Self> {
         let mut files = resource_files(root, "damage_type")?;
+        let mut catalog = self.clone();
+        for id in overlay.hidden("damage_type") {
+            files.remove(id);
+            catalog.ids.remove(id);
+        }
         for (id, versions) in overlay.kind("damage_type") {
             files.insert(id.into(), PackOverlay::top(versions).to_vec());
         }
-        let mut catalog = self.clone();
         for (id, bytes) in files {
             // Preserve number literals for the typed decoder, as Gson does.
             let fields: BTreeMap<String, &serde_json::value::RawValue> = // LOOKUP

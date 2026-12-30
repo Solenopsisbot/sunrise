@@ -359,6 +359,10 @@ pub trait LootStackAccess: LootToolAccess {
     fn ominous_amplifier(&self) -> Option<i32>;
     fn exploration(&self) -> Option<LootExplorationView<'_>>;
     fn names(&self) -> &[(String, Value)];
+    /// The candidate itself, for the engine that owns its type.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
 }
 
 /// A borrowed, signed loot candidate, not an occupied inventory slot.

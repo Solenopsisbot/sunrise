@@ -95,16 +95,27 @@ fn dancing(
     _game: &sunrise_gameplay::game::ServerGame<'_>,
     lp: &sunrise_gameplay::game::server_side::ServerTurn,
 ) -> bool {
-    lp.common
+    let (key, mob) = lp
+        .common
         .lv
         .bodies
         .mobs
         .iter()
         .find(|(_, m)| m.species() == sunrise_sim::mobs::Species::Allay)
-        .expect("the allay")
-        .1
-        .extra
-        .flag
+        .expect("the allay");
+    let mut packed = Vec::new();
+    sunrise_sim::lan::track::pack_entity_non_default(&lp.common.lv.store, key, &mut packed);
+    let synced = packed.iter().any(|entry| {
+        matches!(
+            entry.to_wire(),
+            (16, _, sunrise_protocol::entity_data::Value::Bool(true))
+        )
+    });
+    assert_eq!(
+        synced, mob.extra.flag,
+        "AllayC::DATA_DANCING must match m.extra.flag immediately"
+    );
+    synced
 }
 
 fn play(
@@ -127,20 +138,28 @@ fn stopping_the_first_jukebox_stops_the_dance_until_the_other_plays_again() {
     game.with_turn(|game, lp| {
         assert!(!dancing(game, lp));
         play(game, lp, 5, "minecraft:music_disc_cat");
-        step(game, lp, 5);
-        assert!(dancing(game, lp), "jukebox A starts the dance");
+        step(game, lp, 1);
+        assert!(dancing(game, lp), "jukebox A starts the dance on tick 1");
+        step(game, lp, 4);
         play(game, lp, 12, "minecraft:music_disc_cat");
         step(game, lp, 25);
         assert!(dancing(game, lp));
-        // B has played for 25 ticks: its next jukebox_play is 15 ticks away.
+        // B has played for 25 ticks: its next jukebox_play is 15 ticks away (tick 46).
         play(game, lp, 5, "minecraft:air");
-        step(game, lp, 1);
         assert!(
             !dancing(game, lp),
-            "the stop of A, the dance's jukebox, ends it though B still plays"
+            "the stop of A, the dance's jukebox, ends DATA_DANCING at once before the next tick"
         );
-        step(game, lp, 20);
-        assert!(dancing(game, lp), "B's next jukebox_play starts it again");
+        step(game, lp, 15);
+        assert!(
+            !dancing(game, lp),
+            "still stopped before B's next jukebox_play"
+        );
+        step(game, lp, 1);
+        assert!(
+            dancing(game, lp),
+            "B's next jukebox_play starts it again on that exact tick"
+        );
     });
 }
 

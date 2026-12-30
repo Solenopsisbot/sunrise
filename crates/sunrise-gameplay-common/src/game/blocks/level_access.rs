@@ -898,7 +898,7 @@ impl LevelAccess for GameLevel<'_> {
     }
     #[inline]
     fn before_update_shape(
-        &self,
+        &mut self,
         ticks: &mut Ticks,
         pos: BlockPos,
         state: BlockStateId,
@@ -920,6 +920,7 @@ impl LevelAccess for GameLevel<'_> {
                     new,
                 },
             );
+            self.flush_deferred_tick_ops();
         }
     }
     #[allow(clippy::option_option)]
@@ -1164,13 +1165,27 @@ impl LevelAccess for GameLevel<'_> {
         if !(data.is(Class::Chest) || data.is(Class::EnderChest) || data.is(Class::Barrel)) {
             return None;
         }
-        Some(
-            sunrise_gameplay_common::container_openers::recheck_opener_count(
-                self.lid_openers,
-                self.open_containers,
-                (pos.x, pos.y, pos.z),
-            ),
-        )
+        let key = (pos.x, pos.y, pos.z);
+        let generation = self.world.block_entities.generation(&key);
+        // Drop any stale or unowned count when another block entity owns this position.
+        if self.lid_opener_entities.get(&key) != generation.as_ref() {
+            self.lid_openers.remove(&key);
+            self.lid_opener_entities.remove(&key);
+        }
+        // `open_containers` contains only menus whose recorded block-entity generation still matches.
+        let (previous, count) = sunrise_gameplay_common::container_openers::recheck_opener_count(
+            self.lid_openers,
+            self.open_containers,
+            key,
+        );
+        if let Some(generation) = generation {
+            if count == 0 {
+                self.lid_opener_entities.remove(&key);
+            } else {
+                self.lid_opener_entities.insert(key, generation);
+            }
+        }
+        Some((previous, count))
     }
 
     #[inline]
@@ -1266,6 +1281,12 @@ impl LevelAccess for GameLevel<'_> {
     fn biome_name(&self, pos: BlockPos) -> Option<&str> {
         let biome = self.world.biome_at(self.biome_zoom, pos.x, pos.y, pos.z)?;
         Some(&self.biomes.get(biome).name)
+    }
+    #[inline]
+    fn generator_biome_settings(
+        &self,
+    ) -> Option<&sunrise_world::worldgen::live::GeneratorBiomeSettings> {
+        Some(&self.world.generator.as_ref()?.biome_settings)
     }
     #[inline]
     fn world_seed(&self) -> i64 {
@@ -1621,26 +1642,38 @@ impl LevelAccess for GameLevel<'_> {
         let previous = self.world.block_entities.get(&key);
         let previous_present = previous.is_some();
         let previous_fits = previous.is_some_and(|existing| existing.fits(name));
-        if let Some((key, mut entity)) =
-            sunrise_sim::save::decode_block_entity_replacing(&tag, name, previous)
-        {
+        if let Some((key, mut entity)) = sunrise_sim::save::decode_block_entity_replacing(
+            &tag,
+            name,
+            previous,
+            &self.world.item_catalog,
+        ) {
             if let BlockEntity::Sign(sign) = &mut entity {
                 let state = self.world.block(pos.x, pos.y, pos.z);
                 self.apply_sign_defaults_for_missing_sides(state, sign, &tag);
             }
-            let needs_loot = sunrise_sim::save::randomizable_container(&entity, name)
-                && tag.get("LootTable").is_some();
+            crate::game::jukebox_common::settle_loaded_song(
+                &mut entity,
+                self.world.block_entities.get(&key),
+                self.items,
+            );
+            let needs_server = *name == "minecraft:hopper"
+                || (sunrise_sim::save::randomizable_container(&entity, name)
+                    && tag.get("LootTable").is_some());
             if previous_present && !previous_fits {
                 self.world.forget_block_entity_source(key);
             }
+            crate::game::block_items::load_custom_name(self.world, key, &entity, &tag);
             if matches!(entity, BlockEntity::Sculk(_)) || !previous_fits {
                 self.world.block_entities.replace(key, entity);
             } else {
                 self.world.block_entities.insert(key, entity);
             }
+            self.world.set_block_lock(key, &tag);
+            self.world.set_block_components(key, &tag);
             self.notify_block_entity_load_additional(key);
-            if needs_loot {
-                self.emit(LevelEvent::ContainerLootTable { pos, tag });
+            if needs_server {
+                self.emit(LevelEvent::ContainerLoaded { pos, tag });
             }
         }
     }
@@ -1689,6 +1722,14 @@ impl LevelAccess for GameLevel<'_> {
             powered,
         )
     }
+    #[inline]
+    fn set_crafter_triggered(&mut self, pos: BlockPos, triggered: bool) {
+        if let Some(BlockEntity::Crafter(crafter)) =
+            self.world.block_entities.get_mut(&(pos.x, pos.y, pos.z))
+        {
+            crafter.triggered = i32::from(triggered);
+        }
+    }
     /// `PotentSulfurBlockEntity.resetCountdown`.
     #[inline]
     fn reset_potent_sulfur_countdown(&mut self, pos: BlockPos) {
@@ -1731,6 +1772,7 @@ mod placed_block_entity_type_tests {
         let (pos, entity) = sunrise_sim::save::decode_block_entity_for_block(
             &Tag::Compound(nbt),
             "minecraft:suspicious_sand",
+            &Default::default(),
         )
         .expect("the brushable block entity decodes");
         assert_eq!(pos, (1, 64, 2));
@@ -1756,6 +1798,7 @@ mod placed_block_entity_type_tests {
         let (pos, entity) = sunrise_sim::save::decode_block_entity_for_block(
             &Tag::Compound(nbt),
             "minecraft:suspicious_sand",
+            &Default::default(),
         )
         .expect("the brushable block entity decodes despite the foreign processor id");
         assert_eq!(pos, (1, 64, 2));
@@ -1782,6 +1825,7 @@ mod placed_block_entity_type_tests {
             sunrise_sim::save::decode_block_entity_for_block(
                 &Tag::Compound(foreign),
                 "minecraft:stone",
+                &Default::default(),
             )
             .is_none()
         );
@@ -1799,6 +1843,7 @@ mod placed_block_entity_type_tests {
         let (_, entity) = sunrise_sim::save::decode_block_entity_for_block(
             &Tag::Compound(nbt),
             "minecraft:suspicious_gravel",
+            &Default::default(),
         )
         .expect("the brushable block entity decodes");
         let BlockEntity::Brushable(brushable) = entity else {
@@ -1820,6 +1865,7 @@ mod placed_block_entity_type_tests {
         let (_, entity) = sunrise_sim::save::decode_block_entity_for_block(
             &Tag::Compound(nbt),
             "minecraft:waxed_oxidized_copper_chest",
+            &Default::default(),
         )
         .expect("copper chest decodes");
         assert!(matches!(entity, BlockEntity::Chest(slots) if slots.len() == 27));

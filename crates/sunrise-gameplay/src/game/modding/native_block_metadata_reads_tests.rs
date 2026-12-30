@@ -49,6 +49,24 @@ fn solidity_and_full_collision_are_vanillas_cached_answers() {
         let unknown = BlockStateId(u32::MAX as _);
         assert_eq!(tables.block_state_is_solid(unknown), None);
         assert_eq!(tables.block_state_collision_is_full_block(unknown), None);
+        assert_eq!(tables.block_state_can_occlude(unknown), None);
+        for (block, occludes) in [
+            ("minecraft:stone", Some(true)),
+            ("minecraft:lectern", Some(true)),
+            ("minecraft:stone_slab", Some(true)),
+            ("minecraft:air", Some(false)),
+            ("minecraft:glass", Some(false)),
+            ("minecraft:torch", Some(false)),
+        ] {
+            let state = registry
+                .default_state(block)
+                .unwrap_or_else(|| panic!("missing default state for {block}"));
+            assert_eq!(
+                tables.block_state_can_occlude(state),
+                occludes,
+                "{block} can occlude"
+            );
+        }
     });
 }
 

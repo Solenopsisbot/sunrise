@@ -40,6 +40,7 @@ pub(super) fn tick_effects_hurting(
 
 #[derive(Debug)]
 pub(super) struct EffectPass {
+    pub(super) request: Option<ModEffectRequest>,
     pub(super) index: usize,
     pub(super) end: usize,
     pub(super) max_absorption: f32,
@@ -50,6 +51,7 @@ pub(super) struct EffectPass {
 impl EffectPass {
     pub(super) fn new(m: &Mob) -> Self {
         Self {
+            request: None,
             index: 0,
             end: m.extra.effects.len(),
             max_absorption: crate::mobs::armor::max_absorption(m),
@@ -88,7 +90,7 @@ impl EffectPass {
         mut tick: EffectTick,
     ) -> Self {
         // Removing the active effect does not stop its in-flight tickServer. Keep the expiry inputs in case there is no longer a live row to finish.
-        if tick.detached_expiry.is_none() {
+        if m.extra.effects.get(i).is_some_and(|e| e.id == tick.effect) {
             tick.detached_expiry = Self::detached_expiry_of(m, i, tick.effect, tick.expired);
         }
         let effects = &mut m.extra.effects;
@@ -270,9 +272,33 @@ pub(super) fn tick_effects_until_hurt(
                     if let Some(mods) = mods
                         && let Some(index) = m.extra.effects[i].registry_index
                     {
-                        let tick = mods.tick_mod_effect(index, m, base, synced.read(), count, amp);
-                        expired = !tick.keep;
-                        changes = tick.actions;
+                        match mods.tick_mod_effect(index, m, base, synced.read(), count, amp) {
+                            crate::mobs::ModEffectAnswer::Answered(tick) => {
+                                expired = !tick.keep;
+                                changes = tick.actions;
+                            }
+                            crate::mobs::ModEffectAnswer::NeedsHost => {
+                                assert!(pause_hurt, "writable effect needs the owning turn");
+                                pass.request = Some(ModEffectRequest {
+                                    effect: index,
+                                    tick_count: count,
+                                    amplifier: amp,
+                                    slot: i,
+                                    revision: m.extra.effects_revision,
+                                });
+                                return Some(pass.suspend(
+                                    m,
+                                    i,
+                                    first,
+                                    EffectTick {
+                                        effect,
+                                        expired: false,
+                                        changes: Vec::new().into_iter(),
+                                        detached_expiry: detached_if_expiring,
+                                    },
+                                ));
+                            }
+                        }
                     }
                 }
                 _ => {}

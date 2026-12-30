@@ -48,7 +48,7 @@ impl crate::game::ServerGame<'_> {
             return;
         }
         let Some(info) = self.items().get(&stack.item).cloned() else {
-            lp.common.pl.using = None;
+            self.clear_using_item(lp);
             return;
         };
         self.complete_using_item(lp, slot, stack, &info);
@@ -72,7 +72,7 @@ impl crate::game::ServerGame<'_> {
             self.stopped_using(lp, stack, Some(self.own_entity_id(lp)), hand, 0);
             return;
         }
-        lp.common.pl.using = None;
+        self.clear_using_item(lp);
         self.send_use_item_complete(lp);
         self.apply_use_cooldown(lp, stack);
         if let Some(consumable) = self.consumable(stack) {
@@ -124,7 +124,7 @@ impl crate::game::ServerGame<'_> {
             return false;
         };
         self.with_hand(lp, hand, |game, lp| {
-            let Some((slot, ticks)) = lp.common.pl.using.take() else {
+            let Some((slot, ticks)) = game.take_using_item(lp) else {
                 return false;
             };
             let Some(stack) = game.stack_in(&lp.common, slot).cloned() else {
@@ -285,6 +285,14 @@ impl crate::game::ServerGame<'_> {
         lp: &mut crate::game::server_side::ServerTurn,
         id: u32,
     ) -> bool {
+        self.end_mob_using_item(lp, id, true)
+    }
+    pub(in crate::game::server_side) fn end_mob_using_item(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        id: u32,
+        release: bool,
+    ) -> bool {
         let Some(key) = crate::game::server_side::trading::mob_key(lp, id) else {
             return false;
         };
@@ -311,10 +319,19 @@ impl crate::game::ServerGame<'_> {
         let remaining = ticks_left(self.use_duration(lp, &stack), ticks);
         let hand = if off_hand { Hand::Off } else { Hand::Main };
         let entity = Some(id as i32);
-        let mut canceled = false;
-        self.native_living_entity_use_item_stop(lp, &stack, entity, hand, remaining, &mut canceled);
-        if !canceled {
-            self.native_release_using(lp, &stack, entity, remaining, &mut false);
+        if release {
+            let mut canceled = false;
+            self.native_living_entity_use_item_stop(
+                lp,
+                &stack,
+                entity,
+                hand,
+                remaining,
+                &mut canceled,
+            );
+            if !canceled {
+                self.native_release_using(lp, &stack, entity, remaining, &mut false);
+            }
         }
         self.mob_use_vibration(lp, id, &stack, "minecraft:item_interact_finish");
         self.stopped_using(lp, &stack, entity, hand, remaining);

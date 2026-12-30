@@ -22,6 +22,7 @@ use sunrise_core::position::BlockPos;
 use sunrise_game_data::registries::Registries;
 use sunrise_game_data::tags::TagGeneration;
 use sunrise_gameplay_common::game::advancements_common::TagSources;
+use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
 use sunrise_gameplay_common::game::global_loot_modifiers::root_caps_with;
 use sunrise_gameplay_common::game::location_world::{LevelLocation, LocationRefs};
 use sunrise_gameplay_common::game::loot_types;
@@ -31,7 +32,7 @@ use sunrise_gameplay_common::game::{CommonGame, CommonLevel, Dim, WorldTables};
 use sunrise_items::LootCandidate;
 use sunrise_items::enchant::Enchantments;
 use sunrise_items::equipment::{BODY, SADDLE};
-use sunrise_items::items::{ItemStack, Items};
+use sunrise_items::items::{ItemStack, Items, PredicateNames};
 use sunrise_items::loot_caps::{ItemCaps, ItemRegistries, SequencePool, stack_candidate};
 use sunrise_items::random_sequences::RandomSequences;
 use sunrise_level::biome::Biomes;
@@ -59,9 +60,12 @@ use sunrise_world::loot::access::{
     LootEntityFacts, LootEntityReads, LootError, LootNbtRead, LootSlotSource, MapId, MapSpec,
     SlotRange, WeatherFacts,
 };
-use sunrise_world::loot::bind::{GenerationSources, LootGeneration, LootReadNeeds, LootRegistry};
+use sunrise_world::loot::bind::{
+    GenerationSources, LootGeneration, LootReadNeeds, LootRegistry, TextLine,
+};
 use sunrise_world::loot::global_modifiers::GlobalLootModifiers;
-use sunrise_world::loot::kinds::RegistryKind;
+use sunrise_world::loot::kinds::{EntityTarget, RegistryKind};
+use sunrise_world::loot::tree::{FunctionId, TableId};
 use sunrise_world::loot::{LootStackAccess, copy::StorageData};
 use sunrise_world::native_load_context::LoopContext;
 use sunrise_world::registry::{BlockRegistry, BlockStateId};
@@ -72,10 +76,12 @@ struct LoadedRegistries {
     snapshot: Arc<Registries>,
     enchantments: Arc<Enchantments>,
     instruments: FxHashSet<String>,      // LOOKUP
+    songs: FxHashSet<String>,            // LOOKUP
     instrument_tags: FxHashSet<String>,  // LOOKUP
     structure_tags: FxHashSet<String>,   // LOOKUP
     potion_tags: FxHashSet<String>,      // LOOKUP
     world_clock_tags: FxHashSet<String>, // LOOKUP
+    predicate_names: Option<Arc<PredicateNames>>,
 }
 
 impl LoadedRegistries {
@@ -84,10 +90,12 @@ impl LoadedRegistries {
             snapshot: Arc::clone(&items.component_registry),
             enchantments: Arc::clone(&items.enchantments),
             instruments: items.instruments.keys().cloned().collect(), // ORDER-FREE: membership set only
+            songs: items.songs.keys().cloned().collect(), // ORDER-FREE: membership set only
             instrument_tags: items.instrument_tag_order.keys().cloned().collect(),
             structure_tags: items.structure_tag_order.keys().cloned().collect(),
             potion_tags: items.potion_tag_order.keys().cloned().collect(),
             world_clock_tags: items.world_clock_tag_order.keys().cloned().collect(),
+            predicate_names: items.predicate_names.clone(),
         }
     }
 
@@ -104,6 +112,13 @@ impl LoadedRegistries {
             RegistryKind::Potion => sunrise_game_data::potions::potion(id).is_some(),
             RegistryKind::Enchantment => self.enchantments.get(id).is_some(),
             RegistryKind::Instrument => self.instruments.contains(id),
+            RegistryKind::JukeboxSong => self.songs.contains(id),
+            RegistryKind::TrimMaterial | RegistryKind::TrimPattern | RegistryKind::VillagerType => {
+                self.predicate_names
+                    .as_ref()
+                    .and_then(|names| names.has_id(bare_name(registry), id))
+                    .unwrap_or_else(|| prepared() || is_pack_name(id))
+            }
             // The prepared report holds vanilla's types; a mod's register at startup.
             RegistryKind::DataComponentType => {
                 prepared() || sunrise_protocol::item::custom::id(id).is_some()
@@ -114,12 +129,21 @@ impl LoadedRegistries {
 
     fn has_tag(&self, registry: RegistryKind, tag: &Identifier) -> bool {
         let tag = tag.as_str();
+        if let Some(names) = &self.predicate_names
+            && PredicateNames::REGISTRIES.contains(&bare_name(registry))
+        {
+            return names.has_tag(bare_name(registry), tag);
+        }
         match registry {
             RegistryKind::Enchantment => self.enchantments.tags.contains_key(tag),
             RegistryKind::Instrument => self.instrument_tags.contains(tag),
             RegistryKind::Structure => self.structure_tags.contains(tag),
             RegistryKind::Potion => self.potion_tags.contains(tag),
             RegistryKind::WorldClock => self.world_clock_tags.contains(tag),
+            RegistryKind::JukeboxSong
+            | RegistryKind::TrimMaterial
+            | RegistryKind::TrimPattern
+            | RegistryKind::VillagerType => is_pack_name(tag),
             _ => self
                 .snapshot
                 .tags(registry_name(registry))
@@ -127,6 +151,17 @@ impl LoadedRegistries {
                 .any(|name| name == tag),
         }
     }
+}
+
+/// Whether `id` can come from a pack or a mod. For some registries the prepared report, which lists
+/// vanilla's names alone, is all there is: a table that names another one still loads.
+fn is_pack_name(id: &str) -> bool {
+    !id.starts_with("minecraft:")
+}
+
+fn bare_name(registry: RegistryKind) -> &'static str {
+    let name = registry_name(registry);
+    name.strip_prefix("minecraft:").unwrap_or(name)
 }
 
 fn registry_name(registry: RegistryKind) -> &'static str {
@@ -137,10 +172,14 @@ fn registry_name(registry: RegistryKind) -> &'static str {
         RegistryKind::EnvironmentAttribute => "minecraft:environment_attribute",
         RegistryKind::Instrument => "minecraft:instrument",
         RegistryKind::Item => "minecraft:item",
+        RegistryKind::JukeboxSong => "minecraft:jukebox_song",
         RegistryKind::MapDecorationType => "minecraft:map_decoration_type",
         RegistryKind::MobEffect => "minecraft:mob_effect",
         RegistryKind::Potion => "minecraft:potion",
         RegistryKind::Structure => "minecraft:worldgen/structure",
+        RegistryKind::TrimMaterial => "minecraft:trim_material",
+        RegistryKind::TrimPattern => "minecraft:trim_pattern",
+        RegistryKind::VillagerType => "minecraft:villager_type",
         RegistryKind::WorldClock => "minecraft:world_clock",
     }
 }
@@ -250,6 +289,10 @@ impl GenerationSources for ServerGenerationSources<'_> {
             .get_or_init(loot_types::optional_registry)
             .as_deref()
     }
+
+    fn lists_every_registry(&self) -> bool {
+        true
+    }
 }
 
 /// Owned `GenerationSources` over an `Arc<TagGeneration>` and the loaded registries, for background sync-data loaders.
@@ -295,6 +338,10 @@ impl GenerationSources for OwnedGenerationSources {
         self.registry
             .get_or_init(loot_types::optional_registry)
             .as_deref()
+    }
+
+    fn lists_every_registry(&self) -> bool {
+        true
     }
 }
 
@@ -704,24 +751,85 @@ impl LootEntityReads for EmptyEntityReads {
     }
 }
 
+/// The direct source can be discarded before a death roll (notably primed TNT).
+/// Keep its identity, but read the current scoreboard only when the table asks.
+pub(in crate::game) struct RemovedReads<'a> {
+    entity: sunrise_sim::health::DamageEntity,
+    row: EntityTypeRow,
+    holder: HolderScores<'a>,
+}
+
+impl<'a> RemovedReads<'a> {
+    pub(in crate::game) fn new(
+        scope: EntityReadScope<'a>,
+        entity: sunrise_sim::health::DamageEntity,
+    ) -> Option<Self> {
+        Some(Self {
+            entity,
+            row: scope.tags.entity_row(entity.kind)?,
+            holder: HolderScores::entity(scope.scores, entity.uuid),
+        })
+    }
+
+    pub(in crate::game) fn facts(&self) -> LootEntityFacts<'_> {
+        LootEntityFacts {
+            row: self.row,
+            uuid: self.entity.uuid,
+            pos: self.entity.position,
+            flags: EntityFlagFacts::default(),
+            lazy: self,
+        }
+    }
+}
+
+impl LootEntityReads for RemovedReads<'_> {
+    quiet_entity_reads!();
+    fn team(&self) -> Option<&str> {
+        self.holder.team()
+    }
+    fn score(&self, objective: &str) -> Option<i32> {
+        self.holder.score(objective)
+    }
+}
+
 /// The team and scores one score holder's name carries on the scoreboard.
 struct HolderScores<'a> {
     scores: &'a ScoreState,
-    name: String,
+    name: HolderName,
 }
 
-impl HolderScores<'_> {
+enum HolderName {
+    Player(String),
+    Entity([i32; 4], OnceCell<String>),
+}
+
+impl<'a> HolderScores<'a> {
+    fn entity(scores: &'a ScoreState, uuid: [i32; 4]) -> Self {
+        Self {
+            scores,
+            name: HolderName::Entity(uuid, OnceCell::new()),
+        }
+    }
+    fn name(&self) -> &str {
+        match &self.name {
+            HolderName::Player(name) => name,
+            HolderName::Entity(uuid, name) => {
+                name.get_or_init(|| sunrise_sim::save::uuid_text(*uuid))
+            }
+        }
+    }
+
     fn team(&self) -> Option<&str> {
         self.scores
             .board
-            .players_team(&self.name)
+            .players_team(self.name())
             .map(|team| team.name.as_str())
     }
 
     fn score(&self, objective: &str) -> Option<i32> {
         self.scores
             .board
-            .score(&self.name, objective)
+            .score(self.name(), objective)
             .map(|score| score.value)
     }
 }
@@ -880,6 +988,47 @@ pub(in crate::game) struct RollCapture {
     acting: Option<PlayerBody>,
     entities: FxHashMap<EntityKey, StoredCompound>, // LOOKUP
     players: FxHashMap<PlayerBody, CapturedPlayer>, // LOOKUP
+    texts: Vec<CapturedText>,
+}
+
+/// A line of a name or lore as one of the roll's entities resolves it.
+struct CapturedText {
+    seat: ServerOccupant,
+    line: serde_json::Value,
+    resolved: Result<serde_json::Value, String>,
+}
+
+/// What a roll reads that only the whole game can answer: past its entities' live facts, and the lines they resolve.
+pub(in crate::game) struct RollReads {
+    needs: LootReadNeeds,
+    lines: Vec<(EntityTarget, serde_json::Value)>,
+}
+
+impl RollReads {
+    const NONE: Self = Self {
+        needs: LootReadNeeds::NONE,
+        lines: Vec::new(),
+    };
+
+    /// `needs`, with the lines `text` lists when there are any.
+    fn new<'g>(needs: LootReadNeeds, text: impl FnOnce() -> Vec<TextLine<'g>>) -> Self {
+        let lines = if needs.needs_text() {
+            text()
+                .into_iter()
+                .map(|(entity, line)| (entity, line.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self { needs, lines }
+    }
+
+    /// What the item modifier `id` reads.
+    pub(in crate::game) fn of_modifier(generation: &LootGeneration, id: FunctionId) -> Self {
+        Self::new(generation.modifier_read_needs(id), || {
+            generation.modifier_text_lines(id)
+        })
+    }
 }
 
 impl RollCapture {
@@ -894,6 +1043,21 @@ impl RollCapture {
     fn player(&self, body: PlayerBody) -> Option<&OwnedPlayerSnapshot> {
         self.players.get(&body)?.snapshot.as_ref()
     }
+
+    fn text(
+        &self,
+        seat: ServerOccupant,
+        line: &serde_json::Value,
+    ) -> Result<serde_json::Value, LootError> {
+        self.texts
+            .iter()
+            .find(|text| text.seat == seat && text.line == *line)
+            .map_or_else(
+                || Err("it was not captured".to_owned()),
+                |text| text.resolved.clone(),
+            )
+            .map_err(LootError::Effect)
+    }
 }
 
 /// The saved compound of the player body `body`, as the capture of `scope` holds it.
@@ -902,6 +1066,18 @@ fn captured_nbt<'a>(
     body: Option<PlayerBody>,
 ) -> Option<&'a StoredCompound> {
     scope.capture?.player_nbt(body?)
+}
+
+/// `line` as `seat` resolves it, from the capture of `scope`.
+fn captured_text(
+    scope: EntityReadScope<'_>,
+    seat: Option<ServerOccupant>,
+    line: &serde_json::Value,
+) -> Result<serde_json::Value, LootError> {
+    match (scope.capture, seat) {
+        (Some(capture), Some(seat)) => capture.text(seat, line),
+        _ => Err(LootError::Effect("the roll took no capture".into())),
+    }
 }
 
 /// The body of the record a view resolves, `None` for a record with no body now.
@@ -970,21 +1146,116 @@ impl ServerGame<'_> {
             .map(|guest| Target::Guest(guest.conn))
     }
 
-    /// What a roll of `table` reads past its entities' live facts, with the global modifiers every root runs; a table the roll cannot find reads nothing, as the roll fails first.
-    pub(in crate::game) fn table_read_needs(&self, table: &str) -> LootReadNeeds {
+    /// What a roll of `id` reads, with the global modifiers every root runs.
+    pub(in crate::game) fn roll_reads(
+        &self,
+        generation: &LootGeneration,
+        id: TableId,
+    ) -> RollReads {
+        let modifiers = self
+            .server
+            .world_tables
+            .0
+            .as_ref()
+            .map(|tables| tables.loot.global_modifiers());
+        let added: Vec<TableId> = modifiers
+            .into_iter()
+            .flat_map(|modifiers| modifiers.tables())
+            .filter_map(|table| generation.table_id(&Identifier::parse(table).ok()?))
+            .collect();
+        let needs = added
+            .iter()
+            .map(|table| generation.table_read_needs(*table))
+            .chain(modifiers.map(|modifiers| modifiers.read_needs()))
+            .fold(generation.table_read_needs(id), LootReadNeeds::union);
+        RollReads::new(needs, || {
+            std::iter::once(id)
+                .chain(added)
+                .flat_map(|table| generation.table_text_lines(table))
+                .collect()
+        })
+    }
+
+    /// [`Self::roll_reads`] of the table named `table`; one the roll cannot find reads nothing, as the roll fails first.
+    pub(in crate::game) fn table_reads(&self, table: &str) -> RollReads {
         let Some(tables) = self.server.world_tables.0.as_ref() else {
-            return LootReadNeeds::NONE;
+            return RollReads::NONE;
         };
         let generation = server_items(&self.common, tables).loot_generation();
         let Some(id) = Identifier::parse(table)
             .ok()
             .and_then(|id| generation.table_id(&id))
         else {
-            return LootReadNeeds::NONE;
+            return RollReads::NONE;
         };
-        generation
-            .table_read_needs(id)
-            .union(tables.loot.global_modifiers().read_needs())
+        self.roll_reads(generation, id)
+    }
+
+    /// [`Self::capture_roll`], and the lines of `reads` as the subject each names resolves them. Taken before the level random is lent, which a selector may draw from.
+    pub(in crate::game) fn capture_reads<'s>(
+        &mut self,
+        lp: &mut ServerTurn,
+        reads: &RollReads,
+        subjects: impl IntoIterator<Item = (EntityTarget, &'s Subject)> + Clone,
+    ) -> RollCapture {
+        let mut capture = self.capture_roll(
+            lp,
+            reads.needs,
+            subjects.clone().into_iter().map(|(_, subject)| subject),
+        );
+        if reads.lines.is_empty() {
+            return capture;
+        }
+        for (role, subject) in subjects {
+            let mut lines = reads
+                .lines
+                .iter()
+                .filter(|(entity, _)| *entity == role)
+                .map(|(_, line)| line)
+                .peekable();
+            if lines.peek().is_none() {
+                continue;
+            }
+            let (seat, target) = match subject {
+                // No live entity resolves text for a removed one: its reads refuse the line.
+                Subject::Removed(_) => continue,
+                Subject::Store { key, .. } => {
+                    (ServerOccupant::Entity(*key), self.store_target(lp, *key))
+                }
+                Subject::Player(snapshot) => {
+                    let Some(body) = snapshot.body else {
+                        continue;
+                    };
+                    (ServerOccupant::Player(body), self.player_target(body.key))
+                }
+            };
+            let Some(target) = target else {
+                continue;
+            };
+            for line in lines {
+                if capture.text(seat, line).is_ok() {
+                    continue;
+                }
+                let resolved = self
+                    .resolve_text_as(lp, target, line)
+                    .map_err(|error| error.message.plain().to_owned());
+                capture.texts.push(CapturedText {
+                    seat,
+                    line: line.clone(),
+                    resolved,
+                });
+            }
+        }
+        capture
+    }
+
+    /// The target `key`'s entity answers to.
+    fn store_target(&self, lp: &ServerTurn, key: EntityKey) -> Option<Target> {
+        let id = lp.common.lv.store.base(key)?.id.get();
+        if lp.common.lv.bodies.hooks.get(key).is_some() {
+            return Some(Target::Hook(id));
+        }
+        self.level_entity(lp, i32::try_from(id).ok()?)
     }
 
     /// The capture of a roll over `subjects` that reads `needs`: saved compounds only for `NBT`, and the seats they ride, carry and target, down to `SEAT_DEPTH`, only for `RELATIONS`.
@@ -1005,6 +1276,7 @@ impl ServerGame<'_> {
         let mut seats: Vec<(ServerOccupant, usize)> = Vec::new();
         for subject in subjects {
             match subject {
+                Subject::Removed(_) => {}
                 Subject::Store { key, .. } => seats.push((ServerOccupant::Entity(*key), 0)),
                 Subject::Player(snapshot) => {
                     if let Some(body) = snapshot.body {
@@ -1115,10 +1387,7 @@ impl<'a> StoreEntityReads<'a> {
             synced: sunrise_sim::mobs::mob_synced_ref(&scope.level.store, key),
             row: scope.tags.entity_row(base.kind)?,
             baby,
-            holder: HolderScores {
-                scores: scope.scores,
-                name: sunrise_protocol::crypto::uuid_string(base.uuid_u128()),
-            },
+            holder: HolderScores::entity(scope.scores, base.uuid),
             gear: std::array::from_fn(|_| OnceCell::new()),
             vehicle: OnceCell::new(),
             passenger: OnceCell::new(),
@@ -1283,6 +1552,10 @@ impl LootEntityReads for StoreEntityReads<'_> {
             .get(self.key)
             .map(|hook| hook.open_water)
     }
+
+    fn resolve_text(&self, text: &serde_json::Value) -> Result<serde_json::Value, LootError> {
+        captured_text(self.scope, Some(ServerOccupant::Entity(self.key)), text)
+    }
 }
 
 /// `LootEntityFacts` of one resolved player record, projected by its `PlayerView`; the scoreboard holder is the player's name.
@@ -1314,7 +1587,7 @@ impl<'a> PlayerLootReads<'a> {
             console_uuid,
             holder: HolderScores {
                 scores: scope.scores,
-                name: holder.to_owned(),
+                name: HolderName::Player(holder.to_owned()),
             },
             slots: OnceCell::new(),
             vehicle: OnceCell::new(),
@@ -1402,6 +1675,10 @@ impl LootEntityReads for PlayerLootReads<'_> {
 
     fn game_profile(&self) -> Option<Tag> {
         player_profile(&self.player)
+    }
+
+    fn resolve_text(&self, text: &serde_json::Value) -> Result<serde_json::Value, LootError> {
+        captured_text(self.scope, self.body.map(ServerOccupant::Player), text)
     }
 }
 
@@ -1587,6 +1864,11 @@ impl LootEntityReads for OwnedPlayerReads<'_> {
 
     fn game_profile(&self) -> Option<Tag> {
         self.snapshot.profile.clone()
+    }
+
+    fn resolve_text(&self, text: &serde_json::Value) -> Result<serde_json::Value, LootError> {
+        let seat = self.snapshot.body.map(ServerOccupant::Player);
+        captured_text(self.scope, seat, text)
     }
 }
 
@@ -1774,7 +2056,10 @@ impl LootShares {
 }
 
 /// The items a server roll reads: a native mod's set when one is installed, else the world's.
-fn server_items<'a>(common: &'a CommonGame<'_>, tables: &'a WorldTables) -> &'a Arc<Items> {
+pub(in crate::game) fn server_items<'a>(
+    common: &'a CommonGame<'_>,
+    tables: &'a WorldTables,
+) -> &'a Arc<Items> {
     common.server_items.as_ref().unwrap_or(&tables.items)
 }
 
@@ -2003,9 +2288,9 @@ mod tests {
 
     /// A roll captures only what its table reads: nothing, the subject's own compound for `nbt`, its seats' snapshots for relations.
     fn assert_capture_roll_gating(game: &mut ServerGame<'_>, lp: &mut ServerTurn, boat: EntityKey) {
-        assert_eq!(game.table_read_needs("test:nbt"), LootReadNeeds::NBT);
+        assert_eq!(game.table_reads("test:nbt").needs, LootReadNeeds::NBT);
         assert_eq!(
-            game.table_read_needs("test:facts"),
+            game.table_reads("test:facts").needs,
             LootReadNeeds::RELATIONS
         );
         let player = game

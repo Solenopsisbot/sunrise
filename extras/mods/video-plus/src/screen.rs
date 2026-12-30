@@ -16,6 +16,7 @@ use mod_api::{
     ParticleCullingOption, PresentModeOption, RenderControlsChange, ScreenTarget, Text,
     UpscalingMode, VanillaVideoOptionsChange,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 const ROW_W: f32 = 310.0;
@@ -53,12 +54,18 @@ impl Tab {
     }
 }
 
-/// Shared UI state for the Video+ screen (only mutated on user interaction, never per frame).
+/// Shared UI state; the idle tick only reads the atomic dirty flag.
 #[derive(Default)]
 pub struct ScreenState {
-    pub tab: Tab,
-    pub size: [f32; 2],
-    pub in_world: bool,
+    layout: Mutex<ScreenLayout>,
+    rebuild_pending: AtomicBool,
+}
+
+#[derive(Default)]
+struct ScreenLayout {
+    tab: Tab,
+    size: [f32; 2],
+    in_world: bool,
 }
 
 fn tr(key: &str) -> Text {
@@ -212,9 +219,33 @@ fn rect_for(slot: usize) -> [f32; 4] {
     }
 }
 
-fn rebuild_in_place(host: &mut dyn ClientHost, state: &Arc<Mutex<ScreenState>>) {
+/// Defer widget replacement until input has returned, so it cannot destroy the active list.
+fn request_rebuild(state: &Arc<ScreenState>) {
+    state.rebuild_pending.store(true, Ordering::Release);
+}
+
+/// Discard pending work when the owning screen closes.
+pub fn discard_pending_rebuild(state: &Arc<ScreenState>) {
+    state.rebuild_pending.store(false, Ordering::Release);
+}
+
+/// Apply a queued rebuild only while Video+ is the actual foreground widget receiver.
+pub fn apply_pending_rebuild(host: &mut dyn ClientHost, state: &Arc<ScreenState>) {
+    if !state.rebuild_pending.load(Ordering::Acquire) {
+        return;
+    }
+    if host.mod_screen() != Some(MOD_ID) {
+        discard_pending_rebuild(state);
+        return;
+    }
+    if !host
+        .observed_screen_id()
+        .is_some_and(|screen| screen.id == "mod")
+    {
+        return; // A dialog or another overlay owns the widget table until it closes.
+    }
     let (tab, size, in_world) = {
-        let g = state.lock().unwrap_or_else(|e| e.into_inner());
+        let g = state.layout.lock().unwrap_or_else(|e| e.into_inner());
         (g.tab, g.size, g.in_world)
     };
     let render = host.render_controls();
@@ -224,6 +255,9 @@ fn rebuild_in_place(host: &mut dyn ClientHost, state: &Arc<Mutex<ScreenState>>) 
     let Some(widgets) = host.screen_widgets() else {
         return;
     };
+    if !state.rebuild_pending.swap(false, Ordering::AcqRel) {
+        return;
+    }
     let existing: Vec<_> = widgets.children().iter().map(|c| c.id).collect();
     for id in existing {
         widgets.remove(id);
@@ -236,17 +270,18 @@ fn rebuild_in_place(host: &mut dyn ClientHost, state: &Arc<Mutex<ScreenState>>) 
 pub fn mount_from_init(
     host: &dyn ClientHost,
     widgets: &mut dyn ScreenWidgets,
-    state: &Arc<Mutex<ScreenState>>,
+    state: &Arc<ScreenState>,
     screen_rect: [f32; 4],
     in_world: bool,
 ) {
     let size = [screen_rect[2].max(320.0), screen_rect[3].max(200.0)];
     let tab = {
-        let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = state.layout.lock().unwrap_or_else(|e| e.into_inner());
         g.size = size;
         g.in_world = in_world;
         g.tab
     };
+    discard_pending_rebuild(state);
     let render = host.render_controls();
     let caps = host.render_control_capabilities();
     let vanilla = host.graphics_options();
@@ -256,7 +291,7 @@ pub fn mount_from_init(
 #[allow(clippy::too_many_arguments)]
 fn mount_widgets(
     widgets: &mut dyn ScreenWidgets,
-    state: &Arc<Mutex<ScreenState>>,
+    state: &Arc<ScreenState>,
     tab: Tab,
     size: [f32; 2],
     in_world: bool,
@@ -279,12 +314,12 @@ fn mount_widgets(
     for (idx, t) in Tab::ALL.iter().copied().enumerate() {
         let x = start_x + idx as f32 * (tab_w + tab_gap);
         let st = Arc::clone(state);
-        let btn = Button::new([x, 22.0, tab_w, 20.0], tr(t.lang_key()), move |_, host| {
+        let btn = Button::new([x, 22.0, tab_w, 20.0], tr(t.lang_key()), move |_, _host| {
             {
-                let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = st.layout.lock().unwrap_or_else(|e| e.into_inner());
                 g.tab = t;
             }
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         })
         .active(t != tab);
         widgets.add_button(btn);
@@ -313,7 +348,7 @@ fn mount_widgets(
 
 fn build_tab_entries(
     tab: Tab,
-    state: &Arc<Mutex<ScreenState>>,
+    state: &Arc<ScreenState>,
     r: mod_api::RenderControlsState,
     caps: mod_api::RenderControlCapabilities,
     v: mod_api::ClientGraphicsOptions,
@@ -328,7 +363,7 @@ fn build_tab_entries(
 }
 
 fn build_general(
-    state: &Arc<Mutex<ScreenState>>,
+    state: &Arc<ScreenState>,
     r: mod_api::RenderControlsState,
     v: mod_api::ClientGraphicsOptions,
 ) -> Vec<ContainerListEntry> {
@@ -339,9 +374,14 @@ fn build_general(
         [0.0, 2.0, ROW_W, CTRL_H],
         option_label("sunrise_video_plus.preset", tr(preset.lang_key())),
         move |host| {
-            if let Some(next) = next_preset {
+            if let Some(next) = presets::detect_preset(
+                &host.render_controls(),
+                host.graphics_options().render_distance,
+            )
+            .next()
+            {
                 presets::apply_preset(next, host);
-                rebuild_in_place(host, &st);
+                request_rebuild(&st);
             }
         },
     )
@@ -380,7 +420,8 @@ fn toggle_btn(
     slot: usize,
     key: &'static str,
     current: bool,
-    state: &Arc<Mutex<ScreenState>>,
+    state: &Arc<ScreenState>,
+    read: fn(&mod_api::RenderControlsState) -> bool,
     apply: impl Fn(bool) -> RenderControlsChange + Send + 'static,
 ) -> Box<dyn ScreenWidget> {
     let st = Arc::clone(state);
@@ -388,14 +429,15 @@ fn toggle_btn(
         rect_for(slot),
         option_label(key, on_off(current)),
         move |host| {
-            host.apply_render_controls(&apply(!current));
-            rebuild_in_place(host, &st);
+            let next = !read(&host.render_controls());
+            host.apply_render_controls(&apply(next));
+            request_rebuild(&st);
         },
     ))
 }
 
 fn build_quality(
-    state: &Arc<Mutex<ScreenState>>,
+    state: &Arc<ScreenState>,
     r: mod_api::RenderControlsState,
 ) -> Vec<ContainerListEntry> {
     let mut controls: Vec<Box<dyn ScreenWidget>> = Vec::new();
@@ -405,6 +447,7 @@ fn build_quality(
         "sunrise_video_plus.sky",
         r.sky,
         state,
+        |r| r.sky,
         |v| {
             let mut c = RenderControlsChange::default();
             c.sky = Some(v);
@@ -416,6 +459,7 @@ fn build_quality(
         "sunrise_video_plus.fog",
         r.fog,
         state,
+        |r| r.fog,
         |v| {
             let mut c = RenderControlsChange::default();
             c.fog = Some(v);
@@ -427,6 +471,7 @@ fn build_quality(
         "sunrise_video_plus.weather",
         r.weather,
         state,
+        |r| r.weather,
         |v| {
             let mut c = RenderControlsChange::default();
             c.weather = Some(v);
@@ -438,6 +483,7 @@ fn build_quality(
         "sunrise_video_plus.animated_textures",
         r.animated_textures,
         state,
+        |r| r.animated_textures,
         |v| {
             let mut c = RenderControlsChange::default();
             c.animated_textures = Some(v);
@@ -449,6 +495,7 @@ fn build_quality(
         "sunrise_video_plus.dither_cutout_mips",
         r.dither_cutout_mips,
         state,
+        |r| r.dither_cutout_mips,
         |v| {
             let mut c = RenderControlsChange::default();
             c.dither_cutout_mips = Some(v);
@@ -460,6 +507,7 @@ fn build_quality(
         "sunrise_video_plus.dynamic_lights",
         r.dynamic_lights,
         state,
+        |r| r.dynamic_lights,
         |v| {
             let mut c = RenderControlsChange::default();
             c.dynamic_lights = Some(v);
@@ -471,6 +519,7 @@ fn build_quality(
         "sunrise_video_plus.hide_block_particles",
         r.hide_block_particles,
         state,
+        |r| r.hide_block_particles,
         |v| {
             let mut c = RenderControlsChange::default();
             c.hide_block_particles = Some(v);
@@ -509,6 +558,7 @@ fn build_quality(
         "sunrise_video_plus.dynamic_resolution",
         r.dynamic_resolution,
         state,
+        |r| r.dynamic_resolution,
         |v| {
             let mut c = RenderControlsChange::default();
             c.dynamic_resolution = Some(v);
@@ -556,13 +606,13 @@ fn build_quality(
         option_label("sunrise_video_plus.antialiasing", tr(aa_key)),
         move |host| {
             let mut c = RenderControlsChange::default();
-            c.antialiasing = Some(match r.antialiasing {
+            c.antialiasing = Some(match host.render_controls().antialiasing {
                 AntiAliasingMode::Off => AntiAliasingMode::Fxaa,
                 AntiAliasingMode::Fxaa => AntiAliasingMode::Taa,
                 AntiAliasingMode::Taa => AntiAliasingMode::Off,
             });
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -581,8 +631,12 @@ fn build_quality(
             rect_for(up_slot),
             option_label("sunrise_video_plus.upscaling", tr(up_key)),
             move |host| {
+                let current = host.render_controls();
+                if current.antialiasing != AntiAliasingMode::Taa {
+                    return;
+                }
                 let mut c = RenderControlsChange::default();
-                c.upscaling = Some(match r.upscaling {
+                c.upscaling = Some(match current.upscaling {
                     UpscalingMode::Native => UpscalingMode::Quality,
                     UpscalingMode::Quality => UpscalingMode::Balanced,
                     UpscalingMode::Balanced => UpscalingMode::Performance,
@@ -590,7 +644,7 @@ fn build_quality(
                     UpscalingMode::UltraPerformance => UpscalingMode::Native,
                 });
                 host.apply_render_controls(&c);
-                rebuild_in_place(host, &st);
+                request_rebuild(&st);
             },
         )
         .active(r.antialiasing == AntiAliasingMode::Taa),
@@ -635,14 +689,14 @@ fn build_quality(
         ),
         move |host| {
             let mut c = RenderControlsChange::default();
-            c.screenshot_quality = Some(match r.screenshot_quality {
+            c.screenshot_quality = Some(match host.render_controls().screenshot_quality {
                 1 => 2,
                 2 => 4,
                 4 => 8,
                 _ => 1,
             });
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -658,12 +712,12 @@ fn build_quality(
         option_label("sunrise_video_plus.frame_generation", tr(fg_key)),
         move |host| {
             let mut c = RenderControlsChange::default();
-            c.frame_generation = Some(match r.frame_generation {
+            c.frame_generation = Some(match host.render_controls().frame_generation {
                 FrameGenerationMode::Off => FrameGenerationMode::Fsr31,
                 FrameGenerationMode::Fsr31 => FrameGenerationMode::Off,
             });
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -671,7 +725,7 @@ fn build_quality(
 }
 
 fn build_performance(
-    state: &Arc<Mutex<ScreenState>>,
+    state: &Arc<ScreenState>,
     r: mod_api::RenderControlsState,
     caps: mod_api::RenderControlCapabilities,
 ) -> Vec<ContainerListEntry> {
@@ -766,6 +820,7 @@ fn build_performance(
         "sunrise_video_plus.cave_culling",
         r.cave_culling,
         state,
+        |r| r.cave_culling,
         |v| {
             let mut c = RenderControlsChange::default();
             c.cave_culling = Some(v);
@@ -786,13 +841,13 @@ fn build_performance(
             option_label("sunrise_video_plus.gpu_culling", tr(gpu_key)),
             move |host| {
                 let mut c = RenderControlsChange::default();
-                c.gpu_culling = Some(match r.gpu_culling {
+                c.gpu_culling = Some(match host.render_controls().gpu_culling {
                     GpuCullingOption::Off => GpuCullingOption::On,
                     GpuCullingOption::On => GpuCullingOption::Auto,
                     GpuCullingOption::Auto => GpuCullingOption::Off,
                 });
                 host.apply_render_controls(&c);
-                rebuild_in_place(host, &st);
+                request_rebuild(&st);
             },
         )
         .active(caps.gpu_culling == GpuCullingSupport::Offered),
@@ -810,13 +865,13 @@ fn build_performance(
         option_label("sunrise_video_plus.entity_culling", tr(ec_key)),
         move |host| {
             let mut c = RenderControlsChange::default();
-            c.entity_culling = Some(match r.entity_culling {
+            c.entity_culling = Some(match host.render_controls().entity_culling {
                 EntityCullingOption::Off => EntityCullingOption::Synchronous,
                 EntityCullingOption::Synchronous => EntityCullingOption::Asynchronous,
                 EntityCullingOption::Asynchronous => EntityCullingOption::Off,
             });
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -849,13 +904,13 @@ fn build_performance(
         option_label("sunrise_video_plus.particle_culling", tr(pc_key)),
         move |host| {
             let mut c = RenderControlsChange::default();
-            c.particle_culling = Some(match r.particle_culling {
+            c.particle_culling = Some(match host.render_controls().particle_culling {
                 ParticleCullingOption::Off => ParticleCullingOption::Synchronous,
                 ParticleCullingOption::Synchronous => ParticleCullingOption::Asynchronous,
                 ParticleCullingOption::Asynchronous => ParticleCullingOption::Off,
             });
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -873,7 +928,7 @@ fn build_performance(
         option_label("sunrise_video_plus.leaf_culling", tr(lc_key)),
         move |host| {
             let mut c = RenderControlsChange::default();
-            c.leaf_culling = Some(match r.leaf_culling {
+            c.leaf_culling = Some(match host.render_controls().leaf_culling {
                 LeafCullingOption::Off => LeafCullingOption::Hidden,
                 LeafCullingOption::Hidden => LeafCullingOption::Solid,
                 LeafCullingOption::Solid => LeafCullingOption::SolidAggressive,
@@ -881,7 +936,7 @@ fn build_performance(
                 LeafCullingOption::Hollow => LeafCullingOption::Off,
             });
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -890,6 +945,7 @@ fn build_performance(
         "sunrise_video_plus.opaque_ice",
         r.opaque_ice,
         state,
+        |r| r.opaque_ice,
         |v| {
             let mut c = RenderControlsChange::default();
             c.opaque_ice = Some(v);
@@ -901,6 +957,7 @@ fn build_performance(
         "sunrise_video_plus.cache_shulker_boxes",
         r.cache_shulker_boxes,
         state,
+        |r| r.cache_shulker_boxes,
         |v| {
             let mut c = RenderControlsChange::default();
             c.cache_shulker_boxes = Some(v);
@@ -912,6 +969,7 @@ fn build_performance(
         "sunrise_video_plus.cache_signs",
         r.cache_signs,
         state,
+        |r| r.cache_signs,
         |v| {
             let mut c = RenderControlsChange::default();
             c.cache_signs = Some(v);
@@ -923,6 +981,7 @@ fn build_performance(
         "sunrise_video_plus.cache_decorated_pots",
         r.cache_decorated_pots,
         state,
+        |r| r.cache_decorated_pots,
         |v| {
             let mut c = RenderControlsChange::default();
             c.cache_decorated_pots = Some(v);
@@ -934,6 +993,7 @@ fn build_performance(
         "sunrise_video_plus.cache_bells",
         r.cache_bells,
         state,
+        |r| r.cache_bells,
         |v| {
             let mut c = RenderControlsChange::default();
             c.cache_bells = Some(v);
@@ -945,6 +1005,7 @@ fn build_performance(
         "sunrise_video_plus.cache_chests",
         r.cache_chests,
         state,
+        |r| r.cache_chests,
         |v| {
             let mut c = RenderControlsChange::default();
             c.cache_chests = Some(v);
@@ -956,6 +1017,7 @@ fn build_performance(
         "sunrise_video_plus.cache_banners",
         r.cache_banners,
         state,
+        |r| r.cache_banners,
         |v| {
             let mut c = RenderControlsChange::default();
             c.cache_banners = Some(v);
@@ -967,6 +1029,7 @@ fn build_performance(
         "sunrise_video_plus.cache_copper_golem_statues",
         r.cache_copper_golem_statues,
         state,
+        |r| r.cache_copper_golem_statues,
         |v| {
             let mut c = RenderControlsChange::default();
             c.cache_copper_golem_statues = Some(v);
@@ -978,6 +1041,7 @@ fn build_performance(
         "sunrise_video_plus.battery_mode",
         r.battery_mode,
         state,
+        |r| r.battery_mode,
         |v| {
             let mut c = RenderControlsChange::default();
             c.battery_mode = Some(v);
@@ -989,7 +1053,7 @@ fn build_performance(
 }
 
 fn build_advanced(
-    state: &Arc<Mutex<ScreenState>>,
+    state: &Arc<ScreenState>,
     r: mod_api::RenderControlsState,
     caps: mod_api::RenderControlCapabilities,
 ) -> Vec<ContainerListEntry> {
@@ -1007,14 +1071,14 @@ fn build_advanced(
         option_label("sunrise_video_plus.present_mode", tr(pm_key)),
         move |host| {
             let mut c = RenderControlsChange::default();
-            c.present_mode = Some(match r.present_mode {
+            c.present_mode = Some(match host.render_controls().present_mode {
                 PresentModeOption::Auto => PresentModeOption::Fifo,
                 PresentModeOption::Fifo => PresentModeOption::Mailbox,
                 PresentModeOption::Mailbox => PresentModeOption::Immediate,
                 PresentModeOption::Immediate => PresentModeOption::Auto,
             });
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -1028,12 +1092,12 @@ fn build_advanced(
         option_label("sunrise_video_plus.pacing", tr(pace_key)),
         move |host| {
             let mut c = RenderControlsChange::default();
-            c.pacing = Some(match r.pacing {
+            c.pacing = Some(match host.render_controls().pacing {
                 FramePacingOption::Efficient => FramePacingOption::Precise,
                 FramePacingOption::Precise => FramePacingOption::Efficient,
             });
             host.apply_render_controls(&c);
-            rebuild_in_place(host, &st);
+            request_rebuild(&st);
         },
     )));
 
@@ -1047,9 +1111,9 @@ fn build_advanced(
             ),
             move |host| {
                 let mut c = RenderControlsChange::default();
-                c.translucent_batching = Some(!r.translucent_batching);
+                c.translucent_batching = Some(!host.render_controls().translucent_batching);
                 host.apply_render_controls(&c);
-                rebuild_in_place(host, &st);
+                request_rebuild(&st);
             },
         )
         .active(caps.translucent_batching_offered),
@@ -1059,7 +1123,7 @@ fn build_advanced(
 }
 
 fn build_hdr(
-    state: &Arc<Mutex<ScreenState>>,
+    state: &Arc<ScreenState>,
     r: mod_api::RenderControlsState,
     caps: mod_api::RenderControlCapabilities,
 ) -> Vec<ContainerListEntry> {
@@ -1077,13 +1141,13 @@ fn build_hdr(
             option_label("sunrise_video_plus.hdr", tr(hdr_key)),
             move |host| {
                 let mut c = RenderControlsChange::default();
-                c.hdr = Some(match r.hdr {
+                c.hdr = Some(match host.render_controls().hdr {
                     HdrOutputOption::Off => HdrOutputOption::On,
                     HdrOutputOption::On => HdrOutputOption::Auto,
                     HdrOutputOption::Auto => HdrOutputOption::Off,
                 });
                 host.apply_render_controls(&c);
-                rebuild_in_place(host, &st);
+                request_rebuild(&st);
             },
         )
         .active(caps.hdr_offered && !caps.hdr_held),
@@ -1099,9 +1163,9 @@ fn build_hdr(
             ),
             move |host| {
                 let mut c = RenderControlsChange::default();
-                c.hdr_smooth_gradients = Some(!r.hdr_smooth_gradients);
+                c.hdr_smooth_gradients = Some(!host.render_controls().hdr_smooth_gradients);
                 host.apply_render_controls(&c);
-                rebuild_in_place(host, &st);
+                request_rebuild(&st);
             },
         )
         .active(caps.wide_frame_supported),
@@ -1126,9 +1190,9 @@ fn build_hdr(
             option_label("sunrise_video_plus.hdr_lighting", on_off(r.hdr_lighting)),
             move |host| {
                 let mut c = RenderControlsChange::default();
-                c.hdr_lighting = Some(!r.hdr_lighting);
+                c.hdr_lighting = Some(!host.render_controls().hdr_lighting);
                 host.apply_render_controls(&c);
-                rebuild_in_place(host, &st);
+                request_rebuild(&st);
             },
         )
         .active(caps.hdr_active && !caps.hdr_pack_lights),
@@ -1255,3 +1319,6 @@ fn build_hdr(
 
     pair_entries(controls)
 }
+
+#[cfg(test)]
+mod tests;

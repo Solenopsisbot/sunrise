@@ -383,10 +383,10 @@ pub enum LevelEvent {
         volume: f32,
         pitch: f32,
     },
-    /// A placed template's container whose data has a `LootTable`
-    /// (`RandomizableContainer.tryLoadLootTable`): the caller keeps the table
-    /// and rolls it, as for a container a command gives one.
-    ContainerLootTable {
+    /// A placed template's hopper, or its container whose data has a `LootTable`
+    /// (`RandomizableContainer.tryLoadLootTable`): the caller keeps the hopper's cooldown, and
+    /// the table, which it rolls as for a container a command gives one.
+    ContainerLoaded {
         pos: BlockPos,
         tag: sunrise_core::nbt::Tag,
     },
@@ -457,7 +457,7 @@ pub enum LevelEvent {
         a: i32,
         b: i32,
     },
-    /// A player-side effect of [`Behaviours::use_without_item`].
+    /// A player-side effect of block interaction or placement.
     Player {
         pos: BlockPos,
         state: BlockStateId,
@@ -933,7 +933,7 @@ pub trait LevelAccess: BlockEntityNeighbors {
     /// default does nothing.
     #[allow(clippy::too_many_arguments)]
     fn before_update_shape(
-        &self,
+        &mut self,
         _ticks: &mut Ticks,
         _pos: BlockPos,
         _state: BlockStateId,
@@ -1275,6 +1275,9 @@ pub trait LevelAccess: BlockEntityNeighbors {
     ) -> Option<(bool, bool)> {
         None
     }
+    /// `CrafterBlockEntity.setTriggered` for the crafter block entity at `pos`,
+    /// written with the block state (`CrafterBlock.neighborChanged`).
+    fn set_crafter_triggered(&mut self, _pos: BlockPos, _triggered: bool) {}
     /// `PotentSulfurBlockEntity.resetCountdown` for the potent sulfur block
     /// entity at `pos` (`PotentSulfurBlock.validBlockState`).
     fn reset_potent_sulfur_countdown(&mut self, _pos: BlockPos) {}
@@ -1577,6 +1580,10 @@ pub trait LevelAccess: BlockEntityNeighbors {
     fn biome_name(&self, _pos: BlockPos) -> Option<&str> {
         None
     }
+    /// Active chunk generator's biome-generation override (`ChunkGenerator.getBiomeGenerationSettings`).
+    fn generator_biome_settings(&self) -> Option<&crate::worldgen::live::GeneratorBiomeSettings> {
+        None
+    }
     /// World seed (`WorldGenLevel.getSeed`) for seed-derived feature noise.
     fn world_seed(&self) -> i64 {
         0
@@ -1610,6 +1617,18 @@ pub trait GameplayStateSource {
 
 /// Immutable vanilla block-behaviour tables. Build once with [`Behaviours::load`].
 pub struct Behaviours {
+    tables: Arc<BlockTables>,
+    occlusion_cache: RwLock<FxHashMap<(i32, i32, u8), bool>>, // LOOKUP
+    growth: growth::Growth,
+    /// The open world's NeoForge block data maps.
+    block_maps: block_maps::Slot,
+    /// The open world's fluid interactions: vanilla's two lava rules and the mods' entries.
+    fluid_interactions: fluid_interactions::Slot,
+}
+
+/// What the prepared resources say about every block, the same for each world and
+/// thread of one resource set, so gameplay and world generation share one copy.
+pub struct BlockTables {
     pub table: StateTable,
     pub props: Props,
     pub named: Named,
@@ -1617,6 +1636,7 @@ pub struct Behaviours {
     pub item_axes: Arc<FxHashSet<String>>,            // LOOKUP
     all_tags: FxHashMap<String, Arc<data::BlockSet>>, // LOOKUP
     facts: Vec<StateFacts>,
+    leaf_distances: Box<[i32]>,
     shapes: Vec<VoxelShape>,
     shape_info: Vec<data::ShapeInfo>,
     pub fluid_tags: data::FluidTags,
@@ -1627,12 +1647,41 @@ pub struct Behaviours {
     liquid_blocks: FluidBlockBindings,
     /// Uncached (position- or block-entity-dependent) collision shapes.
     dynamic: FxHashMap<BlockStateId, crate::dynamic_support::DynamicSupport>, // LOOKUP
-    occlusion_cache: RwLock<FxHashMap<(i32, i32, u8), bool>>, // LOOKUP
-    growth: growth::Growth,
-    /// The open world's NeoForge block data maps.
-    block_maps: block_maps::Slot,
-    /// The open world's fluid interactions: vanilla's two lava rules and the mods' entries.
-    fluid_interactions: fluid_interactions::Slot,
+}
+
+impl std::ops::Deref for Behaviours {
+    type Target = BlockTables;
+    fn deref(&self) -> &BlockTables {
+        &self.tables
+    }
+}
+
+/// Tests edit the tables of the instance they built.
+#[cfg(test)]
+impl std::ops::DerefMut for Behaviours {
+    fn deref_mut(&mut self) -> &mut BlockTables {
+        Arc::get_mut(&mut self.tables).expect("a test edits tables it does not share")
+    }
+}
+
+impl From<BlockTables> for Behaviours {
+    fn from(tables: BlockTables) -> Self {
+        Self::from(Arc::new(tables))
+    }
+}
+
+impl From<Arc<BlockTables>> for Behaviours {
+    fn from(tables: Arc<BlockTables>) -> Self {
+        let behaviours = Self {
+            tables,
+            occlusion_cache: Default::default(),
+            growth: Default::default(),
+            block_maps: Default::default(),
+            fluid_interactions: Default::default(),
+        };
+        behaviours.install_vanilla_fluid_interactions();
+        behaviours
+    }
 }
 
 impl Behaviours {
@@ -2226,6 +2275,17 @@ impl Behaviours {
         state: BlockStateId,
     ) {
         self.sim(level, ticks).entity_inside_state(pos, state);
+    }
+    /// Like [`Self::entity_inside`] for one entity whose move passes through
+    /// `pos` and that doesn't ignore block triggers: it presses a tripwire
+    /// (`TripWireBlock.entityInside`) even when it has already left.
+    pub fn entity_passes<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        pos: BlockPos,
+    ) {
+        self.sim(level, ticks).entity_passes(pos);
     }
     /// Whether [`Self::entity_inside`] may do anything at a block of `state`:
     /// the entity-sensing blocks' classes it looks for. At any other block it

@@ -214,6 +214,7 @@ pub(crate) mod test_store {
             age: 0,
             lifespan: ItemEntity::LIFETIME,
             pickup_delay: 0,
+            last_move: None,
             bob_offset: 0.0,
             stack_revision: 0,
             sync_delta: sunrise_sim::store::entity_store::SyncBits::EMPTY,

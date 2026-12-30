@@ -21,6 +21,8 @@ fn fluid_tooltip_lets_each_mod_edit_the_lines_in_turn() {
         &TestHost,
         calls::FluidTooltipCall {
             stack: &FluidStack,
+            advanced: false,
+            player: None,
             lines: &mut lines,
         },
     );

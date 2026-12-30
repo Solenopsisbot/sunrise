@@ -5,9 +5,9 @@ use sunrise_gameplay_common::game::mounts_common::steering_item;
 use sunrise_items::items::EntityTypeTags;
 use sunrise_sim::{
     lan::{PlayerKey, player_record::PlayerBody},
+    minecart_types::behavior_spec,
     mobs::{Mob, Species, happy_ghast},
     store::{
-        classes_generated::kind_spec,
         entity_store::{FamilyBody, PlayerSyncedBody, StoreView},
         occupant::ServerOccupant,
         riding::RidingGraph,
@@ -259,7 +259,7 @@ impl ControlFacts<ServerOccupant> for ServerFacts<'_> {
                 .store
                 .base(key)
                 .filter(|b| !b.is_removed())
-                .and_then(|b| kind_spec(b.kind))
+                .and_then(|b| behavior_spec(b.kind))
                 .is_some_and(|spec| spec.traits.is_mob),
         }
     }

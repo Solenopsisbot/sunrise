@@ -497,6 +497,9 @@ pub(crate) mod loot_kill_target_tests {
 }
 
 #[cfg(test)]
+#[path = "entity_slot_tests.rs"]
+mod entity_slot_tests;
+#[cfg(test)]
 #[path = "loot_slot_tests.rs"]
 pub(crate) mod loot_slot_tests;
 use sunrise_gameplay_common::game::chat_common::ChatCommonGameExt1 as _;

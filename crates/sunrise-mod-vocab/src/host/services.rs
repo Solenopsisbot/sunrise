@@ -61,6 +61,22 @@ pub trait ClientSession {
         unimplemented!("ClientSession::client_server")
     }
     /// Side: client.
+    /// The disconnect bound to the active Disconnected screen, or `Ok(None)` after
+    /// replacement. A reason the API cannot carry is returned as an error. No plaintext
+    /// is substituted.
+    fn client_last_disconnect(&self) -> Result<Option<ClientDisconnect>, ClientSessionReadError> {
+        Err(ClientSessionReadError::Unavailable)
+    }
+    /// Side: client.
+    /// Queue one bounded reconnect to the bound screen's ordinary, non-transfer target.
+    /// True once queued. False, with nothing queued, before the shared backoff delay (5, 10,
+    /// 20, 40, then 60 seconds after the disconnect) has passed, so ask again later; also false
+    /// after five attempts, for a disconnect that is not retried (`Kicked`, `Other`), a redacted
+    /// address, a reconnect already queued or offered, or no bound screen.
+    fn client_reconnect(&self) -> bool {
+        false
+    }
+    /// Side: client.
     /// A shared snapshot of the applied language code, not a pending options selection.
     /// None outside a logged-in client world. The snapshot can outlive the host borrow
     /// and does not change when a different language is applied. Read `ClientHost::is_paused`

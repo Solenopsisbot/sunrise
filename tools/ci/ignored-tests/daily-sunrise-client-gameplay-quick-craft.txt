@@ -1,1 +1,7 @@
+sunrise-client-gameplay game::client_side::native_menu_refs::tests::a_double_click_gathers_over_a_barrel lib daily game-boot
+sunrise-client-gameplay game::client_side::native_menu_refs::tests::a_double_click_gathers_over_a_mod_menu lib daily game-boot
+sunrise-client-gameplay game::client_side::native_menu_refs::tests::a_drag_spreads_over_mod_menu_slots lib daily game-boot
+sunrise-client-gameplay game::client_side::native_menu_refs::tests::a_new_container_screen_forgets_the_last_quick_move lib daily game-boot
+sunrise-client-gameplay game::client_side::native_menu_refs::tests::a_press_adds_no_slot_to_its_drag lib daily game-boot
+sunrise-client-gameplay game::client_side::native_menu_refs::tests::creative_display_slots_take_no_drag_or_double_click lib daily game-boot
 sunrise-client-gameplay game::client_side::native_menu_refs::tests::quick_craft_slot_count_and_cancel_cover_takeover_split_and_next_click lib daily game-boot

@@ -1,0 +1,2 @@
+# PlayerInsideAccess::lava_hurt hit-acceptance and error-recording test (PR #7730).
+sunrise-sim motion::tests::player_inside_lava_hurt_reports_actual_hit_acceptance_and_records_first_error lib daily resources

@@ -169,7 +169,9 @@ fn fields(
             map.entry("Items".into())
                 .or_insert_with(|| Tag::List(Vec::new()));
         }
-        if let Some(lock) = lock {
+        if !m.lockable() {
+            map.remove_str("lock");
+        } else if let Some(lock) = lock {
             map.insert("lock".into(), lock.clone());
         }
         if let Some(name) = custom_name {
@@ -192,6 +194,9 @@ fn fields(
         }
         return map;
     }
+    let id = block_entity_id(e, block);
+    let lock = lock.filter(|_| crate::block_entity_nbt::keeps_lock(id));
+    let custom_name = custom_name.filter(|_| crate::block_entity_nbt::keeps_custom_name(id));
     let item_to_nbt =
         |stack: &crate::items::ItemStack| sunrise_items::item_nbt::item_to_nbt(stack, items);
     let encode_items = |slots: &[Option<crate::items::ItemStack>]| {
@@ -449,6 +454,68 @@ mod tests {
     }
 
     #[test]
+    fn only_nameable_and_lockable_blocks_save_an_external_name_and_lock() {
+        let name = Tag::String("Larder".into());
+        let lock = Tag::compound([("items", Tag::String("minecraft:stick".into()))]);
+        let saved = |block: &str| {
+            let entity = BlockEntity::for_block(block).unwrap_or_else(|| panic!("{block}"));
+            let extra = || DataFields {
+                lock: Some(&lock),
+                custom_name: Some(&name),
+                ..Default::default()
+            };
+            let items = Default::default();
+            let view = data((1, 2, 3), &entity, block, extra(), &items);
+            let chunk = encode_with((1, 2, 3), &entity, block, extra(), &items, |_| None);
+            for key in ["CustomName", "lock"] {
+                assert_eq!(view.get(key), chunk.get(key), "{block} {key}");
+            }
+            (
+                view.get("CustomName") == Some(&name),
+                view.get("lock") == Some(&lock),
+            )
+        };
+        for block in [
+            "minecraft:lectern",
+            "minecraft:chiseled_bookshelf",
+            "minecraft:campfire",
+            "minecraft:jukebox",
+            "minecraft:bell",
+            "minecraft:beehive",
+            "minecraft:ender_chest",
+            "minecraft:oak_sign",
+            "minecraft:conduit",
+            "minecraft:daylight_detector",
+        ] {
+            assert_eq!(saved(block), (false, false), "{block}");
+        }
+        for block in [
+            "minecraft:enchanting_table",
+            "minecraft:white_banner",
+            "minecraft:command_block",
+        ] {
+            assert_eq!(saved(block), (true, false), "{block}");
+        }
+        for block in [
+            "minecraft:chest",
+            "minecraft:trapped_chest",
+            "minecraft:barrel",
+            "minecraft:hopper",
+            "minecraft:dispenser",
+            "minecraft:dropper",
+            "minecraft:furnace",
+            "minecraft:smoker",
+            "minecraft:blast_furnace",
+            "minecraft:brewing_stand",
+            "minecraft:shulker_box",
+            "minecraft:crafter",
+            "minecraft:beacon",
+        ] {
+            assert_eq!(saved(block), (true, true), "{block}");
+        }
+    }
+
+    #[test]
     fn furnace_brewing_crafter_and_beacon_data_match_java_save_order() {
         use crate::items::ItemStack;
         let parse = |s: &str| sunrise_core::nbt::parse_snbt(s).unwrap().0;
@@ -588,6 +655,7 @@ mod tests {
             &filled,
             9,
             &path,
+            &Default::default(),
         )
         .unwrap();
         assert_eq!(loaded.items[1], Some(ItemStack::new("minecraft:stone", 4)));
@@ -607,6 +675,7 @@ mod tests {
             &java,
             9,
             &path,
+            &Default::default(),
         )
         .unwrap();
         assert_eq!(loaded.items[0], Some(ItemStack::new("minecraft:dirt", 2)));

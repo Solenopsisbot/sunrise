@@ -49,7 +49,7 @@ fn block_tag_logs_uses_block_items_and_rejects_hash() {
         r#"{"type":"neoforge:block_tag","tag":"fixture:wall_signs"}"#,
         &alias_items,
     );
-    assert_eq!(wall.order, ["minecraft:oak_sign"]);
+    assert_eq!(*wall.order, ["minecraft:oak_sign"]);
     assert!(
         Ingredient::parse(
             &serde_json::json!({"type":"neoforge:block_tag","tag":"#minecraft:logs"}),

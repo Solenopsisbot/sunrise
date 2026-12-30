@@ -496,9 +496,12 @@ impl crate::game::ServerGame<'_> {
             return;
         };
         let id = pending.attacker.0;
-        lp.pl.combat.0.last_hurt_by = pending
-            .credit
-            .then(|| (pending.attacker.clone(), self.level_data.game_time));
+        // `resolveMobResponsibleForDamage`: a cause that is not living leaves the last attacker.
+        if pending.living {
+            lp.pl.combat.0.last_hurt_by = pending
+                .credit
+                .then(|| (pending.attacker.clone(), self.level_data.game_time));
+        }
         self.resolve_player_responsible_for_player(
             lp,
             id,
@@ -761,6 +764,17 @@ impl crate::game::ServerGame<'_> {
         let stack = view.items().main_hand()?;
         has_custom_name(stack).then(|| self.stack_display_name(stack))
     }
+    /// `ArmorStand.getMainHandItem().getDisplayName()` when it has a custom name.
+    pub(in crate::game::server_side) fn stand_main_hand_custom_name(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        id: u32,
+    ) -> Option<Text> {
+        let key = crate::game::commands::entity_key_of(&lp.common.lv.store, id)?;
+        let stand = lp.common.lv.bodies.armor_stands.get(key)?;
+        let stack = stand.equipment.get(0)?;
+        has_custom_name(stack).then(|| self.stack_display_name(stack))
+    }
     /// The killer's item for `getLocalizedDeathMessage` and
     /// `getMessageForAssistedFall`: a player's as recorded, a mob's now.
     pub(in crate::game::server_side) fn entry_item(
@@ -958,10 +972,30 @@ impl crate::game::ServerGame<'_> {
         };
         // The cause's display name: a mob that is gone (a creeper that blew
         // up) is still named by its blast.
-        let name = |g: &Self, who: Who| match who {
+        let name = |g: &Self, who: Who| {
+            match who {
             Who::Player => player.clone(),
             Who::Mob(id) => g
                 .mob_display_name(lp, id)
+                .or_else(|| {
+                    mod_api::EntityId::new(id)
+                        .and_then(|eid| lp.common.lv.store.by_id(eid))
+                        .and_then(|occ| match occ {
+                            ServerOccupant::Entity(key) => lp
+                                .common
+                                .lv
+                                .store
+                                .base(key)
+                                .and_then(|b| {
+                                    sunrise_gameplay_common::game::native_entity_refs_common::store_family(
+                                        b.kind,
+                                    )
+                                })
+                                .map(|family| Target::from_family(family, id)),
+                            _ => None,
+                        })
+                        .map(|t| g.target_name(lp, t))
+                })
                 .or_else(|| {
                     lp.pl
                         .combat
@@ -972,6 +1006,7 @@ impl crate::game::ServerGame<'_> {
                         .map(|(_, n)| n.clone())
                 })
                 .map(|n| (id, n)),
+        }
         };
         let entries = m
             .combat
@@ -1513,6 +1548,10 @@ pub(in crate::game) mod kill_credit_tests {
 #[cfg(any(test, feature = "test-support"))]
 #[path = "combat/bee_sting_tests.rs"]
 pub mod bee_sting_tests;
+
+#[cfg(test)]
+#[path = "combat/death_message_tests.rs"]
+mod death_message_tests;
 
 use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt1 as _;
 

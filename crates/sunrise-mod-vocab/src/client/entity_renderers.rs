@@ -35,22 +35,8 @@ pub struct EntityRenderState {
     /// Squared distance from `position` to the active view's camera position
     /// (`EntityRenderState.distanceToCameraSq`).
     pub distance_to_camera_sq: f64,
-    /// A living entity's own frame (`LivingEntityRenderState`); none for any other entity.
-    pub living: Option<LivingRenderState>,
-    /// The remaining primed-TNT fuse, in ticks, as vanilla draws it (`fuse - partial + 1`);
-    /// `Some` for `minecraft:tnt`, none for any other entity.
-    pub tnt_fuse: Option<f32>,
-    /// An experience orb's value (`ExperienceOrb.DATA_VALUE`); some for an orb, none for
-    /// every other family.
-    pub orb_value: Option<i32>,
-    /// A painting's own frame ([`PaintingRenderState`]); none for any other entity.
-    pub painting: Option<PaintingRenderState>,
-    /// An item frame or glow item frame's own frame ([`ItemFrameRenderState`]); none for any
-    /// other entity.
-    pub item_frame: Option<ItemFrameRenderState>,
-    /// A general entity's immutable synced fields, including changes and removals received
-    /// since pairing. The snapshot stays fixed for this frame. `None` for other families.
-    pub attachments: Option<crate::EntityRenderAttachments>,
+    /// The one family payload this entity carries; `None` for a family with no payload of its own.
+    pub payload: EntityRenderPayload,
     /// Typed per-frame render data attached by `register_render_state_modifiers` after vanilla
     /// extraction.
     pub(crate) render_data: crate::RenderStateData,
@@ -60,7 +46,97 @@ pub struct EntityRenderState {
     pub(crate) equipment: Option<Box<[Option<crate::ItemStack>; 4]>>,
 }
 
+/// One family's render payload: one payload at a time.
+// no wire: lives in the native entity render state.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub enum EntityRenderPayload {
+    /// An entity with no family payload of its own.
+    None,
+    /// A living entity's frame.
+    Living(LivingRenderState),
+    /// A primed TNT's remaining fuse; build it with [`EntityRenderPayload::primed_tnt`].
+    #[non_exhaustive]
+    PrimedTnt {
+        /// The remaining primed-TNT fuse, in ticks, as vanilla draws it (`fuse - partial + 1`).
+        fuse: f32,
+    },
+    /// An experience orb's value; build it with [`EntityRenderPayload::experience_orb`].
+    #[non_exhaustive]
+    ExperienceOrb {
+        /// An experience orb's value (`ExperienceOrb.DATA_VALUE`).
+        value: i32,
+    },
+    /// A painting's frame.
+    Painting(PaintingRenderState),
+    /// An item frame or glow item frame's frame.
+    ItemFrame(ItemFrameRenderState),
+    /// A general entity's immutable synced fields, including changes and removals received
+    /// since pairing. The snapshot stays fixed for this frame.
+    General(crate::EntityRenderAttachments),
+}
+
+impl EntityRenderPayload {
+    /// A primed TNT's payload with `fuse` ticks left, as vanilla draws it.
+    pub fn primed_tnt(fuse: f32) -> Self {
+        Self::PrimedTnt { fuse }
+    }
+
+    /// An experience orb's payload with its `value`.
+    pub fn experience_orb(value: i32) -> Self {
+        Self::ExperienceOrb { value }
+    }
+}
+
 impl EntityRenderState {
+    /// A living entity's own frame (`LivingEntityRenderState`); none for any other entity.
+    pub fn living(&self) -> Option<&LivingRenderState> {
+        match &self.payload {
+            EntityRenderPayload::Living(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    /// The remaining primed-TNT fuse, in ticks, as vanilla draws it (`fuse - partial + 1`).
+    pub fn tnt_fuse(&self) -> Option<f32> {
+        match self.payload {
+            EntityRenderPayload::PrimedTnt { fuse } => Some(fuse),
+            _ => None,
+        }
+    }
+
+    /// An experience orb's value (`ExperienceOrb.DATA_VALUE`).
+    pub fn orb_value(&self) -> Option<i32> {
+        match self.payload {
+            EntityRenderPayload::ExperienceOrb { value } => Some(value),
+            _ => None,
+        }
+    }
+
+    /// A painting's own frame ([`PaintingRenderState`]); none for any other entity.
+    pub fn painting(&self) -> Option<&PaintingRenderState> {
+        match &self.payload {
+            EntityRenderPayload::Painting(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    /// An item frame or glow item frame's own frame ([`ItemFrameRenderState`]).
+    pub fn item_frame(&self) -> Option<&ItemFrameRenderState> {
+        match &self.payload {
+            EntityRenderPayload::ItemFrame(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    /// A general entity's immutable synced fields snapshot, fixed for this frame.
+    pub fn attachments(&self) -> Option<&crate::EntityRenderAttachments> {
+        match &self.payload {
+            EntityRenderPayload::General(attachments) => Some(attachments),
+            _ => None,
+        }
+    }
+
     /// Read-only stack worn in the head slot (`HumanoidRenderState.headEquipment`), if any.
     pub fn head_equipment(&self) -> Option<&crate::ItemStack> {
         self.equipment.as_deref().and_then(|e| e[0].as_ref())
@@ -120,6 +196,96 @@ impl EntityRenderState {
         key: &crate::RenderDataKey<T>,
     ) -> bool {
         self.render_data.remove(key)
+    }
+}
+
+/// Builds an [`EntityRenderState`] for a frame.
+// no wire: builds the native entity render state before rendering.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct EntityRenderStateBuilder {
+    id: u32,
+    partial: f32,
+    age: f32,
+    yaw: f32,
+    pitch: f32,
+    position: [f64; 3],
+    camera: [f64; 3],
+    size: [f32; 2],
+    eye_height: f32,
+    payload: EntityRenderPayload,
+    equipment: Option<Box<[Option<crate::ItemStack>; 4]>>,
+}
+
+impl EntityRenderStateBuilder {
+    /// Start from the frame's identity, partial tick and interpolated position.
+    pub fn new(id: u32, partial: f32, position: [f64; 3], camera: [f64; 3]) -> Self {
+        Self {
+            id,
+            partial,
+            age: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            position,
+            camera,
+            size: [0.0, 0.0],
+            eye_height: 0.0,
+            payload: EntityRenderPayload::None,
+            equipment: None,
+        }
+    }
+
+    /// Set `ageInTicks`.
+    pub fn age(mut self, age: f32) -> Self {
+        self.age = age;
+        self
+    }
+
+    /// Set `yaw` and `pitch` in degrees.
+    pub fn rotation(mut self, yaw: f32, pitch: f32) -> Self {
+        self.yaw = yaw;
+        self.pitch = pitch;
+        self
+    }
+
+    /// Set the bounding box size and eye height.
+    pub fn size(mut self, size: [f32; 2], eye_height: f32) -> Self {
+        self.size = size;
+        self.eye_height = eye_height;
+        self
+    }
+
+    /// Set the family payload.
+    pub fn payload(mut self, payload: EntityRenderPayload) -> Self {
+        self.payload = payload;
+        self
+    }
+
+    /// Set the worn humanoid armour equipment stacks.
+    pub fn equipment(mut self, equipment: Option<Box<[Option<crate::ItemStack>; 4]>>) -> Self {
+        self.equipment = equipment;
+        self
+    }
+
+    /// Finish the state, computing its squared distance to the camera.
+    pub fn build(self) -> EntityRenderState {
+        let distance_to_camera_sq = (self.position[0] - self.camera[0]).powi(2)
+            + (self.position[1] - self.camera[1]).powi(2)
+            + (self.position[2] - self.camera[2]).powi(2);
+        EntityRenderState {
+            id: self.id,
+            partial: self.partial,
+            age: self.age,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            position: self.position,
+            size: self.size,
+            eye_height: self.eye_height,
+            distance_to_camera_sq,
+            payload: self.payload,
+            render_data: crate::RenderStateData::default(),
+            equipment: self.equipment,
+        }
     }
 }
 
@@ -212,7 +378,7 @@ pub struct ItemFrameRenderState {
 /// [`submit`](Self::submit) has no `Host`: it draws from what the state and `draw` give. A
 /// renderer that needs more reads it in a hook and keeps what it read. A general entity type's
 /// renderer (`declare_general_entity`) reads its synced fields from the snapshot in
-/// [`EntityRenderState::attachments`].
+/// [`EntityRenderState::attachments`]().
 pub trait EntityRenderer: Send + Sync + 'static {
     /// `EntityRenderer.submit`: draw `entity` with `draw`'s helpers (`quad`, `cube`, `block`,
     /// `item`, `model_part`) under its pose stack, which starts at the entity's position, not
@@ -414,6 +580,12 @@ mod tests {
     }
 
     #[test]
+    fn entity_render_state_and_payload_stay_within_size_budget() {
+        assert!(std::mem::size_of::<EntityRenderState>() <= 232);
+        assert!(std::mem::size_of::<EntityRenderPayload>() <= 72);
+    }
+
+    #[test]
     fn a_later_registration_for_a_type_replaces_the_earlier_one() {
         let mut registry = EntityRendererRegistry::default();
         registry.register("mymod:bolt".into(), Arc::new(Marked(1)));
@@ -431,12 +603,7 @@ mod tests {
             size: [0.25, 0.25],
             eye_height: 0.2125,
             distance_to_camera_sq: 0.0,
-            living: None,
-            tnt_fuse: None,
-            orb_value: None,
-            painting: None,
-            item_frame: None,
-            attachments: None,
+            payload: EntityRenderPayload::None,
             equipment: None,
             render_data: crate::RenderStateData::default(),
         };

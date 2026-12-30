@@ -374,7 +374,7 @@ pub(crate) mod add_blocks_tests {
                     &Default::default(),
                 );
                 let (_, restored) =
-                    sunrise_sim::save::decode_block_entity_for_block(&tag, BLOCK).unwrap();
+                    sunrise_sim::save::decode_block_entity_for_block(&tag, BLOCK, &Default::default()).unwrap();
                 assert_eq!(
                     sunrise_sim::save::block_entity_encode::encode(
                         (1, 64, 1),
@@ -389,7 +389,7 @@ pub(crate) mod add_blocks_tests {
                 };
                 assert_eq!(restored.state_updating_resumes_at, 120);
                 assert!(matches!(
-                    sunrise_sim::save::decode_block_entity_for_block(&tag, DECLARED),
+                    sunrise_sim::save::decode_block_entity_for_block(&tag, DECLARED, &Default::default()),
                     Some((_, BlockEntity::Vault(_)))
                 ));
                 let own_state = registry.default_state(DECLARED).unwrap();
@@ -1242,8 +1242,12 @@ pub(crate) mod own_block_entity_tests {
                     game.items(),
                 );
                 assert!(sunrise_client::block_entity_nbt::canonical(&saved).is_some());
-                let (at, decoded) =
-                    sunrise_client::save::decode_block_entity_for_block(&saved, kind).unwrap();
+                let (at, decoded) = sunrise_client::save::decode_block_entity_for_block(
+                    &saved,
+                    kind,
+                    &Default::default(),
+                )
+                .unwrap();
                 assert_eq!(at, pos);
                 assert!(matches!(decoded, BlockEntity::Mod(ref native) if native.id() == kind));
                 game.world.block_entities.insert(pos, decoded);

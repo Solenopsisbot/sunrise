@@ -309,22 +309,25 @@ fn eval_condition_with_extra<I: LootItems>(
             result
         }
         ConditionBody::EntityProperties { predicate, entity } => match predicate {
-            Some(predicate) if entity_predicate_needs_extra(predicate) => {
+            Some(predicate) if entity_predicate_needs_extra(&predicate.json) => {
                 if !visit.enter_predicate(id) {
                     return Ok(false);
                 }
-                let held = eval_entity_predicate_with_extra(predicate, *entity, cx, extra, sources);
+                let held =
+                    eval_entity_predicate_with_extra(&predicate.json, *entity, cx, extra, sources);
                 visit.exit_predicate(id);
                 held
             }
             Some(_) | None => test_condition(gen_, id, cx, visit),
         },
         ConditionBody::DamageSourceProperties { predicate } => match predicate {
-            Some(predicate) if damage_predicate_needs_extra(predicate, cx.ops.facts, extra) => {
+            Some(predicate)
+                if damage_predicate_needs_extra(&predicate.json, cx.ops.facts, extra) =>
+            {
                 if !visit.enter_predicate(id) {
                     return Ok(false);
                 }
-                let held = eval_damage_predicate_with_extra(predicate, cx, extra, sources);
+                let held = eval_damage_predicate_with_extra(&predicate.json, cx, extra, sources);
                 visit.exit_predicate(id);
                 held
             }

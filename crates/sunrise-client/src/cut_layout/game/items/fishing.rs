@@ -18,6 +18,10 @@ pub(crate) mod fishing_find_tests;
 #[path = "fishing_tests/fishing_medium_tests.rs"]
 pub(crate) mod fishing_medium_tests;
 
+#[cfg(test)]
+#[path = "fishing_tests/fishing_rod_use_tests.rs"]
+pub(crate) mod fishing_rod_use_tests;
+
 #[cfg(any(test, feature = "parity-fixtures"))]
 #[path = "fishing_tests/fishing_targets_tests.rs"]
 pub(crate) mod fishing_targets_tests;

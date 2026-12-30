@@ -502,14 +502,13 @@ fn server_close_runs_sign_and_inventory_removal_without_echo() {
             with_client_game(|game| {
                 game.with_here(|game, lp| {
                     use sunrise_level::containers::BlockEntity;
-                    use sunrise_level::signs_data::SignData;
 
                     let mut reader = logged_in(game, lp);
                     lp.common
                         .lv
                         .world
                         .block_entities
-                        .insert((1, 65, 2), BlockEntity::Sign(SignData::default()));
+                        .insert((1, 65, 2), BlockEntity::Sign(Box::default()));
                     deliver(
                         game,
                         lp,

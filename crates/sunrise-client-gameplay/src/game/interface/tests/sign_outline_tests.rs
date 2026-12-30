@@ -94,7 +94,7 @@ fn check_signs(game: &mut crate::game::ClientGame<'_>, lp: &mut crate::game::Cli
             sign.front.lines[0] = "A".into();
             sign.front.color = color;
             sign.front.glowing = glowing;
-            BlockEntity::Sign(sign)
+            BlockEntity::Sign(Box::new(sign))
         };
         // One red glyph. Holding the sign data, position and light fixed across the
         // series exercises cached vertices on both sides of an outline transition.
@@ -253,7 +253,7 @@ fn check_signs(game: &mut crate::game::ClientGame<'_>, lp: &mut crate::game::Cli
         // the back gains and loses its outline, in both standing and hanging paths.
         lp.common.lv.world.block_entities.insert(
             (0, 0, 0),
-            BlockEntity::Sign(SignData {
+            BlockEntity::Sign(Box::new(SignData {
                 hanging,
                 front: sunrise_level::signs_data::SignText {
                     color: 13,
@@ -267,7 +267,7 @@ fn check_signs(game: &mut crate::game::ClientGame<'_>, lp: &mut crate::game::Cli
                     ..Default::default()
                 },
                 ..Default::default()
-            }),
+            })),
         );
         game.client.camera_type = CameraType::FirstPerson;
         fresh_body(lp);

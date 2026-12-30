@@ -1904,7 +1904,7 @@ fn meal_inventory(bread: &Tag) -> Tag {
     ])
 }
 
-fn data_get_block(
+pub(crate) fn data_get_block(
     game: &mut sunrise_gameplay::game::ServerGame<'_>,
     lp: &mut sunrise_gameplay::game::server_side::ServerTurn,
 ) -> String {
@@ -2421,9 +2421,12 @@ fn set_nbt_items_follows_declared_slot_count_and_clears_decoded_slots() {
             );
             assert_eq!(saved_canonical.get("Items"), Some(&expected_decoded));
 
-            let (reloaded_pos, reloaded) =
-                sunrise_sim::save::decode_block_entity_for_block(&saved_canonical, MACHINE)
-                    .expect("slotless entity reloads");
+            let (reloaded_pos, reloaded) = sunrise_sim::save::decode_block_entity_for_block(
+                &saved_canonical,
+                MACHINE,
+                &Default::default(),
+            )
+            .expect("slotless entity reloads");
             assert_eq!(reloaded_pos, POS);
             let BlockEntity::Mod(reloaded_mod) = &reloaded else {
                 panic!("expected mod block entity");
@@ -2449,6 +2452,7 @@ fn set_nbt_items_follows_declared_slot_count_and_clears_decoded_slots() {
             let (_, container_reloaded) = sunrise_sim::save::decode_block_entity_for_block(
                 &saved_canonical,
                 CONTAINER_MACHINE,
+                &Default::default(),
             )
             .expect("container-backed entity reloads");
             let BlockEntity::Mod(container_mod) = &container_reloaded else {

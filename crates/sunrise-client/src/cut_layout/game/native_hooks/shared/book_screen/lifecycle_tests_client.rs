@@ -1490,3 +1490,146 @@ fn non_sunrise_brand_connection_negotiates_and_brand_only_connection_cannot_plac
 }
 
 use sunrise_gameplay_common::game::tables::GameItems as _;
+
+/// `AbstractRecipeBookScreen.initButton` asks for no game mode: once the catalogue is there, a
+/// spectator's mod menu has the button a survival player's has.
+#[test]
+#[ignore = "daily"]
+fn a_spectators_mod_menu_draws_the_recipe_book_button() {
+    use sunrise_command::args::GameMode;
+    use sunrise_protocol::packets::play::{Clientbound, OpenScreen};
+    use sunrise_sim::recipe_book::{
+        menu_layout::MenuLayoutMetadata,
+        placement_sync::{CatalogIdentity, Frame, encode_catalogue, schema},
+    };
+    let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+        "bound",
+        Box::new(BoundBookMod::default()),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_bound_menu_type(|| {
+            sunrise_client_gameplay::game::native_entity_refs::tests::with_client_game(|game| {
+                game.with_here(|game, lp| {
+                    mod_api::__private::resolve_menus(["bound:menu"]).unwrap();
+                    let (pipe, _server) = sunrise_protocol::connection::Pipe::pair();
+                    game.connect_local(lp, pipe, "Bound").unwrap();
+                    lp.common
+                        .pl
+                        .player
+                        .set_live(sunrise_sim::motion::PlayerMotion::new(
+                            game.motion,
+                            sunrise_core::geometry::Vec3::ZERO,
+                        ));
+                    let remote = game.client.remote.as_mut().unwrap();
+                    remote.custom_books = true;
+                    remote.joined = true;
+                    remote.level_load.finish();
+                    Arc::make_mut(&mut remote.builtin).registries.insert(
+                        "minecraft:menu".into(),
+                        sunrise_protocol::registry::Ids::from_names(vec!["bound:menu".into()]),
+                    );
+                    game.client.settings.gui_scale = 1;
+                    game.client.recipe_ui.0.test_viewport = Some([1280, 720]);
+                    game.client.title.0 = None;
+                    let (book, _, layout) =
+                        mod_api::RecipeBookLayout::registered("bound:menu").unwrap();
+                    let category = mod_api::RecipeBookCategory::new(
+                        "bound:all",
+                        "bound:recipe",
+                        mod_api::ItemStack::of(
+                            mod_api::__private::item_key("minecraft:stone")
+                                .expect("stone is registered"),
+                        ),
+                        "bound:menu",
+                        book.clone(),
+                        "bound:search",
+                    );
+                    receive(game, lp, Message::Ready);
+                    receive(
+                        game,
+                        lp,
+                        Message::Snapshot {
+                            epoch: 6,
+                            revision: 0,
+                            entries: vec![(
+                                ResourceId::from_registered_book(&book),
+                                BookFlags {
+                                    open: false,
+                                    filtering: false,
+                                },
+                            )],
+                        },
+                    );
+                    assert!(game.native_net.placement.client.ready(6, schema()));
+                    // Where the closed book's button is drawn.
+                    let buttons = |game: &mut sunrise_client_gameplay::game::ClientGame<'_>,
+                                   lp: &mut sunrise_client_gameplay::game::ClientTurn| {
+                        let batch = game.hud(lp, [1280, 720]);
+                        let button = *game
+                            .client
+                            .gui
+                            .atlas
+                            .gui_rect("recipe_book/button")
+                            .unwrap();
+                        batch
+                            .vertices
+                            .iter()
+                            .filter(|v| v.uv == [button.u0, button.v0])
+                            .map(|v| v.pos)
+                            .collect::<Vec<_>>()
+                    };
+                    let mut drawn = Vec::new();
+                    for (number, mode) in [(1, GameMode::Survival), (2, GameMode::Spectator)] {
+                        game.set_local_mode(lp, mode);
+                        game.handle_packet(
+                            lp,
+                            Clientbound::OpenScreen(OpenScreen {
+                                container: 1,
+                                menu: 0,
+                                title: sunrise_core::nbt::Tag::String("Bound".into()),
+                            }),
+                        )
+                        .unwrap();
+                        assert!(buttons(game, lp).is_empty(), "{mode:?}: no catalogue yet");
+                        let window = game.native_net.placement.client.window().unwrap().clone();
+                        let bytes = encode_catalogue(std::slice::from_ref(&category)).unwrap();
+                        game.remote_mod_book_placement(
+                            lp,
+                            Frame::Start {
+                                identity: CatalogIdentity {
+                                    epoch: 6,
+                                    number,
+                                    window: window.window,
+                                    nonce: window.nonce,
+                                    instance: 1,
+                                    generation: 1,
+                                    menu: window.menu,
+                                    book: window.book,
+                                },
+                                layout: layout.clone(),
+                                storage: MenuLayoutMetadata {
+                                    slots: 3,
+                                    crafting: None,
+                                },
+                                total: bytes.len() as u32,
+                            },
+                        );
+                        game.remote_mod_book_placement(
+                            lp,
+                            Frame::Part {
+                                epoch: 6,
+                                number,
+                                offset: 0,
+                                bytes,
+                            },
+                        );
+                        drawn.push(buttons(game, lp));
+                    }
+                    assert!(!drawn[0].is_empty(), "survival has the button");
+                    assert_eq!(drawn[1], drawn[0], "a spectator has it too");
+                });
+            });
+        });
+    });
+}

@@ -100,6 +100,8 @@ pub trait BlockEntitiesBackendMut {
     /// Side: server.
     /// Change the lock through the same storage used by container opening and saving.
     /// The lock belongs to this block entity, not to the position or its previous occupant.
+    /// Ok(false) for an unchanged lock, and for a type declared with
+    /// [`lockable(false)`](crate::BlockEntityTypeBuilder::lockable), which keeps none.
     fn block_entity_set_lock(
         &mut self,
         entity: BlockEntityRef,
@@ -320,6 +322,9 @@ pub trait BlockEntitiesBackendMut {
     /// A mismatched `tx` returns `BlockEntityItemError::InvalidContext`. A committed change marks
     /// the chunk unsaved but sends no notification. Call set_changed explicitly to notify.
     /// Removed, replaced or reloaded holders return `BlockEntityItemError::Stale`.
+    /// A count over the stack limit is `CountExceeded`, unless the write leaves part of the
+    /// slot's own over-limit stack behind (same item and components, no more than it held).
+    #[forward_api_inputs]
     fn block_entity_set_item_slot(
         &mut self,
         entity: BlockEntityRef,
@@ -348,6 +353,9 @@ pub trait BlockEntitiesBackendMut {
     /// which restores the entity, generation, attachments, custom name, lock, watches,
     /// and published shapes. A subsequent `set_block` at the same position in the same
     /// transaction does not run `pre_remove_side_effects` for the already-removed entity.
+    ///
+    /// A mod block entity's parts hear the removal through `set_removed`, with this handle:
+    /// at the call, or at the root commit inside a transaction, and never when it aborts.
     ///
     /// Returns `Err(BlockEntityError::Stale)` when this handle is stale, unloaded,
     /// temporarily taken out by an engine operation, on a client, or in a level not

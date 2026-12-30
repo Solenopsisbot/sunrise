@@ -2300,6 +2300,14 @@ pub trait HitHost: LevelRandomHost {
 
 /// A `LevelReader` with vanilla's `ScheduledTickAccess`. Shape updates cannot write blocks.
 pub trait LevelTicksHost: LevelHost {
+    /// Cancel a waiting tick of `block` at `pos`. Returns true when the live queue removed a
+    /// matching tick; false when none is waiting, the block has no world form, or the queue is
+    /// unavailable. In a transaction, the cancellation is applied at commit and true means the
+    /// request was accepted by the loaded tick container. A tick already being handled cannot be
+    /// cancelled. Fluid ticks are unaffected.
+    fn cancel_block_tick(&mut self, _pos: [i32; 3], _block: BlockKey) -> bool {
+        unimplemented!("LevelTicksHost::cancel_block_tick")
+    }
     /// Schedule a block tick through `native_schedule_block_tick`, at `TickPriority::Normal`
     /// (`ScheduledTickAccess.scheduleTick(pos, block, delay)`).
     fn schedule_block_tick(&mut self, _pos: [i32; 3], _block: BlockKey, _delay: i32) -> bool {

@@ -3,10 +3,14 @@
 //! buttons, payment slots, the result slot's `onTake`, villager experience and
 //! level-ups with new offers from the next trade set.
 use crate::game::ServerGame;
+use crate::game::loot_facts::{RollCapture, loot_operands_with, server_items};
+use crate::game::loot_rolls::Subject;
+use crate::game::server_side::ServerTurn;
 use crate::game::server_side::creatures_server::borrowed_tick::{mob_read, mob_synced_ref};
 use sunrise_gameplay_common::game::stations_common::{Kind, Station};
 use sunrise_gameplay_common::game::trading_common::MerchantState;
-use sunrise_items::{items::ItemStack, random_sequences::RandomSequences};
+use sunrise_gameplay_common::game::{CommonGame, WorldTables};
+use sunrise_items::random_sequences::RandomSequences;
 use sunrise_sim::entity_nbt::decode_custom_name_text;
 use sunrise_sim::merchant::{self, MerchantOffer, TradeContext, TradeFeedback};
 use sunrise_sim::mobs::{
@@ -14,6 +18,8 @@ use sunrise_sim::mobs::{
     villager::{self, VILLAGER_TYPES},
 };
 use sunrise_sim::store::{base::EntityBase, key::EntityKey, occupant::ServerOccupant};
+use sunrise_world::loot::access::LootParam;
+use sunrise_world::loot::tree::HolderSetNode;
 
 /// The key of the mob that wire id `id` names in the level in place.
 pub(in crate::game) fn mob_key(
@@ -80,63 +86,67 @@ impl merchant::MapMaker for GameMaps<'_> {
         self.made.replace(staged.made.into_inner());
         true
     }
-    fn exploration_map(
+    fn nearest_structure(
         &self,
-        stack: ItemStack,
-        map: &merchant::ExplorationMap,
-        origin: [f64; 3],
-    ) -> ItemStack {
-        let Some(terrain) = self.terrain.as_ref() else {
-            return stack;
+        destination: &HolderSetNode,
+        from: [i32; 3],
+        radius: i32,
+        skip_known: bool,
+    ) -> Option<[i32; 3]> {
+        let terrain = self.terrain.as_ref()?;
+        let names = match &destination.tag {
+            Some(tag) => (self.structure_tag)(tag.as_str()),
+            None => destination.ids.iter().map(ToString::to_string).collect(),
         };
-        let names = (self.structure_tag)(&map.destination);
         if names.is_empty() {
-            return stack;
+            return None;
         }
-        let from = [
-            origin[0].floor() as i32,
-            origin[1].floor() as i32,
-            origin[2].floor() as i32,
-        ];
-        let Some((_, at)) =
-            terrain.locate_for_map(&names, from, map.search_radius, map.skip_existing_chunks)
-        else {
-            return stack;
-        };
+        let (_, at) = terrain.locate_for_map(&names, from, radius, skip_known)?;
+        Some(at)
+    }
+    fn create_map(&self, centre: [i32; 3], zoom: u8, decoration: &str) -> i32 {
         let id = self.next_id.get();
         self.next_id.set(id + 1);
         self.made
             .borrow_mut()
-            .push((id, at, map.zoom, map.decoration.clone()));
-        // The trade's own map item (woodland_mansion_map, ...) keeps its id.
-        let mut out = stack;
-        let d = out.data_mut();
-        d.map_id = Some(id);
-        d.set_other(
-            "minecraft:map_decorations",
-            Some(sunrise_core::nbt::Tag::compound([(
-                "+",
-                sunrise_core::nbt::Tag::compound([
-                    (
-                        "type",
-                        sunrise_core::nbt::Tag::String(map.decoration.as_str().into()),
-                    ),
-                    (
-                        "x",
-                        sunrise_core::nbt::Tag::Double(f64::from(at[0]).to_bits()),
-                    ),
-                    (
-                        "z",
-                        sunrise_core::nbt::Tag::Double(f64::from(at[2]).to_bits()),
-                    ),
-                    (
-                        "rotation",
-                        sunrise_core::nbt::Tag::Float(180.0f32.to_bits()),
-                    ),
-                ]),
-            )])),
-        );
-        out
+            .push((id, centre, zoom, decoration.to_owned()));
+        id
+    }
+}
+
+/// The level a merchant's offers read, borrowed when they are made.
+pub(in crate::game::server_side) struct MerchantLoot<'a> {
+    pub common: &'a CommonGame<'a>,
+    pub tables: Option<&'a WorldTables>,
+    pub lp: &'a ServerTurn,
+    pub merchant: Option<Subject>,
+    pub capture: &'a RollCapture,
+    pub origin: [f64; 3],
+    pub maps: Option<&'a dyn merchant::MapMaker>,
+}
+impl merchant::TradeLoot for MerchantLoot<'_> {
+    fn lend(&self, run: &mut dyn FnMut(&merchant::TradeOperands<'_, '_>)) {
+        let Some(tables) = self.tables else {
+            return;
+        };
+        // An item modifier draws from the offer's stream alone, so no sequence is lent.
+        let mut sequences = RandomSequences::default();
+        let items = server_items(self.common, tables);
+        let mut ops = loot_operands_with(self.common, tables, items, &mut sequences, self.lp);
+        let scope = ops.entity_scope_with(self.capture);
+        let this = self.merchant.as_ref().and_then(|mob| mob.reads(scope));
+        let mut facts = merchant::trade_facts(self.origin);
+        if let Some(this) = &this {
+            facts.set = facts.set.with(LootParam::ThisEntity);
+            facts.this = Some(this.facts());
+        }
+        let (reads, _, _, caps) = ops.split();
+        run(&merchant::TradeOperands {
+            items: &caps,
+            facts: &facts,
+            reads: &reads,
+            maps: self.maps,
+        });
     }
 }
 
@@ -228,10 +238,12 @@ impl ServerGame<'_> {
         set: &str,
         variant: &str,
         origin: [f64; 3],
+        mob: Option<EntityKey>,
     ) -> Vec<MerchantOffer> {
         let Some(sequence) = self.stations().trades.sequence(set) else {
             return Vec::new();
         };
+        let (merchant, capture) = self.merchant_subject(lp, mob);
         self.journal_trade_sequences();
         let mut random = self
             .server
@@ -249,8 +261,15 @@ impl ServerGame<'_> {
             items: self.items(),
             enchantments: &self.stations().enchantments,
             variant,
-            origin,
-            maps: Some(&maps),
+            loot: &MerchantLoot {
+                common: &self.common,
+                tables: self.server.world_tables.0.as_ref(),
+                lp,
+                merchant,
+                capture: &capture,
+                origin,
+                maps: Some(&maps),
+            },
         };
         let offers = self
             .stations()
@@ -260,6 +279,20 @@ impl ServerGame<'_> {
         self.server.rand_sequences.give_back(sequence, random);
         self.register_exploration_maps(lp, made);
         offers
+    }
+    /// The mob under `mob` as an offer's `this`, with what the loaded trades read of it saved.
+    pub(in crate::game::server_side) fn merchant_subject(
+        &mut self,
+        lp: &mut ServerTurn,
+        mob: Option<EntityKey>,
+    ) -> (Option<Subject>, RollCapture) {
+        let subject = mob.map(|key| Subject::Store {
+            key,
+            baby: lp.common.lv.bodies.mobs.get(key).is_some_and(Mob::is_baby),
+        });
+        let needs = self.stations().trades.read_needs();
+        let capture = self.capture_roll(lp, needs, &subject);
+        (subject, capture)
     }
     /// `AbstractVillager.getOffers`: generated on first use.
     pub fn ensure_offers(&mut self, lp: &mut crate::game::server_side::ServerTurn, key: EntityKey) {
@@ -296,6 +329,7 @@ impl ServerGame<'_> {
                         &format!("minecraft:wandering_trader/{set}"),
                         &variant,
                         origin,
+                        Some(key),
                     ));
                 }
                 v
@@ -304,7 +338,7 @@ impl ServerGame<'_> {
                 let level = m.extra.villager_level.max(1);
                 let set = self.stations().trades.set_for(&profession, level);
                 if self.stations().trades.sets.contains_key(&set) {
-                    self.offers_from_set(lp, &set, &variant, origin)
+                    self.offers_from_set(lp, &set, &variant, origin, Some(key))
                 } else {
                     Vec::new()
                 }
@@ -411,17 +445,6 @@ impl ServerGame<'_> {
         if villager {
             session.reputation = self.villager_reputation(lp, id);
             session.hero = self.hero_amplifier(lp);
-            for seq in merchant::Session::sequences_needed(
-                &self.stations().trades,
-                &session.profession,
-                level,
-            ) {
-                let r = self
-                    .server
-                    .rand_sequences
-                    .lend(&seq, self.common.level.seed);
-                session.sequences.insert(seq, r);
-            }
         }
         // startTrading: updateSpecialPrices, then the screen opens.
         session.update_special_prices();
@@ -445,16 +468,13 @@ impl ServerGame<'_> {
         Ok(true)
     }
     /// `Villager.setTradingPlayer(null)`: the session goes back to the mob
-    /// (special prices stay as they were), the borrowed sequences to the world.
+    /// (special prices stay as they were).
     pub fn merchant_closed(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         state: &mut MerchantState,
     ) {
         let session = &mut state.session;
-        for (id, r) in std::mem::take(&mut session.sequences) {
-            self.server.rand_sequences.give_back(id, r);
-        }
         let Some(id) = state.mob else { return };
         let professions = self.stations().professions.clone();
         let Some(m) = mob_key(lp, id).and_then(|key| lp.common.lv.bodies.mobs.get_mut(key)) else {
@@ -498,7 +518,7 @@ impl ServerGame<'_> {
         let mut offers = Vec::new();
         for l in 1..=level {
             let set = self.stations().trades.set_for(&profession, l);
-            offers.extend(self.offers_from_set(lp, &set, &variant, origin));
+            offers.extend(self.offers_from_set(lp, &set, &variant, origin, None));
         }
         let mut session = merchant::Session::new(offers, true);
         session.profession = profession;
@@ -601,6 +621,13 @@ impl ServerGame<'_> {
     ) -> (Box<merchant::Session>, Vec<usize>) {
         let mut session = session;
         let events = std::mem::take(&mut session.events);
+        let drawn = std::mem::take(&mut session.sequences);
+        if !drawn.is_empty() {
+            self.journal_trade_sequences();
+            for (id, random) in drawn {
+                self.server.rand_sequences.give_back(id, random);
+            }
+        }
         let mut traded = Vec::new();
         let (villager, origin) = (session.villager, session.origin);
         if let Some(id) = mob {

@@ -1068,10 +1068,14 @@ pub enum RegistryKind {
     EnvironmentAttribute,
     Instrument,
     Item,
+    JukeboxSong,
     MapDecorationType,
     MobEffect,
     Potion,
     Structure,
+    TrimMaterial,
+    TrimPattern,
+    VillagerType,
     WorldClock,
 }
 impl RegistryKind {
@@ -1083,10 +1087,14 @@ impl RegistryKind {
             Self::EnvironmentAttribute => None,
             Self::Instrument => None,
             Self::Item => Some(RowRegistry::ITEM),
+            Self::JukeboxSong => None,
             Self::MapDecorationType => None,
             Self::MobEffect => None,
             Self::Potion => None,
             Self::Structure => None,
+            Self::TrimMaterial => None,
+            Self::TrimPattern => None,
+            Self::VillagerType => None,
             Self::WorldClock => None,
         }
     }

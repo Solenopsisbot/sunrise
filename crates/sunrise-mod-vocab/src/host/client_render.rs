@@ -231,8 +231,10 @@ pub trait ClientRenderClientHost {
     /// where it lies on the side, how its texture runs across it (`FaceSprite::quad_on` draws it on another
     /// block's box, turned as its model turns it), its tint source and index (`block_tint_color`) and
     /// whether it is cut out, translucent or animated; its particle sprite; whether it is a plain
-    /// cube. None for a block the game does not know. The model is the state's first random variant. API
-    /// 380.
+    /// cube. None for a block the game does not know. During a client resource load or reload, while
+    /// `texture_atlas_stitched` runs with the new blocks atlas staged ahead of its model store, it also returns None
+    /// for each requested state. Read again in `client_resources_reloaded`, after both are published. The model is
+    /// the state's first random variant. API 380.
     fn block_sprites(&self, blocks: &[BlockState]) -> Vec<Option<BlockSprites>>;
     /// Side: client.
     /// Published asset/data read: available in Setup, Reloading and World.
@@ -260,8 +262,11 @@ pub trait ClientRenderClientHost {
     fn fluid_look(&self, fluid: &FluidStack) -> Option<FluidLook>;
     /// Side: client.
     /// Published asset/data read: available in Setup, Reloading and World.
-    /// For a client mod: changes each time the resources load (a resource pack turned on or off can move every
-    /// sprite): ask `native_block_sprites` again then. API 380.
+    /// For a client mod: the published model generation, which changes after resources load (a resource pack turned
+    /// on or off can move every sprite). During a client resource load or reload, it stays on the previous generation
+    /// while `texture_atlas_stitched` runs with the new blocks atlas staged and `block_sprites` returns no answers;
+    /// it advances when the new model store is published. Read it and ask `block_sprites` again in
+    /// `client_resources_reloaded`. API 380.
     fn block_sprites_version(&self) -> u64;
     /// Side: client.
     /// Allocate retained GPU vertex buffer(s) and an optional index buffer (`GpuBuffer`),

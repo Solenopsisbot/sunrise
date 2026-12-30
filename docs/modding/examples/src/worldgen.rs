@@ -274,3 +274,87 @@ pub mod features {
     }
     // ANCHOR_END: feature
 }
+
+pub mod providers {
+    // ANCHOR: provider
+    use mod_api::{
+        BlockKey, BlockState, BlockStateProvider, BlockStateProviderContext,
+        BlockStateProviderDecodeContext, BlockStateProviderType, FeatureError, Hooks, RandomSource,
+        Registrar, RegistrationContext, Tag,
+    };
+    use std::sync::Arc;
+
+    /// Places `above` at or over `threshold`, otherwise `below`:
+    /// `{"type": "mymod:altitude", "threshold": 64, "above": "minecraft:snow_block", "below": "minecraft:stone"}`.
+    #[derive(Debug)]
+    struct Altitude {
+        threshold: i32,
+        above: BlockState,
+        below: BlockState,
+    }
+    impl BlockStateProvider for Altitude {
+        fn get_state(
+            &self,
+            _: &mut dyn BlockStateProviderContext,
+            _: &mut dyn RandomSource,
+            pos: [i32; 3],
+        ) -> Result<Option<BlockState>, FeatureError> {
+            Ok(Some(if pos[1] >= self.threshold {
+                self.above
+            } else {
+                self.below
+            }))
+        }
+    }
+
+    struct AltitudeType {
+        snow: BlockKey,
+        stone: BlockKey,
+    }
+    impl BlockStateProviderType for AltitudeType {
+        fn decode(
+            &self,
+            context: &dyn BlockStateProviderDecodeContext,
+            config: &Tag,
+        ) -> Result<Arc<dyn BlockStateProvider>, FeatureError> {
+            let refuse = |path: &str, detail: String| {
+                FeatureError::new(std::io::Error::other(format!(
+                    "block state provider type mymod:altitude: {path}: {detail}"
+                )))
+            };
+            let threshold = match config.get("threshold") {
+                Some(Tag::Int(value)) => *value,
+                _ => return Err(refuse("threshold", "missing integer".into())),
+            };
+            let named = |path: &str, fallback: BlockKey| -> Result<BlockState, FeatureError> {
+                let Some(Tag::String(id)) = config.get(path) else {
+                    return Ok(context.state(fallback));
+                };
+                let id = id
+                    .to_string()
+                    .map_err(|_| refuse(path, "block id is not UTF-8".into()))?;
+                let block = context
+                    .block(&id)
+                    .ok_or_else(|| refuse(path, format!("undeclared block {id}")))?;
+                Ok(context.state(block))
+            };
+            Ok(Arc::new(Altitude {
+                threshold,
+                above: named("above", self.snow)?,
+                below: named("below", self.stone)?,
+            }))
+        }
+    }
+
+    #[derive(Default)]
+    pub struct ProviderMod;
+    #[mod_api::sunrise_mod]
+    impl Hooks for ProviderMod {
+        fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
+            let snow = registrar.block_key("minecraft:snow_block");
+            let stone = registrar.block_key("minecraft:stone");
+            registrar.register_block_state_provider_type("altitude", AltitudeType { snow, stone });
+        }
+    }
+    // ANCHOR_END: provider
+}

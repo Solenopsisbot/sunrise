@@ -9,8 +9,8 @@ pub use source::{FixtureRow, TrackFixture};
 
 use super::track::{
     self, Audience, ConnIncarnation, Delivery, GeneralSpawn, LevelAtRest, PairingInputs,
-    PairingSnapshot, SentState, TrackClock, TrackOrder, TrackOutput, TrackedRow, TrackingView,
-    ViewerCaps, encode_output_for_caps,
+    PairingSnapshot, SeenBy, SentState, TrackClock, TrackOrder, TrackOutput, TrackedRow,
+    TrackingView, ViewerCaps, encode_output_for_caps,
 };
 use crate::lan::player_record::PlayerBody;
 use crate::store::{
@@ -1379,6 +1379,7 @@ pub struct Entities {
     standalone_viewer_meta: Vec<(ConnIncarnation, ViewerCaps)>,
     standalone_present: crate::fast_hash::FxHashSet<u32>, // LOOKUP
     deliver_index: crate::fast_hash::FxHashMap<ConnIncarnation, usize>, // LOOKUP
+    seen_by: SeenByBits,
     unpair_pending: Vec<Vec<i32>>,
     unpair_scratch: Vec<u32>,
     drained_dirty: Vec<i32>,
@@ -1688,10 +1689,58 @@ fn publish_capped_stops(
     }
 }
 
-/// Viewers per parallel visibility scan chunk; a pass with no more scans them in place, without allocating.
-const VIEWER_SCAN_CHUNK: usize = 16;
-/// Below this many viewer-probe pairs a parallel scan's pool wake and join cost more than it saves.
-const PARALLEL_SCAN_PAIRS: usize = 4 * 1024;
+/// Which of a pass's viewers are in each probe's `seenBy`: a bit per viewer, a probe's words together.
+#[derive(Default)]
+struct SeenByBits {
+    /// The viewers' connections by hash, for one read a pair; one that loses its place is found in the map.
+    slots: Vec<Option<(ConnIncarnation, u32)>>,
+    words: usize,
+    bits: Vec<u64>,
+    /// How many probes each viewer tracks.
+    counts: Vec<u32>,
+}
+
+impl SeenByBits {
+    fn slot(&self, conn: ConnIncarnation) -> usize {
+        (conn.get().wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40) as usize & (self.slots.len() - 1)
+    }
+    fn begin(&mut self, viewer_meta: &[(ConnIncarnation, ViewerCaps)]) {
+        self.slots.clear();
+        self.slots
+            .resize((viewer_meta.len() * 4).next_power_of_two(), None);
+        for (at, &(conn, _)) in (0..).zip(viewer_meta) {
+            let slot = self.slot(conn);
+            self.slots[slot].get_or_insert((conn, at));
+        }
+        self.words = viewer_meta.len().div_ceil(64);
+        self.bits.clear();
+        self.counts.clear();
+        self.counts.resize(viewer_meta.len(), 0);
+    }
+    /// The next probe's `seenBy`; `index` is [`Entities::deliver_index`].
+    fn push(
+        &mut self,
+        seen_by: &SeenBy,
+        index: &crate::fast_hash::FxHashMap<ConnIncarnation, usize>, // LOOKUP
+    ) {
+        let row = self.bits.len();
+        self.bits.resize(row + self.words, 0);
+        for &(conn, _) in seen_by.iter() {
+            let at = match self.slots[self.slot(conn)] {
+                Some((slot, at)) if slot == conn => at as usize,
+                _ => match index.get(&conn) {
+                    Some(&at) => at,
+                    None => continue,
+                },
+            };
+            self.bits[row + at / 64] |= 1 << (at % 64);
+            self.counts[at] += 1;
+        }
+    }
+    fn tracks(&self, probe: usize, viewer: usize) -> bool {
+        self.bits[probe * self.words + viewer / 64] >> (viewer % 64) & 1 != 0
+    }
+}
 
 /// What every viewer's visibility scan of one pass reads.
 struct VisibilityScan<'p> {
@@ -1701,126 +1750,89 @@ struct VisibilityScan<'p> {
     is_moved: &'p [bool],
     moved: &'p [usize],
     order: &'p TrackOrder<PlayerBody>,
+    seen_by: &'p SeenByBits,
     now: u64,
 }
 
-/// `TrackedEntity.updatePlayer` for one viewer over the pass's probes: fills its flags, starts, stops and held chunks; a capped view's starts fit its room.
+/// `TrackedEntity.updatePlayer` for the viewer at `at` over the pass's probes: fills its flags, starts, stops and held chunks; a capped view's starts fit its room.
 fn scan_viewer(
     scan: &VisibilityScan<'_>,
     v: &Viewer,
-    v_conn: ConnIncarnation,
+    at: usize,
     flags: &mut Vec<u8>,
     starts: &mut Vec<usize>,
     stops: &mut Vec<usize>,
     held: &mut Vec<u8>,
 ) {
-    let (probes, is_moved, now) = (scan.probes, scan.is_moved, scan.now);
+    let probes = scan.probes;
     flags.clear();
+    flags.resize(probes.len(), 0);
     starts.clear();
     stops.clear();
     held.clear();
     held.resize(scan.chunks.len(), 0);
     let (chunks, held) = (scan.chunks, held.as_mut_slice());
-    let mut kept = 0;
-    let room = sunrise_protocol::viewed_levels::MAX_ENTITIES;
     let all = v.capped()
         || v.moved
         || scan
             .order
             .get(v.entity_id as u32)
-            .is_none_or(|r| r.aux.seen != now || is_moved[r.aux.index]);
-    if all {
-        flags.resize(probes.len(), 0);
-        let reach = v.view_distance + 1;
-        let (vx, vz) = (
-            (v.position[0].floor() as i32) >> 4,
-            (v.position[2].floor() as i32) >> 4,
-        );
-        // ORDER-FREE: the chunk list is a slice and each member sets only its own flag.
-        for (&(cx, cz), members) in chunks.iter().zip(scan.members) {
-            if !v.capped()
-                && ((cx - vx).abs() > reach || (cz - vz).abs() > reach)
-                && !super::viewed_levels::view::covers(v.far, cx, cz)
-            {
-                continue;
-            }
-            for &index in members {
-                let index = index as usize;
-                let p = &probes[index];
-                if p.id == v.entity_id || !sees(v, p, chunks, held) {
-                    continue;
-                }
-                let row_tracks = scan
-                    .order
-                    .get(p.id as u32)
-                    .is_some_and(|r| r.seen_by().contains(v_conn));
-                if row_tracks {
-                    flags[index] = SEES | TRACKS;
-                    kept += 1;
-                } else if !v.capped() || starts.len() + kept < room {
-                    flags[index] = SEES;
-                    starts.push(index);
-                }
-            }
-        }
-    } else if v.tracker.seen.len() * 4 > probes.len() {
-        flags.reserve(probes.len());
-        for (index, (p, &entity_moved)) in probes.iter().zip(is_moved).enumerate() {
-            let tracks = scan
-                .order
-                .get(p.id as u32)
-                .is_some_and(|r| r.seen_by().contains(v_conn));
-            let flag = if p.id == v.entity_id || (entity_moved && !sees(v, p, chunks, held)) {
-                0
-            } else if tracks {
-                kept += 1;
-                SEES | TRACKS
-            } else if entity_moved {
-                starts.push(index);
-                SEES
-            } else {
-                0
-            };
-            flags.push(flag);
-        }
-    } else {
-        flags.resize(probes.len(), 0);
-        // ORDER-FREE: each tracked entity sets only its own flag.
-        for id in v.tracker.seen.keys() {
-            if let Some(r) = scan
-                .order
-                .get(*id as u32)
-                .filter(|r| r.aux.seen == now && r.seen_by().contains(v_conn))
-            {
-                flags[r.aux.index] = SEES | TRACKS;
-                kept += 1;
-            }
-        }
+            .is_none_or(|r| r.aux.seen != scan.now || scan.is_moved[r.aux.index]);
+    if !all {
+        // Only a moved entity can start or stop for a viewer that stayed where it was.
         for &index in scan.moved {
             let p = &probes[index];
-            let tracks = flags[index] & TRACKS != 0;
-            if p.id != v.entity_id && sees(v, p, chunks, held) {
-                if !tracks {
+            let sees = p.id != v.entity_id && sees(v, p, chunks, held);
+            match (sees, scan.seen_by.tracks(index, at)) {
+                (true, false) => {
                     flags[index] = SEES;
                     starts.push(index);
                 }
-            } else if tracks {
-                flags[index] = 0;
-                kept -= 1;
+                (false, true) => {
+                    flags[index] = STOPS;
+                    stops.push(index);
+                }
+                _ => {}
+            }
+        }
+        return;
+    }
+    let mut kept = 0;
+    let room = sunrise_protocol::viewed_levels::MAX_ENTITIES;
+    let reach = v.view_distance + 1;
+    let (vx, vz) = (
+        (v.position[0].floor() as i32) >> 4,
+        (v.position[2].floor() as i32) >> 4,
+    );
+    // ORDER-FREE: the chunk list is a slice and each member sets only its own flag.
+    for (&(cx, cz), members) in chunks.iter().zip(scan.members) {
+        if !v.capped()
+            && ((cx - vx).abs() > reach || (cz - vz).abs() > reach)
+            && !super::viewed_levels::view::covers(v.far, cx, cz)
+        {
+            continue;
+        }
+        for &index in members {
+            let index = index as usize;
+            let p = &probes[index];
+            if p.id == v.entity_id || !sees(v, p, chunks, held) {
+                continue;
+            }
+            if scan.seen_by.tracks(index, at) {
+                flags[index] = SEES | TRACKS;
+                kept += 1;
+            } else if !v.capped() || starts.len() + kept < room {
+                flags[index] = SEES;
+                starts.push(index);
             }
         }
     }
-    if kept != v.tracker.seen.len() {
-        // ORDER-FREE: removals coalesce into one RemoveEntities packet per viewer.
-        for &id in v.tracker.seen.keys() {
-            if let Some(r) = scan
-                .order
-                .get(id as u32)
-                .filter(|r| r.aux.seen == now && r.seen_by().contains(v_conn))
-                && flags[r.aux.index] & TRACKS == 0
-            {
-                flags[r.aux.index] |= STOPS;
-                stops.push(r.aux.index);
+    if kept != scan.seen_by.counts[at] as usize {
+        // Removals coalesce into one RemoveEntities packet per viewer.
+        for (index, flag) in flags.iter_mut().enumerate() {
+            if *flag & SEES == 0 && scan.seen_by.tracks(index, at) {
+                *flag = STOPS;
+                stops.push(index);
             }
         }
     }
@@ -2251,6 +2263,11 @@ impl Entities {
             }
         }
         self.gone.clear();
+        self.deliver_index.clear();
+        for (at, &(conn, _)) in viewer_meta.iter().enumerate() {
+            self.deliver_index.insert(conn, at);
+        }
+        self.seen_by.begin(viewer_meta);
         let mut stale_rows = 0usize;
         let mut chunk_run: Option<((i32, i32), u32)> = None;
         let riding = source.riding();
@@ -2289,6 +2306,7 @@ impl Entities {
             let first_pass = row.aux.seen == 0;
             row.aux.seen = now;
             row.aux.index = index;
+            self.seen_by.push(row.seen_by(), &self.deliver_index);
             let probe_moved = row.aux.probe_section != section_key;
             row.aux.probe_section = section_key;
             if section_changed {
@@ -2398,31 +2416,18 @@ impl Entities {
                 is_moved: &self.is_moved,
                 moved: &self.moved,
                 order: &*order,
+                seen_by: &self.seen_by,
                 now,
             };
-            let serial = viewers.len() <= VIEWER_SCAN_CHUNK
-                || viewers.len() * self.probes.len() < PARALLEL_SCAN_PAIRS;
-            let scans = viewers
+            for (((((at, v), flags), starts), stops), held) in viewers
                 .iter()
-                .zip(viewer_meta.iter().map(|&(conn, _)| conn))
+                .enumerate()
                 .zip(&mut flags)
                 .zip(&mut starts)
                 .zip(&mut stops)
                 .zip(&mut helds)
-                .map(|(((((viewer, conn), flags), starts), stops), held)| {
-                    (viewer, conn, flags, starts, stops, held)
-                });
-            if serial {
-                for (v, conn, flags, starts, stops, held) in scans {
-                    scan_viewer(&scan, v, conn, flags, starts, stops, held);
-                }
-            } else {
-                let mut players: Vec<_> = scans.collect();
-                crate::parallel::par_chunks_mut(&mut players, VIEWER_SCAN_CHUNK, |players| {
-                    for (v, conn, flags, starts, stops, held) in players {
-                        scan_viewer(&scan, v, *conn, flags, starts, stops, held);
-                    }
-                });
+            {
+                scan_viewer(&scan, v, at, flags, starts, stops, held);
             }
         }
         self.flags = flags;

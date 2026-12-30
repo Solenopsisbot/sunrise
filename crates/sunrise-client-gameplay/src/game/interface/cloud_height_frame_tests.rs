@@ -139,8 +139,11 @@ fn the_cloud_layer_follows_the_dimensions_height() {
     let raised = std::env::var(CASE).unwrap() == "raised";
     with_client_game(|game| {
         game.with_here(|game, lp| {
-            game.client.gui =
-                crate::game::UiResources::load(&pack(), std::path::Path::new("")).unwrap();
+            game.client.gui = crate::game::UiResources::load_over_game_lightmap(
+                &pack(),
+                &game.common.options.resources,
+            )
+            .unwrap();
             assert!(game.client.gui.atlas.clouds_shader.is_some());
             join_overworld(game, lp, if raised { 250.0 } else { 192.33 });
             let _event_loop = frame_scene(game, lp);

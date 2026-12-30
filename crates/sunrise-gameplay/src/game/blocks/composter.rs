@@ -334,7 +334,7 @@ impl crate::game::ServerGame<'_> {
             .mobs
             .get(key)
             .and_then(villager::ext)
-            .map_or(0, |e| e.inventory.len());
+            .map_or(0, |e| e.inventory.slots().len());
         'slots: for slot in (0..slots).rev() {
             if remaining <= 0 {
                 break;
@@ -345,9 +345,12 @@ impl crate::game::ServerGame<'_> {
                 .bodies
                 .mobs
                 .get_mut(key)
-                .map(|m| villager::ext_mut(m).inventory[slot].clone())
+                .map(|m| villager::ext_mut(m).inventory.get(slot).cloned())
             else {
                 break 'slots;
+            };
+            let Some(stack) = stack else {
+                continue;
             };
             if !maps.villager_compostable(&stack.item) {
                 continue;
@@ -412,11 +415,7 @@ impl crate::game::ServerGame<'_> {
         let Some(mob) = lp.common.lv.bodies.mobs.get_mut(key) else {
             return;
         };
-        let inventory = &mut villager::ext_mut(mob).inventory;
-        inventory[slot].count -= 1;
-        if inventory[slot].count == 0 {
-            inventory.remove(slot);
-        }
+        villager::ext_mut(mob).inventory.shrink(slot, 1);
     }
 }
 

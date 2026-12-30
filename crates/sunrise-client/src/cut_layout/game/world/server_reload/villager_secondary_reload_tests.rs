@@ -172,7 +172,7 @@ fn failed_reload_preparation_keeps_secondary_tag_entries() {
                 Box::new(Missing),
             )])
             .unwrap();
-            assert!(!game.run_command(lp, "reload"));
+            assert!(game.reload_refused_by(lp, "reload"));
             assert_eq!(
                 old,
                 game.server

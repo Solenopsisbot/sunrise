@@ -20,7 +20,9 @@ to reassign an existing vanilla block are refused at load. Refused native block,
 known-components input; the game does not fall back to vanilla content. An explicitly declared mod
 template block uses its declared type; undeclared template blocks retain their vanilla behavior. Adding mod blocks to vanilla types is not supported by this builder.
 The hooks about the entity (`block_entity_tick`, `block_entity_update_tag`, `pre_remove_side_effects`,
-`on_chunk_unloaded`, `menu_quick_move`) find it by that declared type; the others (`block_entity` and the block hooks) by block. The factory is a `BlockEntityPart` method, not a global `Hooks` method.
+`set_removed`, `on_chunk_unloaded`, `menu_quick_move`) find it by that declared type; the others
+(`block_entity` and the block hooks) by block. The factory is a `BlockEntityPart` method, not a global
+`Hooks` method.
 
 `r.block_entity_type_key("other:press")` looks up another mod's type, and
 `r.block_entity_type_key("minecraft:chest")` looks up a vanilla type. Both return the same opaque
@@ -246,7 +248,8 @@ differ as each line below says:
   capture paths that start from default extra fields (such as Ctrl + Pick Block) do not overlay it.
   Because `set_lock(None)` clears only the stored source lock while leaving any loaded `lock` in
   the payload, a cleared lock remains in the payload, is written back on chunk save, and returns
-  after a reload. Read the authoritative lock through `BlockEntityRef::lock`.
+  after a reload. Read the authoritative lock through `BlockEntityRef::lock`. A type declared with
+  `BlockEntityTypeBuilder::lockable(false)` has no lock, and the engine drops this field.
 - `CustomName`: the block's name, which chunk load records as plain text (leaving the raw tag in the
   payload) and `block_entity_set_name` updates. On chunk saves, `BlockEntityRef::data`, and
   `/data get`, the engine writes the stored name only when the payload has no `CustomName` of its

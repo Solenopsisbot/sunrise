@@ -82,7 +82,7 @@ pub(crate) fn check_answer(
     assert_eq!(sounds.len(), usize::from(answers));
     if answers {
         assert!((95.0..=99.0).contains(&health));
-        let source = mob(lp, 41).last_damage.unwrap().0;
+        let source = mob(lp, 41).last_damage.unwrap().damage;
         assert_eq!(source.kind, DamageKind::Thorns);
         assert_eq!(source.attacker, Some(Who::Mob(42)));
         let center = mob(lp, 41).center(mob_base(lp, 41));

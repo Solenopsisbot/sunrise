@@ -15,8 +15,8 @@ AbstractBoat.checkInWater	inline	crates/sunrise-gameplay-common/src/game/entitie
 AbstractBoat.isUnderwater	inline	crates/sunrise-gameplay-common/src/game/entities/boats_common.rs::Game::boat_status	the under-water and flowing-water check runs first in boat_status
 AbstractBoat.floatBoat	inline	crates/sunrise-gameplay-common/src/game/entities/boats_common.rs::Game::tick_boat	buoyancy, friction and the first-water-touch snap are in tick_boat
 AbstractBoat.controlBoat	inline	crates/sunrise-gameplay-common/src/game/entities/boats_common.rs::Game::tick_boat	steering, acceleration and paddle flags in the controlled branch of tick_boat
-AbstractBoat.getDismountLocationForPassenger	port	crates/sunrise-gameplay/src/game/entities/boats/mod.rs::Game::boat_dismount_target	gap: minor: no dismount pose check; the floor and water tests are there
-AbstractBoat.clampRotation	port	crates/sunrise-level/src/camera_math.rs::clamp_boat_rotation	the rider's yaw is clamped to 105 degrees off the boat; mobs get the head clamp in boat_passengers.rs seat_boat_mobs
+AbstractBoat.getDismountLocationForPassenger	port	crates/sunrise-gameplay/src/game/entities/boats/mod.rs::Game::boat_dismount	checks step-below floor, water, and dismount poses
+AbstractBoat.clampRotation	port	crates/sunrise-level/src/camera_math.rs::clamp_boat_rotation	the rider's yaw is clamped to 105 degrees off the boat; mobs get the head clamp in passengers_common.rs turn_mob_in_boat
 AbstractBoat.calculatePassengerBodyYRot	inline	crates/sunrise-gameplay-common/src/game/entities/passengers_common.rs::boat_seat_facing	animal turned 90 or 270 degrees when the boat is full
 AbstractBoat.onPassengerTurned	inline	crates/sunrise-client-gameplay/src/game/interface/perspective.rs::Game::apply_player_turn	the rider's view is clamped at the end of each turn
 AbstractBoat.remove	inline	crates/sunrise-gameplay/src/game/entities/boats/mod.rs::Game::hurt_boat	destroyed boats eject mobs and drop the boat; gap: minor: no leash drop, since boats cannot be leashed here
@@ -30,7 +30,7 @@ AbstractChestBoat.remove	port	crates/sunrise-gameplay/src/game/entities/minecart
 AbstractChestBoat.openCustomInventoryScreen	inline	crates/sunrise-gameplay/src/game/entities/boats/mod.rs::Game::interact_boat	sneaking opens the chest; gap: minor: no piglin anger
 AbstractChestBoat.createMenu	inline	crates/sunrise-gameplay/src/game/entities/boats/mod.rs::Game::interact_boat	the chest container is set up there; gap: minor: no spectator or loot table check
 AbstractMinecart.setInitialPos	port	crates/sunrise-gameplay-common/src/game/entities/minecarts.rs::Minecart::new	spawn sets the position and its previous copy
-AbstractMinecart.createMinecart	port	crates/sunrise-gameplay/src/game/entities/minecarts_server.rs::Game::place_minecart	placing on a rail: the rail offset for slopes and the item's kind; gap: minor: no rail snap, which only the experimental behaviour does
+AbstractMinecart.createMinecart	port	crates/sunrise-gameplay/src/game/entities/minecarts_server.rs::Game::place_minecart	placing on a rail: the rail offset for slopes and the item's kind; under minecart_improvements snap_new_cart, which a dispensed cart also takes, puts it on the rail
 AbstractMinecart.defineSynchedData	skip:java		synched display block and offset; Sunrise keeps the kind and its display offset on the Minecart struct
 AbstractMinecart.getPassengerAttachmentPoint	missing		minor: a villager or wandering trader in a cart sits at a lowered seat in vanilla; Sunrise seats only the player in a cart
 AbstractMinecart.getDismountLocationForPassenger	port	crates/sunrise-gameplay/src/game/entities/minecarts_ops_server.rs::Game::dismount_cart	beside the cart, else on top; gap: minor: the side comes from the yaw, and there is no pose or ceiling check
@@ -52,7 +52,7 @@ Minecart.positionRider	port	crates/sunrise-gameplay/src/game/entities/minecarts_
 MinecartBehavior.setDeltaMovement	skip:other		behaviour forwarder; Sunrise's Minecart struct holds the velocity directly
 MinecartBehavior.setPos	skip:other		behaviour forwarder; Sunrise's Minecart struct holds the position directly
 MinecartHopper.activateMinecart	port	crates/sunrise-gameplay/src/game/entities/minecarts_server.rs::Game::activate_cart	an unpowered activator rail enables the hopper cart
-MinecartHopper.tryConsumeItems	inline	crates/sunrise-gameplay/src/game/blocks/machines/mod.rs::hopper_cart_tick	an enabled hopper cart sucks in once a tick
+MinecartHopper.tryConsumeItems	inline	crates/sunrise-gameplay/src/game/blocks/machines/mod.rs::hopper_cart_tick	an enabled hopper cart sucks in after each track step and at the end of its tick, until one attempt a tick takes something
 MinecartHopper.suckInItems	port	crates/sunrise-gameplay/src/game/blocks/machines/mod.rs::Game::hopper_cart_suck	container above first, then item entities at the hopper and the cart's box
 MinecartTNT.explode	port	crates/sunrise-gameplay/src/game/entities/minecarts/save_lending_server.rs::ServerGame::explode_cart	power 4 plus speed, with the cart gone before the blast; gap: minor: the saved explosion power and speed factor are not applied
 MinecartTNT.handleEntityEvent	port	crates/sunrise-client-gameplay/src/game/entities/minecarts_client.rs::Game::remote_tnt_cart_event	event 70 sets the client's fuse to 80

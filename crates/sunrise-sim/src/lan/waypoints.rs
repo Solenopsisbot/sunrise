@@ -429,30 +429,57 @@ impl<'a> Shared<'a> {
     /// The receiver's connection to the source updated in its place
     /// (`updateConnection`), or made if it has none (`createConnection`).
     fn update_or_create(&self, to: &mut Receiving, source: u128) {
+        self.update_pair(to, source, self.pair(source, to.receiver));
+    }
+    /// [`Self::update_or_create`] for a `pair` already looked up. Returns whether calling it again
+    /// does nothing while the players and the receiver's view stay as they are.
+    fn update_pair(
+        &self,
+        to: &mut Receiving,
+        source: u128,
+        pair: Option<(&Player, &Player)>,
+    ) -> bool {
         let receiver = to.receiver;
         if receiver == source || !self.enabled {
-            return;
+            return true;
         }
-        let pair = self.pair(source, receiver);
-        let Some(c) = to.row.get_mut(source) else {
-            return self.create_connection(to, source);
+        let c = match to.row.get_mut(source) {
+            Some(c) => c,
+            None => {
+                self.create_connection(to, source);
+                let Some(c) = to.row.get_mut(source) else {
+                    return true;
+                };
+                return Self::settled(to.view, c, pair);
+            }
         };
         // A connection to a player who isn't in the level is broken.
         if let Some(pair) = pair
             && !self.broken(to.view, c, pair)
         {
             Self::update(to.out, c, pair);
-            return;
+            return Self::settled(to.view, c, Some(pair));
         }
         match pair.and_then(|pair| self.make(to.view, pair)) {
             Some(new) => {
                 self.connect(to.out, receiver, source, &new);
                 *c = new;
+                Self::settled(to.view, c, pair)
             }
             None => {
                 self.disconnect(to.out, receiver, source);
                 to.row.take(source);
+                true
             }
+        }
+    }
+    /// Whether a connection just made or updated is neither broken nor moved by the same players and view:
+    /// a chunk one is not while its source's chunk is out of view, nor an azimuth one.
+    fn settled(view: View, c: &Connection, pair: Option<(&Player, &Player)>) -> bool {
+        match c.kind {
+            Kind::Block(_) => true,
+            Kind::Chunk(at) => !Self::chunk_visible(view, at),
+            Kind::Azimuth(_) => pair.is_some_and(|(s, _)| !Self::chunk_visible(view, s.chunk())),
         }
     }
 }
@@ -486,15 +513,17 @@ struct Move {
     uuid: u128,
     /// It ticked since joining: its waypoint and its own connections are updated.
     ticked: bool,
-    /// Its waypoint is tracked: every receiver's connection to it is updated.
-    transmits: bool,
+    /// Its place in the tracked waypoints, if it transmits: every receiver's connection to it is updated.
+    waypoint: Option<usize>,
     receives: bool,
     /// Its view's new centre, when it changed chunk.
     new_view: View,
 }
 
-/// Players at which the moves are worked out on several threads, a share of the receivers each.
-const MOVES_BY_RECEIVER: usize = 32;
+/// Players at which the moves are worked out by receiver.
+const MOVES_BY_RECEIVER: usize = 8;
+/// Connections (receivers times waypoints) from which the tick pool shares the receivers.
+const PARALLEL_CONNECTIONS: usize = 64 * 1024;
 
 impl Waypoints {
     /// The receiver's row, its view and the tick's packets.
@@ -804,11 +833,11 @@ impl Waypoints {
                 self.update_player(&mut t, player);
             }
         }
-        // Nobody hid, showed or changed team: the moves alone, worked out by receiver.
+        // Nobody hid, showed or changed team or icon: the moves alone, worked out by receiver.
         if players.len() >= by_receiver
             && players.iter().all(|p| {
                 let memo = &self.memo[&p.uuid];
-                p.transmitting == memo.transmitting && p.team == memo.team
+                p.transmitting == memo.transmitting && p.team == memo.team && p.icon == memo.icon
             })
         {
             self.moves_by_receiver(&mut t, players);
@@ -865,11 +894,11 @@ impl Waypoints {
         }
     }
 
-    /// The moves loop of [`Self::tick_with_into`] when nobody hid, showed or changed team, row by
+    /// The moves loop of [`Self::tick_with_into`] when nobody hid, showed or changed team or icon, row by
     /// row: a move changes the connections to the player who moved (in every receiver's row)
     /// and that player's own row, and a row reads only itself, its receiver's view and the
-    /// players. So each receiver meets the moves in the loop's order on its own, on several
-    /// threads, and its packets come out as the loop sends them.
+    /// players. So each receiver meets the moves in the loop's order on its own, passing over a
+    /// connection an earlier one already settled, and its packets come out as the loop sends them.
     fn moves_by_receiver(&mut self, t: &mut Tick, players: &[Player]) {
         let mut moves = Vec::new();
         for player in players {
@@ -888,7 +917,10 @@ impl Waypoints {
             moves.push(Move {
                 uuid: player.uuid,
                 ticked: !player.first_tick,
-                transmits: memo.transmitting && self.waypoints.contains(&player.uuid),
+                waypoint: memo
+                    .transmitting
+                    .then(|| self.waypoints.iter().position(|w| *w == player.uuid))
+                    .flatten(),
                 receives: player.receive_range > 0.0,
                 new_view: moved_view.then(|| (player.chunk(), player.view_distance)),
             });
@@ -923,40 +955,67 @@ impl Waypoints {
                 out: Vec::new(),
             })
             .collect();
-        let (s, waypoints, moves) = (&t.s, &self.waypoints, &moves);
-        sunrise_threads::par_chunks_mut(&mut jobs, 8, |jobs| {
-            for job in jobs {
-                let mut to = Receiving {
-                    receiver: job.receiver,
-                    view: job.view,
-                    row: &mut job.row,
-                    out: &mut job.out,
-                };
-                for m in moves {
-                    if m.uuid != job.receiver {
-                        // `updateWaypoint`: this receiver's connection to the mover.
-                        if job.listed && m.ticked && m.transmits {
-                            s.update_or_create(&mut to, m.uuid);
-                        }
-                        continue;
+        let (s, moves) = (&t.s, &moves);
+        let sources: Vec<_> = self.waypoints.iter().map(|&w| (w, s.player(w))).collect();
+        let work = |job: &mut Job, settled: &mut Vec<bool>, out: &mut Vec<(u32, C)>| {
+            let receiver = s.player(job.receiver);
+            settled.clear();
+            settled.resize(sources.len(), false);
+            let mut to = Receiving {
+                receiver: job.receiver,
+                view: job.view,
+                row: &mut job.row,
+                out,
+            };
+            let update = |to: &mut Receiving, settled: &mut [bool], at: usize| {
+                if !settled[at] {
+                    let (source, player) = sources[at];
+                    settled[at] = s.update_pair(to, source, player.zip(receiver));
+                }
+            };
+            for m in moves {
+                if m.uuid != job.receiver {
+                    // `updateWaypoint`: this receiver's connection to the mover.
+                    if let Some(at) = m.waypoint
+                        && job.listed
+                        && m.ticked
+                    {
+                        update(&mut to, settled, at);
                     }
-                    // `updatePlayer` before and after the view follows the move.
-                    if m.ticked && m.receives {
-                        for &source in waypoints {
-                            s.update_or_create(&mut to, source);
-                        }
+                    continue;
+                }
+                // `updatePlayer` before and after the view follows the move.
+                if m.ticked && m.receives {
+                    for at in 0..sources.len() {
+                        update(&mut to, settled, at);
                     }
-                    if m.new_view.is_some() {
-                        to.view = m.new_view;
-                    }
-                    if m.receives {
-                        for &source in waypoints {
-                            s.update_or_create(&mut to, source);
-                        }
+                }
+                if m.new_view.is_some() {
+                    to.view = m.new_view;
+                    settled.fill(false);
+                }
+                if m.receives {
+                    for at in 0..sources.len() {
+                        update(&mut to, settled, at);
                     }
                 }
             }
-        });
+        };
+        if jobs.len() * sources.len() < PARALLEL_CONNECTIONS {
+            let mut settled = Vec::new();
+            for job in &mut jobs {
+                work(job, &mut settled, &mut *t.out);
+            }
+        } else {
+            crate::parallel::par_chunks_mut(&mut jobs, 32, |jobs| {
+                let mut settled = Vec::new();
+                for job in jobs {
+                    let mut out = Vec::new();
+                    work(job, &mut settled, &mut out);
+                    job.out = out;
+                }
+            });
+        }
         for job in jobs {
             t.out.extend(job.out);
             self.connections.insert(job.receiver, job.row);
@@ -1241,6 +1300,26 @@ mod tests {
         assert!(
             sent > 4_000,
             "the crowds were sent their waypoints ({sent})"
+        );
+    }
+
+    #[test]
+    fn a_crowd_sees_a_changed_icon() {
+        let mut waypoints = Waypoints::default();
+        let mut players: Vec<Player> = (0..40)
+            .map(|i| player(u128::from(i) + 1, i, [f64::from(i), 64.0, 0.5]))
+            .collect();
+        waypoints.tick(&players, &[], true);
+        for p in &mut players {
+            p.position[0] += 1.0;
+        }
+        waypoints.tick(&players, &[], true);
+        players[0].icon.color = Some(0x12_3456);
+        let out = waypoints.tick(&players, &[], true);
+        assert_eq!(
+            out.len(),
+            2 * 39,
+            "every other player loses and gets it again"
         );
     }
 

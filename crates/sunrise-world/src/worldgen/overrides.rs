@@ -281,6 +281,27 @@ impl Hash for WorldgenOverrides {
     }
 }
 impl WorldgenOverrides {
+    /// Whether both give the same worldgen tables. The level stems are no part of
+    /// those: each level's generator takes its own.
+    pub fn same_tables(&self, other: &Self) -> bool {
+        let Self {
+            templates,
+            entries,
+            omitted_biomes,
+            admitted_biome_generation,
+            level_stems: _,
+            sources,
+            tags,
+            additions,
+        } = self;
+        *templates == other.templates
+            && *entries == other.entries
+            && *omitted_biomes == other.omitted_biomes
+            && *admitted_biome_generation == other.admitted_biome_generation
+            && *sources == other.sources
+            && *tags == other.tags
+            && *additions == other.additions
+    }
     /// Lazy gzip NBT entries, retaining their source generation for cache identity.
     pub fn templates(&self) -> &BTreeMap<String, sunrise_assets::resource_source::Resource> {
         &self.templates
@@ -352,6 +373,7 @@ impl WorldgenOverrides {
                 entries.retain(|id, json| admit(bundle, kind, id, json));
             }
             if let Some(files) = self.additions.get_mut(*bundle) {
+                // ORDER-FREE: a list in file order; each file is decided alone
                 files.retain(|file| {
                     let doc = file
                         .conditions
@@ -681,6 +703,7 @@ impl WorldgenOverrides {
             return Ok(());
         }
         let bindings = FeatureBlockBindings::new(registry, integer_properties(registry))?;
+        // ORDER-FREE: a list in sorted id order; nothing is written
         for (id, json) in entries {
             FillLayerFeature::from_json(json, &bindings).map_err(|error| {
                 super::DecodeError::Registry(format!("configured feature {id}: {error}"))
@@ -737,6 +760,7 @@ impl WorldgenOverrides {
             base.insert(id.to_owned(), json.to_owned());
         }
         if let Some(files) = self.additions.get(bundle) {
+            // ORDER-FREE: a list in file order, sorted by priority
             for addition in additions::sort_by_priority(files.iter().map(|f| &f.addition)) {
                 for target in addition.targets() {
                     let Some(text) = base.get(target) else {

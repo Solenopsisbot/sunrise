@@ -105,8 +105,13 @@ impl ClientGame<'_> {
         };
         let mut title = song;
         let mut description = None;
-        if self.admit_toast(lp, mod_api::ToastKind::Other, &mut title, &mut description)
-            && let Some(toast) = &mut self.client.now_playing
+        if self.admit_toast(
+            lp,
+            mod_api::ToastKind::Other,
+            mod_api::ToastSource::Engine(mod_api::ToastKind::Other),
+            &mut title,
+            &mut description,
+        ) && let Some(toast) = &mut self.client.now_playing
         {
             toast.title = title;
             toast.description = description;

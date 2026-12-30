@@ -1,0 +1,3 @@
+# Daily tests of PlayerRef::may_interact (ServerLevel.mayInteract, #8009): they boot the guest fixture, which needs the prepared resources.
+sunrise-gameplay game::server_side::native_player_modes::may_interact_tests::a_dedicated_servers_spawn_protection_and_the_border_refuse_a_player lib daily resources
+sunrise-gameplay game::server_side::native_player_modes::may_interact_tests::an_integrated_server_has_no_spawn_protection lib daily resources

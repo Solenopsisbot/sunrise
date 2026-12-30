@@ -1,0 +1,2 @@
+sunrise-client cut_layout::game::server_side::server_travel::changed_dimension_tests::a_player_closes_an_end_gateway_a_tick_before_it_goes_through lib daily resources
+sunrise-client cut_layout::game::server_side::server_travel::changed_dimension_tests::an_end_gateway_removed_after_the_player_entered_takes_it_nowhere lib daily resources

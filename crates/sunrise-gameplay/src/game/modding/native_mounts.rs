@@ -177,7 +177,7 @@ impl crate::game::ServerGame<'_> {
         if let Some(b) = self.boat_object(lp, id) {
             b.entity_type()
         } else if let Some(c) = self.cart_object(lp, id) {
-            c.kind.id().into()
+            c.id().into()
         } else if key.is_some_and(|key| bodies.cushions.contains(key)) {
             "minecraft:cushion".into()
         } else if let Some(kind) = Self::native_body_kind(lp, id) {

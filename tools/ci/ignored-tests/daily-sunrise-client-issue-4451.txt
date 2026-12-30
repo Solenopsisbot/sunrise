@@ -218,6 +218,7 @@ sunrise-client-gameplay game::client_side::command_blocks::tests::the_edit_scree
 sunrise-client cut_layout::game::client_side::command_minecarts::tests::scoped_cart_commands_keep_tick_and_self_removal_rules lib daily resources
 sunrise-client cut_layout::game::server_side::commands::air_filter_tests::cave_air_and_void_air_are_air_to_the_command_filters lib daily resources
 sunrise-client cut_layout::game::server_side::commands::clone_writes_tests::a_clone_into_the_nether_counts_by_the_nether_build_height lib daily resources
+sunrise-client cut_layout::game::server_side::commands::clone_writes_tests::a_clone_preserves_container_lock_and_custom_name_across_modes lib daily resources
 sunrise-client cut_layout::game::server_side::commands::clone_writes_tests::a_clone_refuses_a_box_that_spans_an_unloaded_column lib daily resources
 sunrise-client cut_layout::game::server_side::commands::clone_writes_tests::a_clone_whose_destination_leaves_the_world_counts_only_the_writes_that_landed lib daily resources
 sunrise-client cut_layout::game::server_side::commands::data::arrow_owner_tests::loaded_arrow_getter_uses_registered_owner_reference_without_raw lib daily resources
@@ -379,6 +380,7 @@ sunrise-client cut_layout::game::creatures::control_mobs_sitting_tests::the_mobs
 sunrise-client cut_layout::game::server_side::creatures_server::conversion_identity::tests::a_converted_mob_keeps_its_serializable_attachments lib daily resources
 sunrise-client cut_layout::game::server_side::creatures_server::conversion_subscriber_tests::post_only_listener_is_subscribed_without_a_pre_listener lib daily resources
 sunrise-client cut_layout::game::creatures::conversion_tag_tests::converted_mobs_keep_command_tags_at_the_new_id_and_on_save lib daily resources
+sunrise-gameplay game::server_side::creatures_server::death_loot_context_tests::death_drops_start_at_the_feet lib daily resources
 sunrise-gameplay game::server_side::creatures_server::death_loot_context_tests::death_loot_change_preserves_block_tool lib daily resources
 sunrise-gameplay game::server_side::creatures_server::death_loot_context_tests::death_loot_killer_is_not_the_acting_guest lib daily resources
 sunrise-gameplay game::server_side::creatures_server::death_loot_context_tests::death_loot_nested_death_keeps_outer_context lib daily resources
@@ -597,7 +599,7 @@ sunrise-client cut_layout::game::server_side::first_tick_registration_tests::an_
 sunrise-client cut_layout::game::server_side::first_tick_registration_tests::early_registration_keeps_saved_ticks_and_ticks_nothing lib daily resources
 sunrise-client cut_layout::game::server_side::first_tick_registration_tests::saved_block_and_fluid_ticks_unpack_when_the_chunk_starts_ticking lib daily resources
 sunrise-client cut_layout::game::server_side::first_tick_registration_tests::water_placed_before_the_first_world_tick_keeps_its_flow_tick lib daily resources
-sunrise-client cut_layout::game::server_side::fishing::fishing_air_tests::cave_air_above_a_water_source_is_open_water_and_catches_treasure lib daily resources
+sunrise-client cut_layout::game::server_side::fishing::fishing_air_tests::cave_air_above_a_water_source_is_open_water lib daily resources
 sunrise-client cut_layout::game::server_side::fishing::fishing_catch_tests::fishing_catch_cancel_keeps_damage lib daily resources
 sunrise-client cut_layout::game::server_side::fishing::fishing_catch_tests::fishing_catch_empty_keeps_damage lib daily resources
 sunrise-client cut_layout::game::server_side::fishing::fishing_catch_tests::fishing_catch_invalid_drops_keep_the_earlier_listeners_outputs lib daily child-process
@@ -910,6 +912,7 @@ sunrise-client cut_layout::game::server_side::machines::pot_hopper_insertion_tes
 sunrise-client cut_layout::game::server_side::machines::pot_hopper_insertion_tests::actual_hopper_ticks_insert_into_the_saved_pot_slot lib daily resources
 sunrise-client cut_layout::game::server_side::machines::pot_signal_tests::a_hopper_inserted_item_updates_the_comparator_beside_the_pot lib daily resources
 sunrise-client cut_layout::game::server_side::machines::pot_signal_tests::a_pot_feeds_a_comparator_from_its_saved_slot_like_a_chest lib daily resources
+sunrise-client cut_layout::game::server_side::machines::raised_stack_size_tests::a_raised_stack_survives_containers_and_a_world_reopen lib daily resources
 sunrise-client cut_layout::game::server_side::machines::tank_reopen_tests::a_committed_mod_tank_survives_a_world_save_close_and_reopen lib daily resources
 sunrise-client cut_layout::game::server_side::machines::tests::a_container_writing_a_shelf_posts_block_activate lib daily resources
 sunrise-client cut_layout::game::mannequin_save_tests::a_mannequin_reads_and_saves_from_its_own_state lib daily resources
@@ -1030,6 +1033,7 @@ sunrise-client-gameplay game::client_side::native_block_sprites::texture_atlas_s
 sunrise-client cut_layout::game::native_block_states::crafting_remainder_tests::crafting_remainder_part_override_and_default lib daily resources
 sunrise-client cut_layout::game::native_block_states::crafting_remainder_tests::crafting_remainder_without_parts_matches_data lib daily resources
 sunrise-client cut_layout::game::native_block_states::facts_tests::block_state_facts_read_vanillas_tables_through_the_host lib daily resources
+sunrise-client cut_layout::game::native_block_states::tests::can_occlude_reads_modded_and_vanilla_blocks lib daily child-process
 sunrise-client cut_layout::game::native_block_states::tests::fluid_definitions_and_constraints_use_the_loaded_registry lib daily resources
 sunrise-client cut_layout::game::native_block_states::tests::fluid_type_properties_answer_each_fluid_family lib daily resources
 sunrise-client cut_layout::game::native_block_states::tests::host_key_iteration_matches_the_26_3_registries_in_registry_order lib daily resources
@@ -1508,6 +1512,8 @@ sunrise-client cut_layout::game::server_side::native_level_events::tests::a_queu
 sunrise-client cut_layout::game::server_side::native_level_events::tests::with_the_rule_off_a_global_level_event_reaches_a_player_in_range_as_a_plain_one lib daily resources
 sunrise-client cut_layout::game::server_side::native_level_items::tests::a_level_pops_spawns_and_awards_as_vanilla lib daily resources
 sunrise-client cut_layout::game::server_side::native_level_items::tests::an_orb_awarded_in_a_merge_hook_is_merged_by_a_later_scan lib daily resources
+sunrise-gameplay game::server_side::native_level_notify_tests::block_tick_cancellation_commits_only_with_the_level_write lib daily resources
+sunrise-gameplay game::server_side::native_level_notify_tests::inline_level_ticks_cancellation_and_replacement_follow_transactions_and_mark_dirty lib daily resources
 sunrise-gameplay game::server_side::native_level_notify_tests::biome_negative_min_y_and_unwind_restore_without_publication lib daily resources
 sunrise-gameplay game::server_side::native_level_notify_tests::biome_writes_roll_back_and_only_the_root_commit_notifies_clients lib daily resources
 sunrise-gameplay game::server_side::native_level_notify_tests::bone_meal_on_an_invalid_block_changes_nothing lib daily resources
@@ -1577,6 +1583,10 @@ sunrise-client cut_layout::game::server_side::native_living_absorption_server::t
 sunrise-client cut_layout::game::server_side::native_living_absorption_server::tests::a_players_absorption_is_cut_to_zero_and_max_absorption_and_synced lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_absorption_server::tests::an_aborted_transaction_restores_the_absorption_of_a_player_and_a_mob lib daily resources
 sunrise-client cut_layout::game::native_living_blocking::tests::a_raised_shield_blocks_after_its_delay_for_a_player_and_a_mob lib daily resources
+sunrise-client cut_layout::game::native_living_blocking::tests::hurt_blocking_item_charges_the_predicted_wear_once lib daily resources
+sunrise-client cut_layout::game::native_living_blocking::tests::resolve_and_wear_match_yaw_for_rotated_local_player_and_lan_guest lib daily resources
+sunrise-client cut_layout::game::native_living_blocking::tests::resolve_blocked_damage_is_the_hit_s_own_resolution lib daily resources
+sunrise-client cut_layout::game::native_living_blocking::tests::resolve_blocked_damage_validates_direct_arrow_and_mob_wear_is_player_only lib daily resources
 sunrise-client cut_layout::game::client_side::native_living_effects_client::tests::a_client_reads_the_local_players_effect_blend_factors lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_effects::tests::a_mob_takes_effects_by_the_games_own_paths lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_effects::tests::active_effect_ids_are_load_owned_slots lib daily resources
@@ -1612,6 +1622,8 @@ sunrise-client cut_layout::game::server_side::native_living_refs::tests::a_wolf_
 sunrise-client cut_layout::game::server_side::native_living_refs::tests::armor_hit_matches_old_draws_and_break_order lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_refs::tests::armor_stand_drop_does_not_swing lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_refs::tests::armor_stand_first_tick_equipment_change_fires_after_base_tick lib daily resources
+sunrise-client cut_layout::game::server_side::native_living_refs::tests::broadcast_item_break_announces_a_caller_broken_stack_once lib daily resources
+sunrise-client cut_layout::game::server_side::native_living_refs::tests::broadcast_item_break_tears_down_soul_speed_before_stat_award lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_refs::tests::durability_handle_and_held_path_share_rng_and_damage lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_refs::tests::heal_uses_the_vanilla_signed_sum lib daily resources
 sunrise-client cut_layout::game::server_side::native_living_refs::tests::immutable_host_attribute_read_refreshes_live_cache lib daily resources
@@ -2119,6 +2131,7 @@ sunrise-client cut_layout::game::remote::tests::client_handles_tests::client_han
 sunrise-client cut_layout::game::client_side::remote_client::tests::client_level_lifecycle_tests::a_reconfiguring_client_plays_menu_music_and_never_indexes_past_the_biomes lib daily resources
 sunrise-client cut_layout::game::client_side::remote_client::tests::client_menu_tests::client_menu_close_and_button_click_reach_the_server lib daily resources
 sunrise-client cut_layout::game::client_side::remote_client::tests::client_menu_tests::client_menu_reads_follow_packets_and_lifetimes lib daily resources
+sunrise-client cut_layout::game::client_side::remote_client::tests::client_menu_tests::creative_menu_keeps_its_cursor_when_the_server_updates_it lib daily resources
 sunrise-client cut_layout::game::remote::tests::client_player_reads_tests::client_player_reads_answer_from_the_local_players_copy lib daily resources
 sunrise-client cut_layout::game::server_side::remote_server::tests::dig_abort_tests::stopping_a_retained_client_dig_aborts_only_once lib daily resources
 sunrise-client cut_layout::game::remote::tests::dimension_transition_tests::dimension_transition_screen_is_selected_at_entry_drawn_and_dropped lib daily child-process
@@ -2222,6 +2235,7 @@ sunrise-client cut_layout::game::setblock_order_tests::a_torch_that_stays_connec
 sunrise-client cut_layout::game::setblock_order_tests::editing_a_command_block_marks_its_chunk lib daily resources
 sunrise-client cut_layout::game::client_side::shelf::shelf_compass_tests::a_compass_on_a_shelf_points_from_that_shelf lib daily resources
 sunrise-client cut_layout::game::server_side::shield::blocked_hit_use_tests::a_blocked_hit_counts_the_shield_as_used lib daily resources
+sunrise-client cut_layout::game::server_side::shield::blocked_hit_use_tests::a_shield_broken_by_a_block_counts_as_broken_once lib daily resources
 sunrise-client cut_layout::game::server_side::shield::durability_tests::a_damage_item_part_changes_the_wear_of_a_blocking_shield lib daily resources
 sunrise-client cut_layout::game::server_side::shield::durability_tests::shield_break_clears_the_active_use lib daily resources
 sunrise-client cut_layout::game::server_side::shield::ram_tests::a_shield_halves_the_push_of_a_ram lib daily resources

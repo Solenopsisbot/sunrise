@@ -525,7 +525,7 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
             if kind == 1 && !block.large_collision_shape || kind == 2 && !block.moving_piston {
                 continue;
             }
-            if block.empty_shape {
+            if block.empty_shape || self.context.passes(p) {
                 continue;
             }
             let shape = self

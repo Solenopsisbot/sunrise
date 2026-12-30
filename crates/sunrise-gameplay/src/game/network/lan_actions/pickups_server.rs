@@ -1,7 +1,7 @@
 use super::*;
-use crate::game::server_side::players::ServerPlayersRef;
+use crate::game::{potent_sulfur::keys_in_area, server_side::players::ServerPlayersRef};
 use sunrise_gameplay_common::game::GameGameExt3 as _;
-use sunrise_sim::store::key::EntityKey;
+use sunrise_sim::store::{family::Family, key::EntityKey, query::FamilyTest};
 
 impl crate::game::ServerGame<'_> {
     /// `Player.aiStep` touching arrows in the guest's box grown by (1, 0.5, 1): `AbstractArrow.playerTouch`.
@@ -94,6 +94,27 @@ impl crate::game::ServerGame<'_> {
             }
         }
     }
+    /// `Player.aiStep`'s `pickupArea`: the box in which guest `gi` touches items and orbs; none for a
+    /// spectator or a dead guest.
+    fn guest_pickup_area(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        gi: usize,
+    ) -> Option<Aabb> {
+        let conn = self.server.lan.as_ref()?.hub.guests[gi].conn;
+        let g = self.command_guest_read(lp, conn)?;
+        if g.spectator() || g.body.death.dead || g.body.body.health() <= 0.0 {
+            return None;
+        }
+        let own = g.bounds();
+        let vehicle = self
+            .server_player_vehicle_id(lp, g.row.player)
+            .and_then(|v| self.guest_target_box(lp, gi, v as i32));
+        Some(match vehicle {
+            Some(vehicle) => own.union_bounds(vehicle).inflate(Vec3::new(1.0, 0.0, 1.0)),
+            None => own.inflate(Vec3::new(1.0, 0.5, 1.0)),
+        })
+    }
     /// `Player.tick`'s takeXpDelay and `Player.aiStep`'s touch of experience orbs.
     pub fn guest_orbs(&mut self, lp: &mut crate::game::server_side::ServerTurn, gi: usize) {
         let Some(conn) = self
@@ -107,8 +128,6 @@ impl crate::game::ServerGame<'_> {
         let Some(g) = self.command_guest_read(lp, conn) else {
             return;
         };
-        let own = g.bounds();
-        let vehicle = self.server_player_vehicle_id(lp, g.row.player);
         let (key, id, at, player, name) = (
             g.row.player,
             g.entity_id,
@@ -116,7 +135,6 @@ impl crate::game::ServerGame<'_> {
             g.uuid,
             g.name.clone(),
         );
-        let unable = g.spectator() || g.body.death.dead || g.body.body.health() <= 0.0;
         let Some(play) = self.server.players.get_mut(key) else {
             return;
         };
@@ -134,12 +152,11 @@ impl crate::game::ServerGame<'_> {
             .players
             .get(key)
             .is_some_and(|play| play.server.xp_delay > 0);
-        if unable || delayed {
+        if delayed {
             return;
         }
-        let area = match vehicle.and_then(|v| self.guest_target_box(lp, gi, v as i32)) {
-            Some(vehicle) => own.union_bounds(vehicle).inflate(Vec3::new(1.0, 0.0, 1.0)),
-            None => own.inflate(Vec3::new(1.0, 0.5, 1.0)),
+        let Some(area) = self.guest_pickup_area(lp, gi) else {
+            return;
         };
         let (min, max) = (
             [
@@ -297,9 +314,8 @@ impl crate::game::ServerGame<'_> {
         else {
             return;
         };
-        let Some((mode, position, id, uuid)) = self.command_guest_read(lp, conn).map(|g| {
+        let Some((position, id, uuid)) = self.command_guest_read(lp, conn).map(|g| {
             (
-                g.game_mode(),
                 g.position(),
                 g.entity_id,
                 sunrise_sim::lan::playerdata::uuid_ints(g.uuid),
@@ -307,37 +323,16 @@ impl crate::game::ServerGame<'_> {
         }) else {
             return;
         };
-        if mode == SPECTATOR || lp.common.lv.bodies.items.is_empty() {
+        let Some(area) = self.guest_pickup_area(lp, gi) else {
             return;
-        }
-        let listens = mod_api::__private::listened(mod_api::HookId::ItemPickedUp);
-        let lv = &lp.common.lv;
-        let near: Vec<u32> = lv
-            .bodies
-            .items
-            .iter()
-            .filter_map(|(key, d)| {
-                let base = lv.store.base(key)?;
-                let p = base.position();
-                ((p.x - position[0]).abs() < 1.5
-                    && (p.z - position[2]).abs() < 1.5
-                    && p.y > position[1] - 0.6
-                    && p.y < position[1] + 2.4
-                    && (listens
-                        || Self::pickup_decision(
-                            d.pickup_delay,
-                            d.target,
-                            uuid,
-                            mod_api::TriState::Default,
-                        )))
-                .then_some(base.id.get())
-            })
-            .collect();
-        if near.is_empty() {
-            return;
-        }
+        };
+        let mut near = Vec::new();
+        keys_in_area(lp, area, &FamilyTest(Family::Item), &mut near);
         let mut taken = Vec::new();
-        for item_id in near.into_iter().rev() {
+        for key in near {
+            let Some(item_id) = lp.common.lv.store.base(key).map(|base| base.id.get()) else {
+                continue;
+            };
             self.native_guest_pickup(lp, conn, item_id, uuid, &mut taken);
         }
         // Entity.take: the clients play the pickup sound themselves

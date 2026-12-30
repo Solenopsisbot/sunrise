@@ -7,7 +7,7 @@ use sunrise_client::{
 };
 use sunrise_core::nbt::Tag;
 use sunrise_core::vanilla_bytes::Writer;
-use sunrise_items::item_nbt::{item_from_nbt, item_to_nbt};
+use sunrise_items::item_nbt::{item_from_nbt_as_written, item_to_nbt};
 use sunrise_protocol::{
     buf::{Codec, Reader},
     item::{DelimitedSlot, Hashed, Slot, Stack, Template, component, custom},
@@ -56,7 +56,7 @@ fn custom_components_survive_save_wire_and_nested_stacks() {
     item.data_mut()
         .set_other("!sample:mode", Some(Tag::Compound(Default::default())));
 
-    let saved = item_from_nbt(&item_to_nbt(&item, &Default::default())).unwrap();
+    let saved = item_from_nbt_as_written(&item_to_nbt(&item, &Default::default())).unwrap();
     assert!(item.same_item_same_components(&saved));
 
     let encode = |item: &ItemStack| {

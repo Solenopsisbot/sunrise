@@ -14,6 +14,7 @@ type Tooltip =
 // exhaustive: private fields keep the layout and its window-owned callbacks together behind the builder.
 pub struct MenuScreen {
     layout: MenuScreenLayout,
+    skip_background_dim: bool,
     draw: Option<RefCell<Box<Draw>>>,
     click: Option<RefCell<Box<Click>>>,
     tooltip: Option<RefCell<Box<Tooltip>>>,
@@ -25,10 +26,19 @@ impl MenuScreen {
     pub fn new(layout: MenuScreenLayout) -> Self {
         Self {
             layout,
+            skip_background_dim: false,
             draw: None,
             click: None,
             tooltip: None,
         }
+    }
+
+    /// Skip the fullscreen dim behind this menu for this opening. By default
+    /// the world is dimmed even when `layout.own_background` is true. That flag
+    /// controls only the panel and slot frames.
+    pub fn without_background_dim(mut self) -> Self {
+        self.skip_background_dim = true;
+        self
     }
 
     /// Draw over the default panel and slot frames, before labels and item stacks.
@@ -116,6 +126,11 @@ impl OwnedMenuScreen {
     /// The registering mod's id, used for diagnostics and panic attribution.
     pub fn owner(&self) -> &'static str {
         self.owner
+    }
+
+    /// Whether this opening omits the in-game screen background.
+    pub fn skips_background_dim(&self) -> bool {
+        self.screen.skip_background_dim
     }
 
     /// Read the layout from the window-owned screen.
@@ -271,6 +286,26 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn background_dim_is_per_opening_and_independent_of_layout() {
+        for own_background in [false, true] {
+            let layout = MenuScreenLayout {
+                own_background,
+                ..Default::default()
+            };
+            let bright = OwnedMenuScreen::new(
+                "test",
+                0,
+                MenuScreen::new(layout.clone()).without_background_dim(),
+            );
+            let normal = OwnedMenuScreen::new("test", 0, MenuScreen::new(layout.clone()));
+            assert!(bright.skips_background_dim());
+            assert!(!normal.skips_background_dim());
+            assert_eq!(bright.layout(), &layout);
+            assert_eq!(normal.layout(), &layout);
+        }
+    }
 
     struct EmptyDraw;
     impl DrawContext for EmptyDraw {}

@@ -1,0 +1,3 @@
+ids = ["handle:PlayerRef::place_item_back"]
+why = "Adds vanilla 26.3's `Inventory.placeItemBackInInventory(stack, sendPacket)` for mods. `PlayerRef::give_stack` follows `/give`: it plays the pickup effects and throws overflow with no pickup delay for that player alone. A mod returning a player's stack had no way to send the filled slots ahead of the open menu's sync, or to throw the rest as `Player.drop` does."
+migrate = "Nothing to change. A mod that returns a player's own stack can call `player.place_item_back(host, stack, true)` instead of `give_stack`."

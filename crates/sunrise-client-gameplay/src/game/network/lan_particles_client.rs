@@ -157,7 +157,10 @@ impl ClientGame<'_> {
         at: [f64; 3],
     ) -> Option<ParticleOptions> {
         if let Some(ParticleData::Mod { name, options }) = &p.data {
-            return decode_mod_particle(name, options);
+            let options = decode_mod_particle(name, options)?;
+            return self
+                .resolved_particle_options(lp, &options)
+                .map(std::borrow::Cow::into_owned);
         }
         let name = self
             .client
@@ -172,11 +175,12 @@ impl ClientGame<'_> {
             None => ParticleOptions::simple(ty),
             Some(ParticleData::Item(stack)) => {
                 let remote = self.client.remote.as_ref()?;
-                let stack = sunrise_sim::item_sync::from_network(
+                let mut stack = sunrise_sim::item_sync::from_network(
                     stack,
                     &remote.builtin,
                     &remote.registries,
                 );
+                stack.settle(self.common.res.items());
                 self.item_particle_options(lp, &stack)?
             }
             Some(ParticleData::State(s)) => self.block_provider_options(

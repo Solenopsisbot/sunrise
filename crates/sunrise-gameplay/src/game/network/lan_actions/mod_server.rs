@@ -28,10 +28,9 @@ use sunrise_world::entity_move::EntityMoveWorld;
 use {
     sunrise_items::items::ItemStack, sunrise_level::containers::BlockEntity,
     sunrise_sim::first_person_sim::Hand, sunrise_sim::first_person_sim::SwingAnimation,
-    sunrise_sim::lan::guest::SPECTATOR, sunrise_sim::lan::hub::TickCtx,
-    sunrise_sim::lan::menu::Rules, sunrise_sim::lan::menu::Slots, sunrise_sim::motion::MotionEvent,
-    sunrise_sim::motion::MotionWorld, sunrise_sim::motion::PlayerMotion,
-    sunrise_sim::pose::Dimensions,
+    sunrise_sim::lan::hub::TickCtx, sunrise_sim::lan::menu::Rules, sunrise_sim::lan::menu::Slots,
+    sunrise_sim::motion::MotionEvent, sunrise_sim::motion::MotionWorld,
+    sunrise_sim::motion::PlayerMotion, sunrise_sim::pose::Dimensions,
 };
 
 #[path = "attack_checks_server.rs"]

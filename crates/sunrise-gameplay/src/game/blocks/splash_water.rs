@@ -11,6 +11,7 @@ use sunrise_core::{
     geometry::{Aabb, Direction, Vec3},
     position::BlockPos,
 };
+use sunrise_gameplay_common::game::tables::GameItems as _;
 use sunrise_items::items::ItemStack;
 use sunrise_sim::mobs::{Damage, Species, Who};
 use sunrise_sim::store::{family::Family, occupant::ServerOccupant, query::FamilyTest};
@@ -24,11 +25,8 @@ impl ServerGame<'_> {
     pub(in crate::game::server_side) fn potion_in_tag(&self, stack: &ItemStack, tag: &str) -> bool {
         stack.custom_potion_effects().is_empty()
             && stack.potion().is_some_and(|potion| {
-                self.common
-                    .res
-                    .stations()
-                    .trades
-                    .potion_tags
+                self.items()
+                    .potion_tag_order
                     .get(tag)
                     .is_some_and(|members| members.iter().any(|m| m.as_str() == potion))
             })
@@ -135,6 +133,7 @@ impl ServerGame<'_> {
         stack: &ItemStack,
         at: Vec3,
         by_player: bool,
+        potion_id: Option<u32>,
     ) {
         let hurts = self.potion_in_tag(stack, "minecraft:hurts_water_sensitive_entities");
         let extinguishes = self.potion_in_tag(stack, "minecraft:extinguishes_entities");
@@ -160,7 +159,8 @@ impl ServerGame<'_> {
                 [at.x, at.y, at.z],
             );
             let attacker = by_player.then_some(Who::Player);
-            let attack = self.attack_of_who(lp, attacker);
+            let mut attack = self.attack_of_who(lp, attacker);
+            attack.direct = potion_id.map(|id| id as i32);
             let mut mobs = Vec::new();
             keys_in_area(lp, reach, &FamilyTest(Family::Mob), &mut mobs);
             for key in mobs {

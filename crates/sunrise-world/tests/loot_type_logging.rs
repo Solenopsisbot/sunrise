@@ -1,4 +1,5 @@
 use serde_json::{Value, json};
+use std::sync::Arc;
 use sunrise_core::identifier::Identifier;
 use sunrise_world::loot::{
     access::{LootRegisteredCondition, LootRegisteredFunction},
@@ -168,6 +169,114 @@ fn unknown_registered_predicate_type_names_the_condition_label() {
         BindErrorKind::UnknownKind {
             registry: "loot condition type",
             id: "test:broken".into(),
+        }
+    );
+}
+
+struct SlotRules {
+    refuse: bool,
+}
+
+impl LootRegistry for SlotRules {
+    fn contains(&self, _: &str, _: bool) -> bool {
+        false
+    }
+
+    fn conditional(&self, _: &str) -> bool {
+        true
+    }
+
+    fn decode_function(
+        &self,
+        _: &str,
+        _: &Value,
+    ) -> Result<DecodedRule<dyn LootRegisteredFunction>, String> {
+        Err("unused".into())
+    }
+
+    fn decode_condition(
+        &self,
+        _: &str,
+        _: &Value,
+    ) -> Result<DecodedRule<dyn LootRegisteredCondition>, String> {
+        Err("unused".into())
+    }
+
+    fn contains_slot_source(&self, kind: &str) -> bool {
+        kind == "example:network_slot"
+    }
+
+    fn decode_slot_source(
+        &self,
+        kind: &str,
+        _: &Value,
+    ) -> Result<DecodedRule<dyn sunrise_world::loot::access::LootRegisteredSlotSource>, String>
+    {
+        if self.refuse {
+            Err(format!("mod example: {kind} refused"))
+        } else {
+            Ok(DecodedRule {
+                rule: Arc::new(EmptySlots),
+                referenced_params: Vec::new(),
+            })
+        }
+    }
+}
+
+struct EmptySlots;
+impl sunrise_world::loot::access::LootRegisteredSlotSource for EmptySlots {
+    fn provide(
+        &self,
+        _: sunrise_world::loot::access::SlotSourceCall<'_>,
+    ) -> Result<
+        Vec<Option<sunrise_world::loot::access::RegisteredSlotCopy>>,
+        sunrise_world::loot::access::LootError,
+    > {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn a_registered_slot_source_binds_and_an_unknown_or_refused_type_names_it() {
+    let mut named = NamedValues::default();
+    named.insert(
+        NamedFamily::SlotSource,
+        &Identifier::parse("example:ok").unwrap(),
+        json!({"type": "example:network_slot", "network": "main"}),
+    );
+    LootGeneration::bind(
+        &named,
+        &Sources {
+            registry: &SlotRules { refuse: false },
+        },
+    )
+    .expect("a registered slot source binds");
+
+    let unknown = refusal(
+        NamedFamily::SlotSource,
+        "example:missing",
+        json!({"type": "example:missing"}),
+        &Unregistered,
+    );
+    assert_eq!(
+        unknown.kind,
+        BindErrorKind::UnknownKind {
+            registry: "slot source type",
+            id: "example:missing".into(),
+        }
+    );
+
+    let refused = refusal(
+        NamedFamily::SlotSource,
+        "example:bad",
+        json!({"type": "example:network_slot"}),
+        &SlotRules { refuse: true },
+    );
+    assert_eq!(
+        refused.kind,
+        BindErrorKind::Registered {
+            kind: "example:network_slot".into(),
+            reason: "mod example: example:network_slot refused".into(),
         }
     );
 }

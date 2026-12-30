@@ -208,7 +208,7 @@ fn damage_command_uses_the_worlds_fall_tags() {
                         health,
                         "{ty}"
                     );
-                    assert_eq!(source_damage_type(pig.last_damage.unwrap().0), ty);
+                    assert_eq!(source_damage_type(pig.last_damage.unwrap().damage), ty);
                 }
             });
         });
@@ -230,7 +230,7 @@ fn damage_command_keeps_explicit_explosion_with_an_attacker() {
             ));
             let first = game.mob_by_uuid(lp, [83, 0, 0, 1]).unwrap();
             let second = game.mob_by_uuid(lp, [83, 0, 0, 2]).unwrap();
-            let hit = game.mob_object(lp, first).unwrap().last_damage.unwrap().0;
+            let hit = game.mob_object(lp, first).unwrap().last_damage.unwrap().damage;
             assert_eq!(hit.attacker, Some(Who::Mob(second)));
             assert_eq!(source_damage_type(hit), "minecraft:explosion");
         });

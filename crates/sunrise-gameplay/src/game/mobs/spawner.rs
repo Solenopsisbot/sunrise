@@ -443,7 +443,7 @@ impl crate::game::ServerGame<'_> {
         let mut tag = Tag::Compound(tag);
         // The placement callback applies to the whole passenger tree.
         super::commands::place_summoned(&mut tag, position);
-        if !self.retain_feature_eligible_entity_tree(&mut tag) {
+        if !self.retain_spawnable_entity_tree(&mut tag) {
             return None;
         }
         let mut tree = SpawnTree::decode(self, tag)?;
@@ -481,7 +481,7 @@ impl crate::game::ServerGame<'_> {
             Planned::Loaded(tree, key)
         };
         let mut made = Vec::new();
-        let (base, cold, mob, synced, tag) = match &mut plan {
+        let (base, cold, mob, synced) = match &mut plan {
             Planned::Finalized(new, _) => {
                 let NewMob {
                     base,
@@ -490,12 +490,12 @@ impl crate::game::ServerGame<'_> {
                     synced,
                     ..
                 } = &mut **new;
-                (base, cold, mob, synced, None)
+                (base, cold, mob, synced)
             }
             Planned::Loaded(tree, key) => {
-                let (base, cold, mob, synced, tag) = tree.root_mob_mut()?;
+                let (base, cold, mob, synced) = tree.root_mob_mut()?;
                 base.id = *key;
-                (base, cold, mob, synced, Some(tag))
+                (base, cold, mob, synced)
             }
         };
         let reason = if r.trial {
@@ -503,21 +503,6 @@ impl crate::game::ServerGame<'_> {
         } else {
             SpawnReason::Spawner
         };
-        // Lend the configured NBT tags so the hook can remove them as well as add tags.
-        let configured_tags = tag.as_deref().and_then(|tag| {
-            mod_api::__private::listened(mod_api::HookId::FinalizeSpawn).then(|| {
-                match tag.get("Tags") {
-                    Some(Tag::List(tags)) => tags
-                        .iter()
-                        .filter_map(|tag| sunrise_sim::save::text(Some(tag)))
-                        .collect::<Vec<_>>(),
-                    _ => Vec::new(),
-                }
-            })
-        });
-        if let Some(given) = &configured_tags {
-            mob.extra.spawn_tags.clone_from(given);
-        }
         let mut group = None;
         let (decision, difficulty) =
             self.finalize_spawn_event(lp, base, cold, mob, synced, reason, source, &mut group);
@@ -578,35 +563,6 @@ impl crate::game::ServerGame<'_> {
             return None;
         }
         let added = base.id.get();
-        if let Some(given) = configured_tags {
-            let edited = std::mem::take(&mut mob.extra.spawn_tags);
-            if edited != given
-                && let Some(Tag::Compound(raw)) = tag
-            {
-                let key = "Tags".into();
-                let original = match raw.remove(&key) {
-                    Some(Tag::List(tags)) => tags,
-                    _ => Vec::new(),
-                };
-                // Retained tags keep the original NBT strings and their UTF-16 units.
-                let mut saved = FxHashMap::<_, std::collections::VecDeque<_>>::default(); // LOOKUP
-                for (name, tag) in given.into_iter().zip(original) {
-                    saved.entry(name).or_default().push_back(tag);
-                }
-                let tags: Vec<_> = edited
-                    .into_iter()
-                    .map(|name| {
-                        saved
-                            .get_mut(&name)
-                            .and_then(|tags| tags.pop_front())
-                            .unwrap_or_else(|| Tag::String(name.as_str().into()))
-                    })
-                    .collect();
-                if !tags.is_empty() {
-                    raw.insert(key, Tag::List(tags));
-                }
-            }
-        }
         // Preview and insertion use the same tree and the same admission result.
         match &mut plan {
             Planned::Finalized(new, slot) => {
@@ -634,7 +590,6 @@ impl crate::game::ServerGame<'_> {
     /// until its first tick (#7448).
     pub(in crate::game::server_side) fn load_spawner_entity_tree(
         &self,
-        lp: &crate::game::server_side::ServerTurn,
         entity: &sunrise_core::nbt::Compound,
         id: &str,
         position: [f64; 3],
@@ -645,10 +600,6 @@ impl crate::game::ServerGame<'_> {
         let mut tag = Tag::Compound(entity.clone());
         // Only structure placement can request deferred vanilla finalization, for any member.
         crate::game::commands::data::strip_finalize_tree(&mut tag);
-        // EntityType.loadEntityRecursive: a passenger that cannot exist in Peaceful is null.
-        if self.difficulty_id(lp) == 0 {
-            self.prune_peaceful_summon_passengers(&mut tag);
-        }
         // The placement callback applies to the whole passenger tree.
         super::commands::place_summoned(&mut tag, position);
         self.stage_entity_tree(tag)

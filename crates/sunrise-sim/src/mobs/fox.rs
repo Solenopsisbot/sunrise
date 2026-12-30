@@ -413,7 +413,7 @@ impl Consumption {
         base: &EntityBase,
         synced: MobSyncedRef<'_>,
         expected: Vec3,
-        info: Option<&crate::items::ItemInfo>,
+        items: Option<&crate::items::Items>,
     ) -> bool {
         if !self.same_item_use(m, base, synced) || base.position() != expected {
             return false;
@@ -425,8 +425,11 @@ impl Consumption {
             // LivingEntity.handleExtraItemsCreatedOnUse is empty for a fox:
             // an additional use remainder is discarded while food remains.
         } else {
-            m.extra
-                .set_main_hand_stack(crate::item_sync::use_remainder(&self.stack, info));
+            let remainder = items.and_then(|items| {
+                let info = items.get(&self.stack.item);
+                Some(crate::item_sync::use_remainder(&self.stack, info)?.created(items))
+            });
+            m.extra.set_main_hand_stack(remainder);
         }
         m.extra.ints[TICKS_SINCE_EATEN] = 0;
         true
@@ -479,9 +482,8 @@ pub fn apply_consumption(
     if !consume(w, m, base, synced, events, &decision.stack) {
         return false;
     }
-    let info = w.items.and_then(|items| items.get(&decision.stack.item));
     let position = base.position();
-    decision.finish(m, base, synced.read(), position, info)
+    decision.finish(m, base, synced.read(), position, w.items)
 }
 
 /// `Fox.tick` and `Fox.aiStep`: eating, and `SoundEvents.FOX_AGGRO`
@@ -882,6 +884,7 @@ fn alertable(m: &Mob, base: &EntityBase, w: &MobWorld) -> bool {
     let mob = w
         .nearby(from, 12.0, |s: &Seen| {
             s.id != id
+                && s.seen_as_enemy()
                 && (s.position.y - y).abs() <= 6.0
                 && {
                     // `TargetingConditions.testInvisible`: the range shrinks

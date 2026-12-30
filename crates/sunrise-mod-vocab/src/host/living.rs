@@ -241,8 +241,8 @@ pub trait LivingBackend {
     fn living_owner(&self, living: LivingRef) -> Option<u128>;
     /// Side: server.
     /// `LivingEntity.getUseItemRemainingTicks`: the ticks left of the item a
-    /// player or a mob uses, 0 when it uses none (a piglin admiring gold and
-    /// a drinking witch use none: their counter is their own timer). A mob's
+    /// player or a mob uses, 0 when it uses none (a drinking witch uses
+    /// none: its counter is its own timer). A mob's
     /// is the item's use duration less the ticks its use counter has run.
     /// None for armor stands and the dragon, and for a stale handle.
     fn living_item_use_remaining(&self, living: LivingRef) -> Option<i32>;
@@ -260,6 +260,22 @@ pub trait LivingBackend {
     /// [`crate::ClientItemUseBehavior`] does not make the player block. On a client, the local
     /// player's only. None for armor stands and the dragon, and for a stale handle.
     fn living_is_blocking(&self, living: LivingRef) -> Option<bool>;
+    /// Side: server.
+    /// Preview `LivingEntity.applyItemBlocking` + `BlocksAttacks.resolveBlockedDamage` for a hit of `damage` of `damage_type` from `from` before it lands, without firing `living_shield_block`, wearing durability, or hurting the entity.
+    ///
+    /// Returns `None` when the hit skips the blocking item (non-positive or non-finite `damage`, no item with `blocks_attacks` raised past its block delay, `damage_type` matched by `bypassed_by`, or `direct` resolving to a live same-level `AbstractArrow` with signed pierce level > 0), for a stale handle, or on a client.
+    /// Returns `Some(BlockedHit)` whenever the hit reaches the raised item and would invoke `hurtBlockingItem`, even when reductions resolve to `0.0` (e.g. a hit from behind or `from: None`, which uses vanilla's `(float) Math.PI` fallback angle).
+    /// `BlockedHit::damage` is `damage - blocked` against the supplied `damage` (before difficulty scaling, armor, enchantments, or effects), and `BlockedHit::shield_damage` is the non-negative durability `BlocksAttacks.hurtBlockingItem` would wear (`ItemDamageFunction::apply(blocked).max(0)` for players; `0` for non-player living entities).
+    /// A caller that pays for the damage it actually delivers charges for `damage` and then calls [`LivingRef::hurt_blocking_item`](crate::LivingRef::hurt_blocking_item).
+    #[forward_api_output]
+    fn living_resolve_blocked_damage(
+        &self,
+        living: LivingRef,
+        damage_type: &str,
+        damage: f32,
+        direct: Option<EntityRef>,
+        from: Option<[f64; 3]>,
+    ) -> Option<BlockedHit>;
     /// Side: both.
     /// `LivingEntity.getDimensions(Pose)`: the box the living entity has in
     /// `pose` — its width, height and eye height, `minecraft:scale`
@@ -567,6 +583,26 @@ pub trait LivingBackendMut {
         amount: i32,
     ) -> Option<ItemStack>;
     /// Side: server.
+    /// Runs vanilla's equipment break (the player's own version for players) for a caller-broken `stack` in `slot` without writing the slot: immediately broadcasts the break entity event before end-of-tick `SetEquipment` (call in the same tick as or before clearing/replacing the slot), tears down `stack`'s slot attribute modifiers and location-based enchantment effects, then for players awards `broken` once and fires `player_destroy_item` (all immediate and unjournaled in transactions; Sunrise's client plays cues for tracked mobs and players on `MainHand..=Feet`, not armor stands, the dragon, or a local player's `Body`/`Saddle`; returns `false` on stale, non-living, client, or unavailable hosts).
+    #[decline_unavailable]
+    fn living_broadcast_item_break(
+        &mut self,
+        living: LivingRef,
+        slot: EquipmentSlot,
+        stack: &ItemStack,
+    ) -> bool;
+    /// Side: server.
+    /// `BlocksAttacks.hurtBlockingItem` for a player's raised blocking item: awards `ITEM_USED` (in creative too) and, outside creative, applies positive durability wear (`shield_damage` when `>= 0`; below `0`, recomputes vanilla's `ItemDamageFunction` of `blocked`; values `<= 0` wear no durability and never repair), clearing active use and breaking equipment on destruction.
+    ///
+    /// Deals no damage, plays no sound, and disables nothing.
+    /// Matching vanilla 26.3 (`user instanceof Player`), returns `false` without modifying equipment for non-player living entities, when no blocking item is raised past its block delay, for a stale handle, inside a transaction, or on a client.
+    fn living_hurt_blocking_item(
+        &mut self,
+        living: LivingRef,
+        blocked: f32,
+        shield_damage: i32,
+    ) -> bool;
+    /// Side: server.
     /// Wears the armor in `slots` from a hit of `damage`, the amount before
     /// armor absorbed any, of `damage_type` (an exact registered id), as
     /// vanilla's `doHurtEquipment` does when `getDamageAfterArmorAbsorb`
@@ -669,9 +705,8 @@ pub trait LivingBackendMut {
     /// vanilla (`Minecraft.handleKeybinds`), so that use lasts until its next
     /// tick, which releases it; an item with no use of its own ends then too.
     /// A mob's use shows and its goals see it, but it never runs out: only
-    /// `release_using_item` or a goal ends it. False for a piglin with
-    /// something in its off hand and a drinking witch, whose counter is their
-    /// own timer.
+    /// `release_using_item` or a goal ends it. False for a
+    /// drinking witch, whose counter is its own timer.
     fn living_start_using_item(&mut self, living: LivingRef, hand: Hand) -> bool;
     /// Side: server.
     /// `LivingEntity.releaseUsingItem`: lets go of the item in use as the use
@@ -682,6 +717,10 @@ pub trait LivingBackendMut {
     /// other than the acting one while another player acts. A mob's bow or
     /// trident has no release of its own, as in vanilla.
     fn living_release_using_item(&mut self, living: LivingRef) -> bool;
+    /// Side: server.
+    /// Ends active item use without release, clearing state before `on_stop_using` and syncing living flags; returns `false` when unused or unavailable.
+    #[decline_unavailable]
+    fn living_stop_using_item(&mut self, living: LivingRef) -> bool;
     /// Side: server.
     /// Sets the style of the entity's locator bar waypoint
     /// (`Waypoint.Icon.style`, a `waypoint_style` asset id such as

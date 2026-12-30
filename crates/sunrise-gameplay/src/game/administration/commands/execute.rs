@@ -222,18 +222,17 @@ impl crate::game::ServerGame<'_> {
     }
     /// EntityAnchorArgument.Anchor.apply.
     pub(in crate::game::server_side) fn anchor_position(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         s: &Source,
     ) -> [f64; 3] {
-        match s.entity {
-            Some(t) if s.eyes => [
-                s.pos[0],
-                s.pos[1] + self.server_target_eye_height(lp, t),
-                s.pos[2],
-            ],
-            _ => s.pos,
-        }
+        let eye = match s.entity {
+            Some(t) if s.eyes => {
+                self.in_target_level(lp, t, |g, lp| g.server_target_eye_height(lp, t))
+            }
+            _ => None,
+        };
+        [s.pos[0], s.pos[1] + eye.unwrap_or(0.0), s.pos[2]]
     }
 
     // ---- running commands -----------------------------------------------
@@ -316,11 +315,12 @@ impl crate::game::ServerGame<'_> {
                 .into_iter()
                 .filter_map(|t| {
                     // CommandSourceStack.withLevel(entity.level()).
-                    let dim = self.target_level(lp, t);
+                    let dim = self.resident_target_dimension(lp, t)?;
                     let level = LevelId::loaded(lp, self, dim)?;
+                    let (pos, rot) = self.target_pose(lp, t)?;
                     Some(Source {
-                        pos: self.target_position(lp, t)?,
-                        rot: self.target_rotation(lp, t),
+                        pos,
+                        rot,
                         level,
                         teleport_level: (dim != lp.common.lv.dim()).then_some(level),
                         ..s.clone()
@@ -333,7 +333,7 @@ impl crate::game::ServerGame<'_> {
                     // withPosition keeps the anchor (only `positioned <pos>`
                     // resets it to the feet).
                     Some(Source {
-                        pos: self.target_position(lp, t)?,
+                        pos: self.target_pose(lp, t)?.0,
                         ..s.clone()
                     })
                 })
@@ -364,9 +364,11 @@ impl crate::game::ServerGame<'_> {
             }
             "rotated" if c.has("as") => targets(self)?
                 .into_iter()
-                .map(|t| Source {
-                    rot: self.target_rotation(lp, t),
-                    ..s.clone()
+                .filter_map(|t| {
+                    Some(Source {
+                        rot: self.target_pose(lp, t)?.1,
+                        ..s.clone()
+                    })
                 })
                 .collect(),
             "rotated" => {
@@ -381,12 +383,8 @@ impl crate::game::ServerGame<'_> {
                 targets(self)?
                     .into_iter()
                     .filter_map(|t| {
-                        let p = self.target_position(lp, t)?;
-                        let y = if eyes {
-                            p[1] + self.server_target_eye_height(lp, t)
-                        } else {
-                            p[1]
-                        };
+                        let (p, eye_height) = self.anchored_at(lp, t)?;
+                        let y = if eyes { p[1] + eye_height } else { p[1] };
                         Some(self.facing(lp, s.clone(), [p[0], y, p[2]]))
                     })
                     .collect()
@@ -513,8 +511,8 @@ impl crate::game::ServerGame<'_> {
     }
     /// CommandSourceStack.facing: rotation from the anchor point to `to`.
     pub(in crate::game) fn facing(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         s: Source,
         to: [f64; 3],
     ) -> Source {

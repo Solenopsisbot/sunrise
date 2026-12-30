@@ -222,7 +222,7 @@ impl ServerGame<'_> {
     }
 
     /// `LecternBlock.openScreen` on a server-role game: validates lectern has a book,
-    /// awards `interact_with_lectern`, records pending open, and clears turn input.
+    /// records pending open, clears turn input, and awards `interact_with_lectern`.
     pub(in crate::game) fn server_request_lectern(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
@@ -232,6 +232,19 @@ impl ServerGame<'_> {
             self.is_logical_server(),
             "server_request_lectern called on Client role"
         );
+        let opens = self.request_lectern_menu(lp, pos);
+        if opens {
+            self.award_custom_stat(lp, "interact_with_lectern", 1);
+        }
+        opens
+    }
+
+    /// The menu of a lectern that has a book, without the block's use.
+    pub(in crate::game) fn request_lectern_menu(
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
+        pos: [i32; 3],
+    ) -> bool {
         let key = (pos[0], pos[1], pos[2]);
         let has_book = matches!(
             lp.common.lv.world.block_entities.get(&key),
@@ -240,7 +253,6 @@ impl ServerGame<'_> {
         if !has_book {
             return false;
         }
-        self.award_custom_stat(lp, "interact_with_lectern", 1);
         lp.pl.out.pending_ui.lectern = Some(key);
         lp.pl.action.input = ServerActingInput::default();
         true
@@ -290,6 +302,7 @@ impl ServerGame<'_> {
         };
         lp.common.pl.station = None;
         lp.common.pl.container = None;
+        lp.pl.open_container_slots = None;
         lp.common.pl.craft_size = 2;
         lp.pl.action.input.use_item = false;
         lp.pl.out.pending_ui.mount = Some(mob_id);

@@ -144,7 +144,11 @@ impl FeatureContext for Placing<'_> {
                 nbt.insert(axis.into(), Tag::Int(value));
             }
             let tag = Tag::Compound(nbt);
-            if sunrise_sim::save::decode_block_entity_for_block(&tag, &block.name).is_none() {
+            // Only whether it loads: the level settles its stacks when the chunk arrives.
+            let unsettled = Default::default();
+            if sunrise_sim::save::decode_block_entity_for_block(&tag, &block.name, &unsettled)
+                .is_none()
+            {
                 let id = tag.get("id").filter(|id| matches!(id, Tag::String(_)));
                 log::error!(
                     "mod {}: invalid worldgen block entity at {pos:?}: id {id:?} for {}",

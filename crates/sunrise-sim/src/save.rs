@@ -411,7 +411,7 @@ fn fluid_id(name: &str) -> Option<u32> {
 }
 
 pub use sunrise_items::item_nbt::{
-    decode_items, encode_item, encode_items, item_from_nbt, item_to_nbt,
+    decode_items, encode_item, encode_items, item_from_nbt, item_from_nbt_as_written, item_to_nbt,
 };
 mod block_entity_decode;
 pub use block_entity_decode::*;

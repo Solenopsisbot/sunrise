@@ -338,7 +338,8 @@ fn entity_data_is_refused_outside_a_use_and_at_unloaded_absent_or_vanilla_cells(
             ]
             .into(),
         );
-        let (_, entity) = sunrise_sim::save::decode_block_entity(&vanilla).unwrap();
+        let (_, entity) =
+            sunrise_sim::save::decode_block_entity(&vanilla, &Default::default()).unwrap();
         lp.common.lv.world.block_entities.insert((4, 64, 4), entity);
 
         assert!(

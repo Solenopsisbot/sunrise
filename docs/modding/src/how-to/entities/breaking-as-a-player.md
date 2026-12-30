@@ -6,8 +6,9 @@ as FTB Ultimine does for each block of a vein. On a live block, `break_block` po
 when game mode, the main-hand item's restrictions, or game-master permissions refuse the break;
 `#[listener(receive_cancelled)]` listeners can observe those attempts, while game-mode and
 game-master restrictions still prevent removal even if the cancel is cleared. This is not a dig
-packet: there is no check for spawn protection, reach or mining progress. For example, a survival
-player can directly destroy bedrock.
+packet: there is no check for spawn protection, the world border, reach or mining progress. For
+example, a survival player can directly destroy bedrock. Ask `PlayerRef::may_interact(host, pos)`
+first for the spawn protection and border rule the game's own breaks follow.
 
 `player_destroyed_block` hears a successful removal. Loot is rolled for the main-hand item and
 its enchantments; `block_drops` sees the player as `breaker`; and item wear, statistics and
@@ -32,8 +33,12 @@ whether the player's break or placement would be stopped before it makes the cha
   cancels this player placing `state` at `pos`, where the block goes, having clicked the `face`
   of the block `pos` lies against, without placing anything. It is heard as a single placement
   against the clicked block. The game's own rule is `PlayerRef::may_use_item_at`.
+- `PlayerRef::may_interact(host, pos)` is vanilla's `ServerLevel.mayInteract`: false outside the
+  world border, and false for a block a dedicated server's spawn protection covers for a player
+  who is not an operator. Neither `destroy_block` nor `place_block` checks it. It loads no chunks,
+  so a mod can ask it for every block of a large edit.
 
-Both are None for a player who isn't here or is in another level than the one in place, and for
+The first two are None for a player who isn't here or is in another level than the one in place, and for
 an unloaded block. They share the nesting limit below with `destroy_block`.
 
 ## A vein miner

@@ -1,0 +1,1 @@
+sunrise-client-gameplay game::client_side::native_map_decoration_renderers::tests::map_vertices_renders_registered_types_and_respects_suppress_and_fallback lib daily child-process

@@ -37,6 +37,7 @@ fn item(at: Vec3) -> ItemEntity {
         stack_revision: 0,
         lifespan: ItemEntity::LIFETIME,
         pickup_delay: 0,
+        last_move: None,
         bob_offset: 0.0,
         sync_delta: Default::default(),
         stuck: Vec3::ZERO,
@@ -51,13 +52,15 @@ fn admit_item(
     at: Vec3,
 ) {
     let kind = mod_api::__private::entity_types::ITEM;
-    let base = EntityBase::new(
+    let mut base = EntityBase::new(
         mod_api::EntityId::new(id).unwrap(),
         kind,
         [0, 0, 0, id as i32],
         at,
         DEFAULT_MAX_AIR,
     );
+    // `entityInside` comes from the item's own tick, so it has had one.
+    base.tick_count = 1;
     let body = item(at);
     let bounds = body.bounds_at(at);
     sunrise_gameplay::game::server_side::entity_io::admit_loaded_body(

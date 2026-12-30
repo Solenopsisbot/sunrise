@@ -130,6 +130,7 @@ pub(in crate::game) fn build_renderer(
     let lightmap = renderer.set_lightmap_shader(
         atlas.lightmap_shader.as_deref(),
         &atlas.lightmap_expressions,
+        atlas.lightmap_origin,
     );
     let required = [world_text, gui_text, clouds, lines, sky, lightmap]
         .into_iter()
@@ -564,10 +565,6 @@ impl crate::game::ClientGame<'_> {
         }
         // Finish Setup -> Config -> World before any screen, connection, input or tick hooks.
         game.native_configs_client_start(lp);
-        if let Some(error) = pack_error {
-            game.open_options_at(lp, true, sunrise_client::options_ui::Page::Packs);
-            game.client.chat_ui.options.resource_error = Some(error);
-        }
         match game.options.world.clone() {
             _ if game.options.server.is_some() => {
                 let (address, name) = (
@@ -621,6 +618,14 @@ impl crate::game::ClientGame<'_> {
                 }
                 game.show_title(lp, title);
             }
+        }
+        // `clearResourcePacksOnError`: the load without the packs is done, then `addResourcePackLoadFailToast(null)`.
+        if pack_error.is_some() {
+            game.add_or_update_system_toast(
+                lp,
+                crate::game::toast_manager::SystemToastId::PackLoadFailure,
+                crate::game::toast_manager::pack_load_failure(None),
+            );
         }
         if std::env::var_os("SUNRISE_COMMAND_SCRIPT").is_some()
             && std::env::var_os("SUNRISE_COMMAND_OUTPUT").is_some()

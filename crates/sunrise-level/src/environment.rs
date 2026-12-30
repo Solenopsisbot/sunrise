@@ -5,8 +5,8 @@ use crate::Result;
 use crate::fast_hash::FxHashMap;
 use crate::pack_tags::Tags;
 use serde_json::Value as Json;
-use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock, OnceLock, RwLock};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
 use sunrise_assets::resource_source::ResourceSource;
 use sunrise_world::environment_attributes::{
     AMBIENT_PARTICLES, Attribute, AttributeMap, Value, attribute,
@@ -51,6 +51,7 @@ pub struct Environment {
     source: ResourceSource,
     dimension: String,
     modifiers: Option<Arc<dyn AttributeModifiers>>,
+    warned_unresolved_sky_levels: Mutex<HashSet<String>>,
 }
 
 /// A world's `minecraft:timeline` registry and its bound `minecraft:timeline` tags, supplied
@@ -136,6 +137,8 @@ pub struct Sky {
 /// Where and when the sky is sampled.
 #[derive(Clone, Copy, Default)]
 pub struct Sample<'a> {
+    /// The level id, for diagnostics that must name a level without logging every frame.
+    pub level: Option<&'a str>,
     /// The day clock's total ticks.
     pub day_time: i64,
     /// `Level.getRainLevel` and `getThunderLevel`, 0 where the dimension has no weather.
@@ -417,6 +420,7 @@ impl Environment {
             frame,
             biomes,
             post,
+            warned_unresolved_sky_levels: Mutex::new(HashSet::new()),
         })
     }
 
@@ -546,6 +550,33 @@ impl Environment {
     /// The sky state the renderer draws, reading each timeline's own `WorldClock`.
     pub fn sample_with_clock(&self, at: &Sample, clock: &dyn Fn(&str) -> i64) -> Sky {
         let value = |id: &str| attribute(id).and_then(|attr| self.value_at(attr, at, clock));
+        let body_float = |id: &str| match value(id) {
+            Some(Value::Float(f)) => Some(f),
+            _ => None,
+        };
+        let sun_angle = body_float("visual/sun_angle");
+        let moon_angle = body_float("visual/moon_angle");
+        let star_brightness = body_float("visual/star_brightness");
+        let any_body_attribute_has_non_weather_layer = [
+            "visual/sun_angle",
+            "visual/moon_angle",
+            "visual/star_brightness",
+        ]
+        .into_iter()
+        .filter_map(attribute)
+        .any(|attribute| self.system.has_non_weather_layer(attribute));
+        if !any_body_attribute_has_non_weather_layer && let Some(level) = at.level {
+            let warning = {
+                let mut warned = self
+                    .warned_unresolved_sky_levels
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                unresolved_sky_attribute_warning(level, &mut warned)
+            };
+            if let Some(warning) = warning {
+                log::warn!("{warning}");
+            }
+        }
         let float = |id: &str| match value(id) {
             Some(Value::Float(f)) => f,
             _ => 0.0,
@@ -565,10 +596,10 @@ impl Environment {
             sky_light_color: rgb("visual/sky_light_color"),
             block_light_tint: rgb("visual/block_light_tint"),
             ambient_light_color: rgb("visual/ambient_light_color"),
-            sun_angle: float("visual/sun_angle"),
-            moon_angle: float("visual/moon_angle"),
+            sun_angle: sun_angle.unwrap_or(0.0),
+            moon_angle: moon_angle.unwrap_or(0.0),
             star_angle: float("visual/star_angle"),
-            star_brightness: float("visual/star_brightness"),
+            star_brightness: star_brightness.unwrap_or(0.0),
             sunrise_color: argb("visual/sunrise_sunset_color"),
             cloud_color: argb("visual/cloud_color"),
             sky_light_level: float("gameplay/sky_light_level"),
@@ -579,6 +610,19 @@ impl Environment {
             cloud_height: float("visual/cloud_height"),
         }
     }
+}
+
+fn unresolved_sky_attribute_warning(
+    level: &str,
+    warned_levels: &mut HashSet<String>,
+) -> Option<String> {
+    if warned_levels.contains(level) {
+        return None;
+    }
+    warned_levels.insert(level.to_owned());
+    Some(format!(
+        "level {level}: visual/sun_angle, visual/moon_angle, and visual/star_brightness all failed to resolve; the sky may have no sun, moon, or stars"
+    ))
 }
 
 /// `Level.updateSkyBrightness`'s darkening: from the sky light level, a dimension value.
@@ -701,6 +745,77 @@ mod tests {
             assert_eq!(sky_darken(&environment, 0, 0.0, 0.0), expected);
             assert!(Environment::load_dimension(&source, "missing").is_err());
         }
+    }
+
+    #[test]
+    fn an_unresolved_sky_warns_once_and_names_its_level() {
+        use sunrise_assets::resource_source::Resource;
+        let source = ResourceSource::indexed(std::collections::BTreeMap::from([(
+            "data/minecraft/dimension_type/overworld.json".into(),
+            Resource::bytes(br#"{"has_skylight":true,"attributes":{}}"#.to_vec()),
+        )]));
+        let environment = Environment::load(&source).unwrap();
+        let sample = Sample {
+            level: Some("test:unresolved_sky"),
+            ..Sample::default()
+        };
+
+        let sky = environment.sample(&sample);
+        assert_eq!(
+            (sky.sun_angle, sky.moon_angle, sky.star_brightness),
+            (0.0, 0.0, 0.0)
+        );
+        environment.sample(&sample);
+        assert_eq!(
+            environment
+                .warned_unresolved_sky_levels
+                .lock()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            environment
+                .warned_unresolved_sky_levels
+                .lock()
+                .unwrap()
+                .contains("test:unresolved_sky")
+        );
+        environment.sample(&Sample {
+            level: Some("test:other_level"),
+            ..sample
+        });
+        assert_eq!(
+            environment
+                .warned_unresolved_sky_levels
+                .lock()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let mut warned = HashSet::new();
+        let warning = unresolved_sky_attribute_warning("test:unresolved_sky", &mut warned)
+            .expect("first unresolved sample logs");
+        assert!(warning.contains("test:unresolved_sky"));
+        assert!(unresolved_sky_attribute_warning("test:unresolved_sky", &mut warned).is_none());
+
+        let resolved_source = ResourceSource::indexed(std::collections::BTreeMap::from([(
+            "data/minecraft/dimension_type/overworld.json".into(),
+            Resource::bytes(
+                br#"{"has_skylight":true,"attributes":{"minecraft:visual/sun_angle":1.0}}"#
+                    .to_vec(),
+            ),
+        )]));
+        let resolved = Environment::load(&resolved_source).unwrap();
+        resolved.sample(&sample);
+        assert!(
+            resolved
+                .warned_unresolved_sky_levels
+                .lock()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     fn overworld() -> Option<Environment> {

@@ -84,7 +84,7 @@ fn click_sign(
             .lv
             .world
             .block_entities
-            .insert((0, 70, 0), BlockEntity::Sign(sign));
+            .insert((0, 70, 0), BlockEntity::Sign(Box::new(sign)));
         *game.held_mut(&mut lp.common) = Some(ItemStack::new("minecraft:oak_hanging_sign", 2));
         game.start_audio_capture();
         let hit = Hit {

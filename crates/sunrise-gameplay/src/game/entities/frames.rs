@@ -281,7 +281,9 @@ impl crate::game::ServerGame<'_> {
             self.common.res.items(),
         );
         let configured = sunrise_sim::block_entity_item::stack_configured_entity(stack, kind, &own);
-        if let Some(mut loaded) = sunrise_sim::entity_nbt::item_frame_from_nbt(&configured) {
+        if let Some(mut loaded) =
+            sunrise_sim::entity_nbt::item_frame_from_nbt(&configured, self.common.res.items())
+        {
             loaded.glow = glow;
             frame = loaded;
         }

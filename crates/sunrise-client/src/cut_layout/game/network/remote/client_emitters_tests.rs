@@ -359,3 +359,81 @@ fn replacing_a_general_entity_keeps_its_emitters_separate() {
         },
     );
 }
+
+#[test]
+#[ignore = "daily"]
+fn client_eating_emits_crumbs_at_and_past_zero_every_four_ticks() {
+    use sunrise_core::geometry::Vec3;
+    use sunrise_items::items::ItemStack;
+
+    with_client_game(|client| {
+        client.with_here(|client, lp| {
+            lp.common
+                .pl
+                .player
+                .set_live(sunrise_sim::motion::PlayerMotion::new(
+                    client.common.motion,
+                    Vec3::new(0.0, 64.0, 0.0),
+                ));
+            let apple = ItemStack::new("minecraft:apple", 2);
+            lp.common.pl.selected = 0;
+            lp.common.pl.inventory[0] = Some(apple.clone());
+            lp.common.pl.use_duration = 32;
+            lp.common.pl.use_start =
+                sunrise_gameplay_common::game::item_use_common::UseStart::of(apple);
+            lp.common.pl.using = Some((0, 32));
+            client.client.particles.0.requested = Some(Vec::new());
+
+            let expected = [5usize, 0, 0, 0, 5, 0];
+            for (step, want) in expected.into_iter().enumerate() {
+                client
+                    .client
+                    .particles
+                    .0
+                    .requested
+                    .as_mut()
+                    .unwrap()
+                    .clear();
+                client.remote_tick_using(lp);
+                let got = client.client.particles.0.requested.as_ref().unwrap().len();
+                assert_eq!(
+                    got,
+                    want,
+                    "local eating at ticks={} (remaining={})",
+                    32 + step,
+                    -(step as i32)
+                );
+            }
+
+            // Remote player eating past duration also counts past zero every 4 ticks
+            // rather than clamping remaining at 0 and emitting every tick.
+            for (step, want) in expected.into_iter().enumerate() {
+                client
+                    .client
+                    .particles
+                    .0
+                    .requested
+                    .as_mut()
+                    .unwrap()
+                    .clear();
+                client.remote_player_eating(
+                    lp,
+                    "minecraft:apple",
+                    32 + step as u32,
+                    [2.0, 64.0, 2.0],
+                    1.62,
+                    0.0,
+                    0.0,
+                );
+                let got = client.client.particles.0.requested.as_ref().unwrap().len();
+                assert_eq!(
+                    got,
+                    want,
+                    "remote eating at ticks={} (remaining={})",
+                    32 + step,
+                    -(step as i32)
+                );
+            }
+        });
+    });
+}

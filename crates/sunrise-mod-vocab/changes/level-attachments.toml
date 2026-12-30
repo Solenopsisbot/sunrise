@@ -1,0 +1,9 @@
+ids = [
+    "handle:LevelRef::get_attachment",
+    "handle:LevelRef::has_attachment",
+    "handle:LevelRef::get_existing_attachment",
+    "handle:LevelRef::set_attachment",
+    "handle:LevelRef::remove_attachment",
+    "handle:LevelRef::sync_attachment",
+]
+why = "An attachment could only address the host's current level: `Holder::Level` means the level in place, so a mod that keeps per-level data had to hold a second copy of another level's table. These handle methods read and write the map the named level keeps for itself (NeoForge's `ServerLevel#getData` on the level it names), active or parked on the server, the shown level on a client, with that map's own saving, syncing, copy-on-death and policy rules. `Holder::Level` keeps its meaning."

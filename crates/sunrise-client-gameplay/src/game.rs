@@ -577,6 +577,9 @@ pub(in crate::game) use client_side::native_local_player_writes;
 pub(in crate::game) use client_side::native_local_sounds;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
+pub(in crate::game) use client_side::native_map_decoration_renderers;
+#[cfg(feature = "client")]
+#[allow(unused_imports)]
 pub(in crate::game) use client_side::native_mapping_presses;
 #[cfg(feature = "client")]
 #[allow(unused_imports)]
@@ -1573,6 +1576,17 @@ impl sunrise_sim::menu::SlotRules for crate::game::client_side::ClientAtRef<'_, 
     }
 }
 
+impl mod_api::AttachmentStoreRead for crate::game::client_side::ClientAtRef<'_, '_> {
+    fn decode_context(&self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
+        sunrise_gameplay_common::game::mod_api_host_common::GameAttachmentHost::attachment_decode_context(self.g,self.lp)
+    }
+    fn attachments(
+        &self,
+        holder: mod_api::Holder,
+    ) -> std::result::Result<Option<&mod_api::Attachments>, mod_api::AttachmentError> {
+        self.g.client_attachment_ref(holder)
+    }
+}
 impl mod_api::AttachmentHost for crate::game::client_side::ClientAt<'_, '_> {
     fn validate_attachment_key(
         &self,
@@ -1606,6 +1620,13 @@ impl mod_api::AttachmentHost for crate::game::client_side::ClientAt<'_, '_> {
         )
     }
 
+    fn lent_attachments(
+        &self,
+        holder: mod_api::Holder,
+    ) -> std::result::Result<Option<&mod_api::Attachments>, mod_api::AttachmentError> {
+        self.g.client_attachment_ref(holder)
+    }
+
     fn attachment_decode_context(&self) -> sunrise_mod_runtime::attachments::SharedCodecContext {
         sunrise_gameplay_common::game::mod_api_host_common::GameAttachmentHost::attachment_decode_context(&*self.g, &*self.lp,
         )
@@ -1615,6 +1636,44 @@ impl mod_api::AttachmentHost for crate::game::client_side::ClientAt<'_, '_> {
 #[cfg(all(feature = "client", any(test, feature = "test-support")))]
 pub use client_side::native_entity_refs;
 
+#[cfg(all(feature = "client", test))]
+mod borrowed_attachment_tests {
+    #[test]
+    #[ignore = "daily"]
+    fn disconnected_client_borrowed_read_refuses_missing_holder() {
+        use sunrise_gameplay_common::game::execution_role::ExecutionRole;
+        let root = crate::prepared_test_root::prepared_root(&[
+            sunrise_core::prepared_test_support::STREAMING_INPUTS,
+            sunrise_core::prepared_test_support::SERVER_INPUTS,
+        ]);
+        crate::game::native_entity_refs::tests::with_game_role_client(
+            root,
+            ExecutionRole::Client,
+            |game| {
+                game.with_here(|game, lp| {
+                    assert!(game.client.remote.is_none());
+                    assert_eq!(
+                        mod_api::AttachmentHost::lent_attachments(
+                            &crate::game::client_side::ClientAt { g: game, lp },
+                            mod_api::Holder::Level
+                        )
+                        .map(|map| map.is_some()),
+                        Err(mod_api::AttachmentError::MissingHolder)
+                    );
+                    assert_eq!(
+                        game.client_attachment_map(
+                            lp,
+                            mod_api::Holder::Level,
+                            mod_api::AttachmentAccess::Existing
+                        )
+                        .map(|_| ()),
+                        Err(mod_api::AttachmentError::MissingHolder)
+                    );
+                })
+            },
+        );
+    }
+}
 #[cfg(feature = "client")]
 impl ClientGame<'_> {
     /// Runs `f` with the turn the client holds; the entry from the window and the shell.
@@ -1629,5 +1688,17 @@ impl ClientGame<'_> {
             Ok(v) => v,
             Err(payload) => std::panic::resume_unwind(payload),
         }
+    }
+}
+
+impl ClientGame<'_> {
+    fn client_attachment_ref(
+        &self,
+        holder: mod_api::Holder,
+    ) -> std::result::Result<Option<&mod_api::Attachments>, mod_api::AttachmentError> {
+        let Some(remote) = self.client.remote.as_ref() else {
+            return Err(mod_api::AttachmentError::MissingHolder);
+        };
+        Ok(remote.attachments.get(&holder).map(|map| &**map))
     }
 }

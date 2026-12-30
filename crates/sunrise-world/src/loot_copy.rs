@@ -102,7 +102,10 @@ pub fn copy_components<'a>(
 pub fn component_defaults(
     defaults: &crate::item_defaults::ItemDefaults,
 ) -> Result<Arc<std::collections::HashMap<String, Compound>>, String> {
-    defaults
+    if let Some(built) = defaults.compounds.get() {
+        return Ok(built.clone());
+    }
+    let built = defaults
         .entries()
         .iter()
         .map(|(id, value)| {
@@ -115,8 +118,8 @@ pub fn component_defaults(
                     .map_err(|error| error.to_string())?,
             ))
         })
-        .collect::<Result<_, String>>()
-        .map(Arc::new)
+        .collect::<Result<_, String>>()?;
+    Ok(defaults.compounds.get_or_init(|| Arc::new(built)).clone())
 }
 
 impl super::LootData {

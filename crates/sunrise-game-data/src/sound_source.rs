@@ -18,8 +18,12 @@ pub const AMBIENT: usize = 8;
 pub const UI: usize = 10;
 
 /// The SoundSource an event plays on. Vanilla callers pick the source; this
-/// follows their conventions by event family.
+/// follows their conventions by event family. A declared sound event uses the
+/// mixer group it was declared with.
 pub fn sound_source_for_event(event: &str) -> usize {
+    if let Some(declaration) = mod_vocab::__private::sound_event_declaration(event) {
+        return declaration.category.index();
+    }
     let e = event.trim_start_matches("minecraft:");
     let index = |name: &str| SOUND_SOURCES.iter().position(|n| *n == name).unwrap_or(0);
     const HOSTILE: [&str; 34] = [

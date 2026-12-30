@@ -52,8 +52,8 @@ impl crate::game::ServerGame<'_> {
     /// BlockPosArgument.getSpawnablePos: no loaded-chunk or build-height check,
     /// only `Level.isInSpawnableBounds` (upper bounds exclusive).
     pub(in crate::game) fn spawnable_pos_arg(
-        &self,
-        lp: &crate::game::server_side::ServerTurn,
+        &mut self,
+        lp: &mut crate::game::server_side::ServerTurn,
         ctx: &Context,
         name: &str,
     ) -> R<[i32; 3]> {

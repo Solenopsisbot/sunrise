@@ -250,6 +250,20 @@ impl Ticks {
         };
         self.blocks.schedule(tick)
     }
+    /// Whether tick operations apply directly to the live queues (not a placement preview or
+    /// worldgen capture).
+    pub fn is_live(&self) -> bool {
+        self.placement.is_none() && self.capture.is_none()
+    }
+    /// Cancel waiting ticks of `block` at `pos`. Returns false when the live queues cannot be
+    /// changed (a placement preview or tick capture) or when no matching tick is waiting.
+    pub fn cancel_block_tick(&mut self, pos: BlockPos, block: BlockId) -> bool {
+        if !self.is_live() {
+            return false;
+        }
+        self.blocks
+            .cancel_scheduled(pos, TickTypeId(u32::from(block.0)))
+    }
     /// `scheduleTick(pos, fluid, delay)`: [`Self::schedule_fluid_with_priority`] at `NORMAL`.
     pub fn schedule_fluid(
         &mut self,

@@ -520,10 +520,11 @@ pub trait CommandsCommonGameExt1<'__sg>: crate::game::SideGame<'__sg> {
 
     /// `ItemStack.getMaxStackSize`: the `max_stack_size` component, else the item's.
     fn stack_max_size(&self, s: &ItemStack) -> u32 {
-        if let Some(Tag::Int(n)) = s.data().and_then(|d| d.other("minecraft:max_stack_size")) {
-            return (*n).clamp(1, 99) as u32;
+        let info = self.items().get(&s.item);
+        match s.data().and_then(|d| d.other("minecraft:max_stack_size")) {
+            Some(Tag::Int(_)) => s.max_stack_size(info),
+            _ => info.map_or(64, |i| i.max_stack),
         }
-        self.items().get(&s.item).map_or(64, |i| i.max_stack)
     }
 }
 impl<'__sg, G: crate::game::SideGame<'__sg>> CommandsCommonGameExt1<'__sg> for G {}
@@ -587,6 +588,16 @@ pub enum Slot {
     /// The player's body or saddle (`EquipmentSlot` ordinal, `Game::equipment`).
     Equipment(usize),
     Ender(usize),
+    /// The stack on the cursor of the player's open menu (`containerMenu.getCarried`).
+    Cursor,
+    /// The player's own crafting grid (`inventoryMenu.getCraftSlots`), never a crafting table's.
+    Craft(usize),
+    /// A villager's, wandering trader's, piglin's or pillager's inventory (`InventoryCarrier`).
+    Carrier(u32, usize),
+    /// Whether a donkey, mule or llama carries a chest, as the chest item.
+    MountChest(u32),
+    /// A slot of the chest a donkey, mule or llama carries (`AbstractHorse.inventory`).
+    Mount(u32, usize),
     /// A mob's equipment by name (`mainhand`, `offhand`, `head`, ...).
     Mob(u32, &'static str),
     /// An armor stand's equipment (`EquipmentSlot` ordinal).
@@ -596,8 +607,9 @@ pub enum Slot {
     Frame(u32),
     /// A dropped item's stack: `ItemEntity.getSlot(0)`, the `contents` slot.
     Item(u32),
-    /// A chest or hopper minecart's slot (`ContainerEntity.getChestVehicleSlot`).
-    Cart(u32, usize),
+    /// A slot of a chest or hopper minecart, chest boat or chest raft
+    /// (`ContainerEntity.getChestVehicleSlot`).
+    Vehicle(u32, usize),
     Block([i32; 3], usize),
     /// A slot of another player (`for_player`): reached with their state in place.
     Guest(u32, Box<Slot>),
@@ -630,10 +642,15 @@ impl Component {
         stack: &ItemStack,
     ) -> Vec<Option<ItemStack>> {
         if self == Self::Bundle {
-            return sunrise_items::bundle::contents_of(catalog, stack)
-                .map_or_else(Vec::new, |inside| {
-                    inside.iter().cloned().map(Some).collect()
-                });
+            return sunrise_items::bundle::contents_of(catalog, stack).map_or_else(
+                Vec::new,
+                |inside| {
+                    inside
+                        .iter()
+                        .map(|item| Some(item.clone().created(catalog)))
+                        .collect()
+                },
+            );
         }
         let Some(data) = stack.data() else {
             return Vec::new();
@@ -648,12 +665,16 @@ impl Component {
                     .unwrap_or(0);
                 let mut out = vec![None; size];
                 for (i, item) in &data.container {
-                    out[usize::from(*i)] = Some(item.clone());
+                    out[usize::from(*i)] = Some(item.clone().created(catalog));
                 }
                 out
             }
             Self::Bundle => unreachable!("a bundle's slots are read above"),
-            Self::Charged => data.charged.iter().cloned().map(Some).collect(),
+            Self::Charged => data
+                .charged
+                .iter()
+                .map(|item| Some(item.clone().created(catalog)))
+                .collect(),
         }
     }
     /// ComponentSlotCollection writes a single normalized component back to
@@ -752,7 +773,7 @@ impl crate::game::CommonGame<'_> {
 
     /// Decoded `CustomName` with `Entity.removeAction` applied, or `None` when
     /// absent or invalid under vanilla's `ComponentSerialization.CODEC`.
-    fn custom_name_of(&self, lp: &crate::game::CommonTurn, id: u32) -> Option<Text> {
+    pub fn custom_name_of(&self, lp: &crate::game::CommonTurn, id: u32) -> Option<Text> {
         let raw = self.persist_raw(lp, id)?.get("CustomName")?;
         let decoded = sunrise_sim::entity_nbt::decode_custom_name_text(raw)?;
         Some(sunrise_game_data::scoreboard::remove_click_events(&decoded))
@@ -761,7 +782,7 @@ impl crate::game::CommonGame<'_> {
     /// Shared `Entity.getDisplayName` decoration: `PlayerTeam.formatNameForTeam`
     /// of `getName()`, then `withHoverEvent(createHoverEvent())` (a `ShowEntity`
     /// of the type, UUID and name) and `withInsertion(getStringUUID())`.
-    fn decorate_entity_display_name(
+    pub fn decorate_entity_display_name(
         &self,
         lp: &crate::game::CommonTurn,
         id: u32,
@@ -816,33 +837,23 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
     /// `Entity.getYRot` and `getXRot`: the entity's angles, not the direction its model faces.
     fn target_rotation(&self, lp: &crate::game::Turn<Self::TurnSide>, t: Target) -> [f32; 2] {
         use crate::game::entity::{EntityProjection, ProjectedBody};
-        use sunrise_sim::entity_nbt::loaded_rotation;
         let bodies = &lp.common.lv.bodies;
         let key = |id| self.side_entity_key_of_wire(lp, id);
-        let saved_rotation = |id| {
-            entity_key_of(&lp.common.lv.store, id)
-                .and_then(|key| lp.common.lv.store.raw(key))
-                .map_or([0.0; 2], loaded_rotation)
-        };
         match t {
             Target::Player => [lp.common.pl.yaw, lp.common.pl.pitch],
             Target::Guest(conn) => self
                 .command_guest_read(lp, conn)
                 .and_then(|guest| guest.projected_rotation())
                 .unwrap_or([0.0; 2]),
-            Target::Painting(id) => key(id)
-                .and_then(|key| bodies.paintings.get(key))
-                .map_or([0.0; 2], |a| {
-                    [f32::from(a.facing) * 90.0, saved_rotation(id)[1]]
-                }),
             Target::Fangs(id) => key(id)
                 .filter(|&key| bodies.fangs.contains(key))
                 .and_then(|key| self.side_entity_base(lp, key))
-                .map_or([0.0; 2], |base| [base.yaw, saved_rotation(id)[1]]),
-            Target::Cloud(id) => saved_rotation(id),
-            Target::Cushion(id) => key(id)
-                .and_then(|key| bodies.cushions.get(key))
-                .map_or([0.0; 2], |a| [a.yaw, saved_rotation(id)[1]]),
+                .map_or([0.0; 2], |base| [base.yaw, base.pitch]),
+            Target::Cloud(id) | Target::Frame(id) | Target::Painting(id) | Target::Cushion(id) => {
+                key(id)
+                    .and_then(|key| self.side_entity_base(lp, key))
+                    .map_or([0.0; 2], |base| [base.yaw, base.pitch])
+            }
             Target::Hook(id) => {
                 <Self::State as crate::game::side_ops::items::SideOps>::side_command_hook_rotation(
                     lp, self, id,
@@ -1046,7 +1057,7 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 .map_or_else(|| "minecraft:oak_boat".into(), |b| b.entity_type()),
             Target::Cart(id) => key(id)
                 .and_then(|key| bodies.carts.get(key))
-                .map_or_else(|| "minecraft:minecart".into(), |c| c.kind.id().into()),
+                .map_or_else(|| "minecraft:minecart".into(), |c| c.id().into()),
             Target::Other(id) => crate::game::side_ops::player::SideOps::side_other_entity_kind(
                 self.side_state(),
                 lp,
@@ -1121,6 +1132,33 @@ pub trait CommandsCommonGameExt2<'__sg>: crate::game::SideGame<'__sg> {
                 Text::translate("entity.minecraft.falling_block_type", &[block])
             }
             Target::Bolt(id) => self.bolt_plain_name(lp, id),
+            // It keeps its saved compound with itself.
+            Target::Spawner(id) => key(id)
+                .and_then(|key| {
+                    bodies
+                        .ominous_spawners
+                        .get(key)?
+                        .raw
+                        .as_ref()?
+                        .get("CustomName")
+                })
+                .and_then(sunrise_sim::entity_nbt::decode_custom_name_text)
+                .map_or_else(
+                    || Text::translate("entity.minecraft.ominous_item_spawner", &[]),
+                    |name| sunrise_game_data::scoreboard::remove_click_events(&name),
+                ),
+            Target::Stand(id) => {
+                if let Some(name) = key(id)
+                    .and_then(|key| bodies.armor_stands.get(key))
+                    .and_then(|stand| stand.custom_name.as_ref())
+                {
+                    return sunrise_game_data::scoreboard::remove_click_events(name);
+                }
+                if let Some(name) = self.custom_name_of(&lp.common, id) {
+                    return name;
+                }
+                Text::translate("entity.minecraft.armor_stand", &[])
+            }
             // A general row keeps its name on the row, not in a saved compound.
             Target::General(id) => {
                 match key(id)

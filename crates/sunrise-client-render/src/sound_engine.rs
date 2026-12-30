@@ -1938,6 +1938,7 @@ pub mod test_backend {
         pub volume: HashMap<ChannelId, f32>,
         pub pitch: HashMap<ChannelId, f32>,
         pub position: HashMap<ChannelId, [f64; 3]>,
+        pub attenuation: HashMap<ChannelId, Option<f32>>,
         pub effects: HashMap<ChannelId, mod_api::SoundEffects>,
     }
     impl Backend for Null {
@@ -1955,7 +1956,9 @@ pub mod test_backend {
         fn set_volume(&mut self, c: ChannelId, v: f32) {
             self.volume.insert(c, v);
         }
-        fn set_attenuation(&mut self, _: ChannelId, _: Option<f32>) {}
+        fn set_attenuation(&mut self, c: ChannelId, value: Option<f32>) {
+            self.attenuation.insert(c, value);
+        }
         fn set_looping(&mut self, _: ChannelId, _: bool) {}
         fn set_position(&mut self, c: ChannelId, value: [f64; 3]) {
             self.position.insert(c, value);

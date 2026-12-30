@@ -558,8 +558,8 @@ fn zombified_piglin_step(m: &mut Mob, cx: &mut Cx) {
     let attacking = "minecraft:attacking";
     let has_speed = finalize::has_modifier(m, speed, attacking)
         || finalize::has_transient_modifier(m, speed, attacking);
-    if m.extra.anger > 0 {
-        m.extra.anger -= 1;
+    // `isAngry` at this tick: the countdown is what the tick before left.
+    if m.extra.anger > 1 {
         if !m.is_baby() && !has_speed {
             finalize::add_transient_modifier(m, speed, attacking, 0.05, Op::AddValue);
         }
@@ -577,26 +577,12 @@ fn zombified_piglin_step(m: &mut Mob, cx: &mut Cx) {
                 ));
             }
         }
-        if m.extra.anger == 0 && m.ai.target.is_none() {
-            m.set_ai_target(cx.base, cx.synced.read(), cx.w, None);
-            m.extra.angry_at = None;
-            m.extra.anger_end = -1;
-            m.extra.flag2 = false;
-        }
     } else if has_speed {
         finalize::remove_modifier(m, speed, attacking);
     }
-    // NeutralMob.updatePersistentAnger(level, true): an existing target
-    // refreshes the persistent anger on every server AI step.
-    if let Some(target) = m.ai.target {
-        m.extra.flag2 = true;
-        m.extra.angry_at = Some(target);
-        m.extra.anger = 400 + m.random.next_int_bound(381).unwrap_or(0);
-    } else {
-        m.extra.flag2 = false;
-    }
+    super::tame::update_persistent_anger(m, cx.base, cx.synced.read(), cx.w);
     // maybeAlertOthers every 4 to 6 seconds while seeing the target.
-    if let Some(target) = m.ai.target {
+    if let Some(target) = m.hunted(cx.w) {
         if m.extra.counter2 > 0 {
             m.extra.counter2 -= 1;
         } else {

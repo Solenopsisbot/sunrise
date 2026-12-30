@@ -130,8 +130,11 @@ fn a_packs_lightmap_draws_its_expression_uniform() {
         return with_client_game(|game| {
             game.with_here(|game, lp| {
                 let pack = sky_pack(&["rendertype_lines"]);
-                game.client.gui =
-                    crate::game::UiResources::load(&pack, std::path::Path::new("")).unwrap();
+                game.client.gui = crate::game::UiResources::load_over_game_lightmap(
+                    &pack,
+                    &game.common.options.resources,
+                )
+                .unwrap();
                 let _event_loop = frame_scene(game, lp);
                 assert!(game.reads_pack_expressions(lp));
             });
@@ -141,8 +144,11 @@ fn a_packs_lightmap_draws_its_expression_uniform() {
         game.with_here(|game, lp| {
             // The pack's resources as the game loads them: the atlas resolves the uniform, and the
             // renderer the game builds over them takes the shader with it.
-            game.client.gui =
-                crate::game::UiResources::load(&pack(), std::path::Path::new("")).unwrap();
+            game.client.gui = crate::game::UiResources::load_over_game_lightmap(
+                &pack(),
+                &game.common.options.resources,
+            )
+            .unwrap();
             assert!(game.client.gui.atlas.lightmap_shader.is_some());
             assert_eq!(game.client.gui.atlas.lightmap_expressions.len(), 1);
             let _event_loop = frame_scene(game, lp);
@@ -215,9 +221,9 @@ fn the_particles_frame_keeps_its_strings() {
 fn the_sky_draws_its_expression_uniform() {
     with_client_game(|game| {
         game.with_here(|game, lp| {
-            game.client.gui = crate::game::UiResources::load(
+            game.client.gui = crate::game::UiResources::load_over_game_lightmap(
                 &sky_pack(&["sky", "stars", "rendertype_lines"]),
-                std::path::Path::new(""),
+                &game.common.options.resources,
             )
             .unwrap();
             let atlas = &game.client.gui.atlas;
@@ -334,7 +340,11 @@ fn the_sky_draws_poly_globals() {
                     .map(|(path, text)| (path.to_owned(), Resource::bytes(text.as_bytes().to_vec())))
                     .collect(),
             );
-            game.client.gui = crate::game::UiResources::load(&pack, std::path::Path::new("")).unwrap();
+            game.client.gui = crate::game::UiResources::load_over_game_lightmap(
+                &pack,
+                &game.common.options.resources,
+            )
+            .unwrap();
             assert!(game.client.gui.atlas.sky_shader.is_some());
             assert!(game.client.gui.atlas.lightmap_shader.is_some());
             let _event_loop = frame_scene(game, lp);
@@ -376,8 +386,11 @@ fn a_post_effect_reads_poly_globals() {
                     })
                     .collect(),
             );
-            game.client.gui =
-                crate::game::UiResources::load(&pack, std::path::Path::new("")).unwrap();
+            game.client.gui = crate::game::UiResources::load_over_game_lightmap(
+                &pack,
+                &game.common.options.resources,
+            )
+            .unwrap();
             game.pack.source = pack;
             let _event_loop = frame_scene(game, lp);
             assert!(!game.reads_poly_globals(lp));

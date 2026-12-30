@@ -279,6 +279,418 @@ fn loot_replace_kill_fills_an_accepting_slot_and_leaves_a_refusing_one() {
     });
 }
 
+/// `with_prepared_game` with the world's tables loaded, so that `/loot` can roll.
+pub(super) fn with_loot_game(check: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>)) {
+    let _publication = sunrise_sim::datapack_net::isolate_server_publication();
+    with_prepared_game(|game| {
+        game.with_turn(|game, lp| game.reload_datapacks(lp, true, &[]).unwrap());
+        check(game);
+    });
+}
+
+/// An inline table that drops one stack of each of `items`, in order.
+fn drops(items: &[&str]) -> String {
+    let pools: Vec<String> = items
+        .iter()
+        .map(|item| {
+            format!(r#"{{rolls:1,entries:[{{type:"minecraft:item",name:"minecraft:{item}"}}]}}"#)
+        })
+        .collect();
+    format!("{{pools:[{}]}}", pools.join(","))
+}
+
+/// The message of `loot replace <target> loot <items>` and the result `execute store` kept: -7
+/// when the command ended without one.
+pub(super) fn loot_replace(
+    game: &mut sunrise_gameplay::game::ServerGame<'_>,
+    lp: &mut sunrise_gameplay::game::server_side::ServerTurn,
+    target: &str,
+    items: &[&str],
+) -> (String, i32) {
+    loot_replace_from(game, lp, target, &drops(items))
+}
+
+/// `loot_replace` with the inline `table`.
+fn loot_replace_from(
+    game: &mut sunrise_gameplay::game::ServerGame<'_>,
+    lp: &mut sunrise_gameplay::game::server_side::ServerTurn,
+    target: &str,
+    table: &str,
+) -> (String, i32) {
+    game.run_command(lp, "scoreboard objectives add lr dummy");
+    assert!(game.run_command(lp, "scoreboard players set r lr -7"));
+    game.server.chat_capture = Some(Vec::new());
+    game.run_command(
+        lp,
+        &format!("execute store result score r lr run loot replace {target} loot {table}"),
+    );
+    let said = game.server.chat_capture.take().unwrap();
+    assert_eq!(said.len(), 1, "{target}: {said:?}");
+    (
+        said[0].plain(),
+        game.score.board.score("r", "lr").unwrap().value,
+    )
+}
+
+/// What each slot of the block at 4 200 4 holds, without the namespace.
+fn held(
+    game: &mut sunrise_gameplay::game::ServerGame<'_>,
+    lp: &mut sunrise_gameplay::game::server_side::ServerTurn,
+    slots: std::ops::Range<usize>,
+) -> Vec<String> {
+    slots
+        .map(|i| {
+            game.slot_get(lp, &Slot::Block([4, 200, 4], i))
+                .map_or_else(String::new, |s| s.item.replace("minecraft:", ""))
+        })
+        .collect()
+}
+
+const UNEXPECTED: &str = "An unexpected error occurred while trying to execute that command";
+
+/// `LootCommand.blockReplace` checks the first slot only: a range past the last one writes the
+/// slots there are, an empty stack where the drops ran out, and then the container's index
+/// exception ends the command with no result.
+#[test]
+#[ignore = "daily"]
+fn loot_replace_block_past_the_last_slot_writes_the_slots_and_fails() {
+    with_loot_game(|game| {
+        game.with_turn(|game, lp| {
+            let stones = ["stone"; 5];
+            for (range, items, expected, message, result) in [
+                (
+                    "container.4 5",
+                    &stones[..],
+                    ["dirt", "dirt", "dirt", "dirt", "stone"],
+                    UNEXPECTED,
+                    -7,
+                ),
+                (
+                    "container.2 10",
+                    &stones[..1],
+                    ["dirt", "dirt", "stone", "", ""],
+                    UNEXPECTED,
+                    -7,
+                ),
+                (
+                    "container.2 3",
+                    &stones[..1],
+                    ["dirt", "dirt", "stone", "", ""],
+                    "Dropped 3 items",
+                    3,
+                ),
+                // Without a count, the range is as long as the drops.
+                (
+                    "container.4",
+                    &stones[..2],
+                    ["dirt", "dirt", "dirt", "dirt", "stone"],
+                    UNEXPECTED,
+                    -7,
+                ),
+                (
+                    "container.4 0",
+                    &stones[..1],
+                    ["dirt"; 5],
+                    "Dropped 0 items",
+                    0,
+                ),
+            ] {
+                assert!(game.run_command(lp, "setblock 4 200 4 hopper destroy"));
+                for slot in 0..5 {
+                    assert!(game.run_command(
+                        lp,
+                        &format!("item replace block 4 200 4 container.{slot} with dirt 2")
+                    ));
+                }
+                let said = loot_replace(game, lp, &format!("block 4 200 4 {range}"), items);
+                assert_eq!(said, (message.to_owned(), result), "{range}");
+                assert_eq!(held(game, lp, 0..5), expected, "{range}");
+            }
+        });
+    });
+}
+
+/// The first slot is refused by its number, whatever the count, and a block that is no
+/// container by its position.
+#[test]
+#[ignore = "daily"]
+fn loot_replace_block_names_the_slot_the_container_does_not_have() {
+    with_loot_game(|game| {
+        game.with_turn(|game, lp| {
+            for (block, range, message) in [
+                ("hopper", "container.5 1", "The target does not have slot 5"),
+                ("hopper", "container.5 0", "The target does not have slot 5"),
+                ("hopper", "inventory.0 1", "The target does not have slot 9"),
+                (
+                    "hopper",
+                    "weapon.mainhand 1",
+                    "The target does not have slot 98",
+                ),
+                (
+                    "jukebox",
+                    "container.1 1",
+                    "The target does not have slot 1",
+                ),
+                (
+                    "decorated_pot",
+                    "container.1 1",
+                    "The target does not have slot 1",
+                ),
+                (
+                    "stone",
+                    "container.0 1",
+                    "Target position 4, 200, 4 is not a container",
+                ),
+                (
+                    "ender_chest",
+                    "hotbar.0 1",
+                    "Target position 4, 200, 4 is not a container",
+                ),
+            ] {
+                assert!(game.run_command(lp, &format!("setblock 4 200 4 {block} destroy")));
+                let said = loot_replace(game, lp, &format!("block 4 200 4 {range}"), &["stone"]);
+                assert_eq!(said, (message.to_owned(), 0), "{block} {range}");
+            }
+            // `hotbar.8` is slot 8 of any container, and slot 9 comes after it.
+            assert!(game.run_command(lp, "setblock 4 200 4 chest destroy"));
+            let said = loot_replace(game, lp, "block 4 200 4 hotbar.8 2", &["stone", "dirt"]);
+            assert_eq!(said, ("Dropped 2 items".to_owned(), 2));
+            assert_eq!(held(game, lp, 7..11), ["", "stone", "dirt", ""]);
+        });
+    });
+}
+
+/// Past the last slot each container does what its own `canPlaceItem` and `setItem` do: most
+/// throw, a brewing stand and a chiseled bookshelf only for an item they take, and a jukebox
+/// never.
+#[test]
+#[ignore = "daily"]
+fn loot_replace_block_past_the_last_slot_follows_each_container() {
+    with_loot_game(|game| {
+        game.with_turn(|game, lp| {
+            let failed = (UNEXPECTED, -7);
+            let none = ("Dropped 0 items", 0);
+            for (block, range, item, expected) in [
+                ("chest", "container.26 2", "stone", failed),
+                ("shulker_box", "container.26 2", "stone", failed),
+                ("furnace", "container.2 2", "stone", failed),
+                ("furnace", "container.2 1", "stone", none),
+                ("crafter", "container.8 2", "stone", failed),
+                ("oak_shelf", "container.2 2", "stone", failed),
+                ("brewing_stand", "container.4 3", "stone", none),
+                ("brewing_stand", "container.4 3", "potion", failed),
+                ("chiseled_bookshelf", "container.5 2", "stone", none),
+                ("chiseled_bookshelf", "container.5 2", "book", failed),
+                ("jukebox", "container.0 3", "stone", none),
+                (
+                    "jukebox",
+                    "container.0 3",
+                    "music_disc_cat",
+                    ("Dropped 3 items", 3),
+                ),
+                (
+                    "jukebox",
+                    "container.0 2147483647",
+                    "music_disc_cat",
+                    ("Dropped 3 items", 3),
+                ),
+            ] {
+                assert!(game.run_command(lp, &format!("setblock 4 200 4 {block} destroy")));
+                let said = loot_replace(game, lp, &format!("block 4 200 4 {range}"), &[item; 3]);
+                assert_eq!(
+                    said,
+                    (expected.0.to_owned(), expected.1),
+                    "{block} {range} {item}"
+                );
+            }
+            assert_eq!(held(game, lp, 0..1), ["music_disc_cat"]);
+        });
+    });
+}
+
+/// `JukeboxBlockEntity.canPlaceItem` asks for the stack's `jukebox_playable`, in the jukebox's
+/// slot and past it: a disc without it is refused, and any item with it is taken.
+#[test]
+#[ignore = "daily"]
+fn loot_replace_block_offers_a_jukebox_the_stacks_own_song() {
+    with_loot_game(|game| {
+        game.with_turn(|game, lp| {
+            for (item, components, expected, holds) in [
+                (
+                    "stone",
+                    r#"{"minecraft:jukebox_playable":"minecraft:cat"}"#,
+                    ("Dropped 2 items", 2),
+                    "stone",
+                ),
+                (
+                    "music_disc_cat",
+                    r#"{"!minecraft:jukebox_playable":{}}"#,
+                    ("Dropped 0 items", 0),
+                    "",
+                ),
+            ] {
+                assert!(game.run_command(lp, "setblock 4 200 4 jukebox destroy"));
+                let table = format!(
+                    r#"{{"pools":[{{"rolls":2,"entries":[{{"type":"minecraft:item","name":"minecraft:{item}","modifier":{{"type":"minecraft:set_components","components":{components}}}}}]}}]}}"#
+                );
+                let said = loot_replace_from(game, lp, "block 4 200 4 container.0 2", &table);
+                assert_eq!(said, (expected.0.to_owned(), expected.1), "{item}");
+                assert_eq!(held(game, lp, 0..1), [holds], "{item}");
+            }
+        });
+    });
+}
+
+/// A single chest ends at `inventory.17`: slot 26 is written before the index exception ends the
+/// command, however long the range is.
+#[test]
+#[ignore = "daily"]
+fn loot_replace_block_fills_a_chests_last_slot_and_then_fails() {
+    with_loot_game(|game| {
+        game.with_turn(|game, lp| {
+            for count in [2, i32::MAX] {
+                assert!(game.run_command(lp, "setblock 4 200 4 chest destroy"));
+                let target = format!("block 4 200 4 inventory.17 {count}");
+                let said = loot_replace(game, lp, &target, &["stone", "dirt"]);
+                assert_eq!(said, (UNEXPECTED.to_owned(), -7), "{count}");
+                assert_eq!(held(game, lp, 25..27), ["", "stone"], "{count}");
+            }
+        });
+    });
+}
+
+/// A decorated pot has one slot and counts every stack offered to another.
+#[test]
+#[ignore = "daily"]
+fn loot_replace_block_counts_every_stack_offered_to_a_pot() {
+    with_loot_game(|game| {
+        game.with_turn(|game, lp| {
+            let catalog = game.res.shared_items();
+            let item = |lp: &sunrise_gameplay::game::server_side::ServerTurn| {
+                sunrise_gameplay_common::game::spill_common::saved_entity(
+                    &lp.common.lv.world,
+                    [4, 200, 4],
+                )
+                .and_then(|tag| {
+                    sunrise_sim::save::item_from_nbt(tag.get("item")?, &catalog)
+                        .map(|s| s.item.to_string())
+                })
+            };
+            assert!(game.run_command(lp, "setblock 4 200 4 decorated_pot"));
+            for (count, items, message, result, holds) in [
+                (
+                    1,
+                    &["stone"][..],
+                    "Dropped 1 [Stone]",
+                    1,
+                    Some("minecraft:stone"),
+                ),
+                (
+                    4,
+                    &["dirt", "stone"],
+                    "Dropped 4 items",
+                    4,
+                    Some("minecraft:dirt"),
+                ),
+                (1, &[], "Dropped 0 [Air]", 1, None),
+                (
+                    i32::MAX,
+                    &["stone"],
+                    "Dropped 2147483647 items",
+                    i32::MAX,
+                    Some("minecraft:stone"),
+                ),
+            ] {
+                let target = format!("block 4 200 4 container.0 {count}");
+                let said = loot_replace(game, lp, &target, items);
+                assert_eq!(said, (message.to_owned(), result), "{count}");
+                assert_eq!(item(lp).as_deref(), holds, "{count}");
+            }
+        });
+    });
+}
+
+/// `LootCommand.setSlots` counts slots up by number and passes over one the entity does not
+/// have, so a range past an entity's slots still succeeds.
+#[test]
+#[ignore = "daily"]
+fn loot_replace_entity_passes_over_the_slots_an_entity_does_not_have() {
+    with_loot_game(|game| {
+        game.with_turn(|game, lp| {
+            for (entity, range, items, message, result) in [
+                // 98 and 99 are the hands; 100 to 102 refuse a pumpkin, 103 is the head.
+                (
+                    "armor_stand",
+                    "weapon.mainhand 9",
+                    &["carved_pumpkin"; 9][..],
+                    "Dropped 3 items",
+                    3,
+                ),
+                (
+                    "armor_stand",
+                    "armor.feet 10",
+                    &["carved_pumpkin"; 9],
+                    "Dropped 1 [Carved Pumpkin]",
+                    1,
+                ),
+                (
+                    "armor_stand",
+                    "container.0 1",
+                    &["stone"],
+                    "Dropped 0 items",
+                    0,
+                ),
+                (
+                    "zombie",
+                    "container.0 2147483647",
+                    &["stone"],
+                    "Dropped 8 items",
+                    8,
+                ),
+                (
+                    "chest_minecart",
+                    "container.26 5",
+                    &["stone"; 5],
+                    "Dropped 1 [Stone]",
+                    1,
+                ),
+                (
+                    "chest_minecart",
+                    "container.27 1",
+                    &["stone"],
+                    "Dropped 0 items",
+                    0,
+                ),
+                (
+                    "chest_minecart",
+                    "hotbar.8 2",
+                    &["stone"; 2],
+                    "Dropped 2 items",
+                    2,
+                ),
+            ] {
+                assert!(game.run_command(
+                    lp,
+                    &format!(r#"summon {entity} 4 200 4 {{Tags:["t"],NoGravity:1b}}"#)
+                ));
+                let said = loot_replace(game, lp, &format!("entity @e[tag=t] {range}"), items);
+                assert_eq!(said, (message.to_owned(), result), "{entity} {range}");
+                assert!(game.run_command(lp, "kill @e[tag=t]"));
+                game.run_command(lp, "tag @e[tag=t] remove t");
+            }
+            // One target without the slot does not stop the next.
+            for entity in ["armor_stand", "chest_minecart"] {
+                assert!(game.run_command(
+                    lp,
+                    &format!(r#"summon {entity} 4 200 4 {{Tags:["t"],NoGravity:1b}}"#)
+                ));
+            }
+            let said = loot_replace(game, lp, "entity @e[tag=t] container.26 2", &["stone"; 2]);
+            assert_eq!(said, ("Dropped 1 [Stone]".to_owned(), 1));
+        });
+    });
+}
+
 fn with_prepared_game(check: impl FnOnce(&mut sunrise_gameplay::game::ServerGame<'_>)) {
     let root = crate::prepared_test_root::prepared_root(&[]);
     let scratch = tempfile::tempdir().unwrap();

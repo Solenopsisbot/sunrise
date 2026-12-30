@@ -2,6 +2,7 @@
 //! detached stack snapshots.
 use crate::items::{ItemStack, Items, prototypes_of};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 use sunrise_core::nbt::Tag;
 use sunrise_world::loot::{
@@ -102,8 +103,19 @@ impl LootCandidate {
         (head, self)
     }
 
+    /// The stack with its pending removal markers resolved, copied only when some are pending.
+    pub(crate) fn resolved(&self, items: &Items) -> Cow<'_, ItemStack> {
+        if self.removals.is_empty() && !self.component_edited {
+            Cow::Borrowed(&self.stack)
+        } else {
+            Cow::Owned(self.clone().into_item_stack(items))
+        }
+    }
+
     pub(crate) fn into_item_stack(self, items: &Items) -> ItemStack {
-        self.into_item_stack_with(&prototypes_of(items))
+        let mut stack = self.into_item_stack_with(&prototypes_of(items));
+        stack.settle(items);
+        stack
     }
 
     pub(crate) fn into_item_stack_with(
@@ -335,6 +347,10 @@ impl LootStackAccess for LootCandidate {
 
     fn names(&self) -> &[(String, Value)] {
         &self.names
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
     }
 }
 

@@ -188,6 +188,7 @@ impl crate::game::ServerGame<'_> {
                 kind,
                 &mut base,
                 self.common.pack.assets.registry,
+                self.common.res.items(),
                 random,
             );
             (base, mob, synced)
@@ -197,6 +198,7 @@ impl crate::game::ServerGame<'_> {
                 self.common.res.mob_types(),
                 id,
                 Some(self.common.pack.assets.registry),
+                self.common.res.items(),
                 random,
             )?
         };
@@ -264,7 +266,9 @@ impl crate::game::ServerGame<'_> {
         let Some(position) = entity_nbt::position(&tag) else {
             return;
         };
-        let Some(mut item) = entity_nbt::item_entity_from_nbt(&tag, position, bob) else {
+        let Some(mut item) =
+            entity_nbt::item_entity_from_nbt(&tag, position, bob, self.common.res.items())
+        else {
             return;
         };
         let uuid = uuid.unwrap_or(fresh);
@@ -391,9 +395,12 @@ impl crate::game::ServerGame<'_> {
         uuid: Option<[i32; 4]>,
         player_uuid: Option<[i32; 4]>,
     ) {
-        if let Some((mut p, in_block)) =
-            entity_nbt::arrow_from_nbt(&tag, player_uuid, crate::game::dispenser::tipped_effect)
-        {
+        if let Some((mut p, in_block)) = entity_nbt::arrow_from_nbt(
+            &tag,
+            player_uuid,
+            crate::game::dispenser::tipped_effect,
+            self.common.res.items(),
+        ) {
             if let Some(a) = p.arrow.as_mut() {
                 a.last_state = in_block.and_then(|t| self.state_from_nbt(&t));
             }
@@ -423,7 +430,7 @@ impl crate::game::ServerGame<'_> {
         uuid: Option<[i32; 4]>,
         player_uuid: Option<[i32; 4]>,
     ) {
-        if let Some(p) = entity_nbt::fireball_from_nbt(&tag, player_uuid) {
+        if let Some(p) = entity_nbt::fireball_from_nbt(&tag, player_uuid, self.common.res.items()) {
             self.admit_loaded_projectile(lp, kind, &tag, uuid, p);
         }
     }
@@ -518,7 +525,7 @@ impl crate::game::ServerGame<'_> {
         tag: Tag,
         uuid: Option<[i32; 4]>,
     ) {
-        if let Some(n) = entity_nbt::trident_from_nbt(&tag) {
+        if let Some(n) = entity_nbt::trident_from_nbt(&tag, self.common.res.items()) {
             let mut t = sunrise_sim::thrown_trident::ThrownTrident::from_nbt(
                 n,
                 &tag,
@@ -553,7 +560,9 @@ impl crate::game::ServerGame<'_> {
         uuid: Option<[i32; 4]>,
         player_uuid: Option<[i32; 4]>,
     ) {
-        if let Some(r) = entity_nbt::firework_rocket_from_nbt(&tag, player_uuid) {
+        if let Some(r) =
+            entity_nbt::firework_rocket_from_nbt(&tag, player_uuid, self.common.res.items())
+        {
             let id = self.take_entity_id();
             let rocket = sunrise_gameplay_common::game::fireworks::Rocket::from_nbt(r);
             let uuid = with_constructor_uuid(uuid).unwrap_or_default();
@@ -677,6 +686,7 @@ impl crate::game::ServerGame<'_> {
             b.items = sunrise_sim::save::decode_items(
                 tag.get("Items"),
                 sunrise_gameplay_common::game::boats_common::CHEST_SLOTS,
+                self.common.res.items(),
             );
         }
         // AbstractBoat.readAdditionalSaveData: the lead's holder.
@@ -708,12 +718,15 @@ impl crate::game::ServerGame<'_> {
         if uuid.is_some_and(|u| self.target_with_uuid(lp, u).is_some()) {
             return None;
         }
-        let kind = sunrise_gameplay_common::game::minecarts::CartKind::from_id(k).unwrap();
+        let cart = sunrise_gameplay_common::game::minecarts::CartType::from_id(k)?;
         let mut tag = tag;
         let riders = self.take_passengers(lp, &mut tag);
         let id = candidate_entity_id(self.server.next_entity);
-        let (mut c, _, _) =
-            sunrise_gameplay_common::game::minecarts::Minecart::from_nbt(&tag, kind)?;
+        let (mut c, _, _) = sunrise_gameplay_common::game::minecarts::Minecart::from_nbt(
+            &tag,
+            cart,
+            self.common.res.items(),
+        )?;
         sunrise_gameplay_common::game::minecarts::forget_unreadable_display(&mut c, |t| {
             self.state_from_nbt(t).is_some()
         });
@@ -772,7 +785,7 @@ impl crate::game::ServerGame<'_> {
         mut tag: Tag,
         mount: Option<u32>,
     ) -> Option<u32> {
-        if !self.retain_feature_eligible_entity_tree(&mut tag) {
+        if !self.retain_spawnable_entity_tree(&mut tag) {
             return None;
         }
         self.load_mob_tree(lp, tag, mount)
@@ -1055,20 +1068,6 @@ impl crate::game::ServerGame<'_> {
                 -1
             };
         }
-        self.mob_at_mut(lp, object).extra.angry_at = if anger > 0 {
-            // A wolf and an iron golem keep their anger's target themselves,
-            // also once the target is gone (`tame::update_persistent_anger`).
-            if matches!(
-                self.mob_at(lp, object).species(),
-                sunrise_sim::mobs::Species::Wolf | sunrise_sim::mobs::Species::IronGolem
-            ) {
-                self.mob_at(lp, object).extra.angry_at
-            } else {
-                self.mob_at(lp, object).ai.target
-            }
-        } else {
-            None
-        };
         let mut retained = lp
             .common
             .lv

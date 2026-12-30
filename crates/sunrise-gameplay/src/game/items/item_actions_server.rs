@@ -169,8 +169,11 @@ impl crate::game::ServerGame<'_> {
     ) -> Result<Option<Hand>> {
         // Spectators only look (MultiPlayerGameMode.useItemOn/useItem pass),
         // but on a server a spectator's use on a block opens the block's
-        // menu (ServerPlayerGameMode.useItemOn).
+        // menu (ServerPlayerGameMode.useItemOn), and on an entity the entity's.
         if self.common.spectator(&lp.common) {
+            if let Some(GuestUse::Entity(_, target)) = self.server.guest_use {
+                self.spectator_open_vehicle(lp, target.id);
+            }
             if let Some(GuestUse::OnBlock { hand, .. }) = self.server.guest_use
                 && let Some(hit) = self.pick(lp)
             {

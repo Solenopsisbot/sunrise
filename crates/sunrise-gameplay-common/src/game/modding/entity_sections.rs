@@ -280,6 +280,11 @@ impl mod_api::prelude::ConfigHost for LiveSectionHost {
     fn config_dir(&self) -> &std::path::Path {
         &self.config_root
     }
+
+    // The tick rate belongs to the borrowed world: unknown here, not a panic.
+    fn tick_rate_is_frozen(&self) -> Option<bool> {
+        None
+    }
 }
 impl mod_api::prelude::DatafixHost for LiveSectionHost {
     fn upgrade_nbt(

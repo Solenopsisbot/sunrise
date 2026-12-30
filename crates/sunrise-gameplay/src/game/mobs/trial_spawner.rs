@@ -257,14 +257,16 @@ impl crate::game::ServerGame<'_> {
     /// states with `trial_spawner_state=active`, the only ones whose tag
     /// holds `next_mob_spawns_at` (`TrialSpawnerStateData.getUpdateTag`).
     pub(in crate::game::server_side) fn lan_update_tag_sources(
-        &self,
+        &mut self,
+        lp: &crate::game::server_side::ServerTurn,
         encoder: &mut sunrise_sim::lan::chunks::ChunkEncoder,
     ) {
-        encoder.mod_update_tag = Some(|pos, entity| {
+        encoder.mod_update_tag = Some(|pos, entity, boundary| {
             let mut tag = None;
-            crate::game::ServerGame::api_block_entity_update_tag(pos, entity, &mut tag);
+            crate::game::ServerGame::api_block_entity_update_tag(pos, entity, boundary, &mut tag);
             tag
         });
+        self.sync_chunk_encoder_send_level(lp, encoder);
         let registry = self.common.pack.assets.registry;
         encoder.trial_active = (0..registry.len() as u32)
             .filter(|&i| {
@@ -565,7 +567,7 @@ fn transform_bad_omen(effects: &mut sunrise_level::effects::PlayerEffects) -> bo
     let Some(amplifier) = effects.amplifier("bad_omen") else {
         return false;
     };
-    effects.list.retain(|e| e.id != "bad_omen");
+    effects.retain(|e| e.id != "bad_omen");
     let new = effects.get("trial_omen").is_none();
     effects.add(sunrise_level::effects::EffectInstance::new(
         "trial_omen",
@@ -616,7 +618,7 @@ impl crate::game::ServerGame<'_> {
         r: &SpawnerSpawn,
         rng: &mut LevelRandom,
     ) -> Option<(Uuid, crate::game::persist::StagedEntityTree)> {
-        let mut tree = self.load_spawner_entity_tree(lp, r.entity, r.id, r.position)?;
+        let mut tree = self.load_spawner_entity_tree(r.entity, r.id, r.position)?;
         let uuid = sunrise_sim::entity_nbt::entity_uuid(tree.tag())
             .unwrap_or_else(sunrise_sim::save::random_uuid);
         snap_tree_yaw(tree.tag_mut(), rng);

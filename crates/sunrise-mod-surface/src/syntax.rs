@@ -31,6 +31,8 @@ pub(crate) struct Build<'t> {
     pub line: usize,
     /// The byte where the path starts.
     pub byte: usize,
+    /// A local value binding of this name is in scope at this path.
+    pub shadowed: bool,
 }
 
 /// A tuple struct's field read by its position where the parser can tie the read to the
@@ -68,6 +70,8 @@ pub(crate) struct Module<'t> {
     pub tuple_constructors: BTreeSet<&'t str>,
     /// The tuple variants of each unconditional enum.
     pub tuple_variants: BTreeMap<&'t str, BTreeSet<&'t str>>,
+    /// Every variant of each unconditional enum, excluding conditional variants.
+    pub enum_variants: BTreeMap<&'t str, BTreeSet<&'t str>>,
     /// A block item or type parameter may shadow the first segment of a relative path.
     pub block_items: bool,
     /// A block value item may shadow an unqualified constructor.
@@ -88,6 +92,8 @@ pub(crate) struct Syntax<'t> {
     pub defines: BTreeSet<&'t str>,
     /// Every struct, enum and union defined anywhere, and every enum variant.
     pub types: BTreeSet<&'t str>,
+    /// The starts of enum variant declarations, which are not API type uses.
+    pub enum_variant_declarations: BTreeSet<usize>,
     /// Every trait defined anywhere.
     pub traits: BTreeSet<&'t str>,
     /// `type X = …Y<…>;` anywhere: (X, Y), and whether it is an item of its own (not an
@@ -163,6 +169,8 @@ pub(crate) struct Tie<'t> {
     /// Written with a leading `::`.
     pub rooted: bool,
     pub namespace: Namespace,
+    /// A local value binding of this name is in scope at this path.
+    pub shadowed: bool,
 }
 
 struct Reader<'t> {
@@ -171,7 +179,7 @@ struct Reader<'t> {
     module: usize,
     /// The names bound in the function being read, innermost last, each with the struct path
     /// it is tied to when the binding says it.
-    bindings: Vec<(&'t str, Option<Tie<'t>>)>,
+    bindings: Vec<(&'t str, Option<Tie<'t>>, usize)>,
 }
 
 impl<'t> Reader<'t> {
@@ -186,10 +194,18 @@ impl<'t> Reader<'t> {
     }
 
     fn path_tie(&self, path: &syn::Path, namespace: Namespace) -> Tie<'t> {
+        let shadowed = path.get_ident().is_some_and(|ident| {
+            let name = self.name(ident);
+            let byte = ident.span().byte_range().start;
+            self.bindings
+                .iter()
+                .any(|(bound, _, binding_byte)| *bound == name && *binding_byte < byte)
+        });
         Tie {
             path: self.names(path),
             rooted: path.leading_colon.is_some(),
             namespace,
+            shadowed,
         }
     }
 
@@ -205,6 +221,15 @@ impl<'t> Reader<'t> {
                 }
                 syn::Item::Enum(i) if !conditional(&i.attrs) => {
                     let name = self.name(&i.ident);
+                    let variants = i
+                        .variants
+                        .iter()
+                        .filter(|v| !conditional(&v.attrs))
+                        .map(|v| self.name(&v.ident))
+                        .collect();
+                    self.out.scopes[self.module]
+                        .enum_variants
+                        .insert(name, variants);
                     let variants = i
                         .variants
                         .iter()
@@ -291,7 +316,9 @@ impl<'t> Reader<'t> {
         impl<'a> Visit<'a> for Names<'_, '_> {
             fn visit_pat_ident(&mut self, p: &'a syn::PatIdent) {
                 let name = self.0.name(&p.ident);
-                self.0.bindings.push((name, None));
+                self.0
+                    .bindings
+                    .push((name, None, p.ident.span().byte_range().start));
                 visit::visit_pat_ident(self, p);
             }
         }
@@ -307,7 +334,8 @@ impl<'t> Reader<'t> {
             }
             (syn::Pat::Ident(p), tie) if p.subpat.is_none() => {
                 let name = self.name(&p.ident);
-                self.bindings.push((name, tie));
+                self.bindings
+                    .push((name, tie, p.ident.span().byte_range().start));
             }
             (pat, _) => self.bind_untied(pat),
         }
@@ -332,8 +360,8 @@ impl<'t> Reader<'t> {
                 self.bindings
                     .iter()
                     .rev()
-                    .find(|(bound, _)| *bound == name)
-                    .and_then(|(_, tie)| tie.clone())
+                    .find(|(bound, _, _)| *bound == name)
+                    .and_then(|(_, tie, _)| tie.clone())
             }
             _ => None,
         }
@@ -359,10 +387,12 @@ impl<'t> Reader<'t> {
                             path: vec!["Self"],
                             rooted: false,
                             namespace: Namespace::Type,
+                            shadowed: false,
                         }),
                         Some(_) => type_path(self, &r.ty),
                     };
-                    self.bindings.push(("self", tie));
+                    self.bindings
+                        .push(("self", tie, r.self_token.span.byte_range().start));
                 }
                 syn::FnArg::Typed(t) => {
                     let tie = type_path(self, &t.ty);
@@ -387,6 +417,12 @@ impl<'t> Reader<'t> {
             brace,
             line: span.start().line,
             byte: span.byte_range().start,
+            shadowed: path.get_ident().is_some_and(|ident| {
+                let name = self.name(ident);
+                self.bindings
+                    .iter()
+                    .any(|(bound, _, byte)| *bound == name && *byte < span.byte_range().start)
+            }),
         });
     }
 }
@@ -622,6 +658,9 @@ impl<'a, 't> Visit<'a> for Reader<'t> {
         for variant in &i.variants {
             let name = self.name(&variant.ident);
             self.out.types.insert(name);
+            self.out
+                .enum_variant_declarations
+                .insert(variant.ident.span().byte_range().start);
         }
         visit::visit_item_enum(self, i);
     }

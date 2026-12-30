@@ -1,0 +1,7 @@
+sunrise-client cut_layout::game::server_side::commands::terrain_cmds::loot_slot_tests::loot_replace_block_counts_every_stack_offered_to_a_pot lib daily resources
+sunrise-client cut_layout::game::server_side::commands::terrain_cmds::loot_slot_tests::loot_replace_block_fills_a_chests_last_slot_and_then_fails lib daily resources
+sunrise-client cut_layout::game::server_side::commands::terrain_cmds::loot_slot_tests::loot_replace_block_names_the_slot_the_container_does_not_have lib daily resources
+sunrise-client cut_layout::game::server_side::commands::terrain_cmds::loot_slot_tests::loot_replace_block_offers_a_jukebox_the_stacks_own_song lib daily resources
+sunrise-client cut_layout::game::server_side::commands::terrain_cmds::loot_slot_tests::loot_replace_block_past_the_last_slot_follows_each_container lib daily resources
+sunrise-client cut_layout::game::server_side::commands::terrain_cmds::loot_slot_tests::loot_replace_block_past_the_last_slot_writes_the_slots_and_fails lib daily resources
+sunrise-client cut_layout::game::server_side::commands::terrain_cmds::loot_slot_tests::loot_replace_entity_passes_over_the_slots_an_entity_does_not_have lib daily resources

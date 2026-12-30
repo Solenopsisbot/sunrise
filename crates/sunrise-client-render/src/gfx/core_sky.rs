@@ -383,18 +383,10 @@ pub(super) fn uniforms(
     color: [f32; 4],
     fog_color: [f32; 4],
     fog: [f32; 6],
-) -> Vec<u8> {
-    let mut data = vec![0f32; 256];
-    data[64..80].copy_from_slice(&projection.to_cols_array());
-    let transforms = 128;
-    data[transforms..transforms + 16].copy_from_slice(&model_view.to_cols_array());
-    data[transforms + 16..transforms + 32].copy_from_slice(&Mat4::IDENTITY.to_cols_array());
-    data[transforms + 32..transforms + 36].copy_from_slice(&color);
-    data[192..196].copy_from_slice(&fog_color);
-    data[196..202].copy_from_slice(&fog);
-    let mut bytes: Vec<u8> = bytemuck::cast_slice(&data).to_vec();
-    bytes[..48].copy_from_slice(&globals);
-    bytes
+) -> [u8; 1024] {
+    super::vanilla_uniforms::pack_vanilla_uniforms(
+        globals, projection, model_view, color, fog_color, fog,
+    )
 }
 
 /// `SkyRenderer.renderDarkDisc` draws a black fan translated to four blocks below the camera.
@@ -404,7 +396,7 @@ pub(super) fn dark_disc_uniforms(
     view: Mat4,
     fog_color: [f32; 4],
     fog: [f32; 6],
-) -> Vec<u8> {
+) -> [u8; 1024] {
     uniforms(
         globals,
         projection,

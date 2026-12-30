@@ -1,5 +1,5 @@
 // Native mods' world primitives (gfx/world_primitives.rs): quads from the shared atlas and lines
-// with a width in pixels, camera-relative, at the end of the world pass.
+// with a width in pixels, camera-relative, drawn by prepared world/OIT passes and shader-pack stages.
 
 struct Globals {
     // Camera-relative world to clip space, with TAA's jitter (what the world was drawn with).

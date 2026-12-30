@@ -1,6 +1,6 @@
 //! Navigation helpers for native mod mob handles.
 use super::commands::Target;
-use super::native_mob_refs::{mob_body, mob_body_mut, mob_key, mob_row, mob_row_mut};
+use super::native_mob_refs::{mob_body, mob_body_mut, mob_key, mob_read_row, mob_row, mob_row_mut};
 use mod_api::{MobRef, MoveToPathError, PathType};
 use sunrise_sim::mobs::MobRows as _;
 
@@ -95,6 +95,30 @@ impl crate::game::ServerGame<'_> {
                 )
             })
         })
+    }
+
+    /// `PathNavigation.createPath(target, accuracy) != null` dry-run check without
+    /// starting or mutating the mob's active path.
+    pub(in crate::game) fn mob_can_path_to(
+        &self,
+        lp: &crate::game::server_side::ServerTurn,
+        mob: MobRef,
+        at: [f64; 3],
+        accuracy: f32,
+    ) -> Option<bool> {
+        if !navigation_move_accepts(at, 1.0) || !accuracy.is_finite() || accuracy < 0.0 {
+            return None;
+        }
+        let Target::Mob(id) = self.native_entity_target(lp, mob.entity())? else {
+            return None;
+        };
+        let row = mob_read_row(lp, id)?;
+        if row.is_removed() {
+            return None;
+        }
+        let at_ref = crate::game::server_side::ServerAtRef { g: self, lp };
+        let w = at_ref.mob_world_base(&[]);
+        Some(row.mob.can_path_to(row.base, row.synced, &w, at, accuracy))
     }
 
     /// `PathNavigation.moveTo(Path, speed)`: follow a path the mod computed.

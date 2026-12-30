@@ -96,7 +96,7 @@ pub(in crate::game) fn mob_render<'a>(
         pitch: pose.x_rot,
         walk_position: pose.pos,
         walk_speed: pose.speed,
-        hurt_time: m.hurt_time,
+        hurt_time: m.hurt_animation_time,
         death_time: m.death_time,
         on_ground: base.flags.contains(BaseFlags::ON_GROUND),
     }
@@ -141,7 +141,6 @@ pub fn entity_render_state(
     let baby = m.is_baby();
     let feet = pose.old_pos.lerp(pose.pos, f64::from(partial));
     let position = [feet.x, feet.y, feet.z];
-    let distance_to_camera_sq = (DVec3::from_array(position) - camera).length_squared();
     let living = mod_api::__private::built::LivingRenderState {
         body_rot,
         y_rot: anim_pose.y_rot * flip,
@@ -185,25 +184,16 @@ pub fn entity_render_state(
     } else {
         None
     };
-    mod_api::__private::built::EntityRenderState {
-        id,
-        partial,
-        age: anim_pose.age,
-        yaw: pose.old_yaw + sunrise_sim::mobs::living::wrap(pose.yaw - pose.old_yaw) * partial,
-        pitch: anim_pose.x_rot,
-        position,
-        size: [m.width(), m.height()],
-        eye_height: m.eye_height() as f32,
-        distance_to_camera_sq,
-        living: Some(living.into()),
-        tnt_fuse: None,
-        orb_value: None,
-        painting: None,
-        item_frame: None,
-        attachments: None,
-        equipment,
-    }
-    .into()
+    mod_api::EntityRenderStateBuilder::new(id, partial, position, camera.to_array())
+        .age(anim_pose.age)
+        .rotation(
+            pose.old_yaw + sunrise_sim::mobs::living::wrap(pose.yaw - pose.old_yaw) * partial,
+            anim_pose.x_rot,
+        )
+        .size([m.width(), m.height()], m.eye_height() as f32)
+        .payload(mod_api::EntityRenderPayload::Living(living.into()))
+        .equipment(equipment)
+        .build()
 }
 
 /// The pose a mod's mob model starts from: at the feet, `at` (relative to the

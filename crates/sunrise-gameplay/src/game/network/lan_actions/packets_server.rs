@@ -19,15 +19,7 @@ impl crate::game::ServerGame<'_> {
         let Some(host) = self.server.lan.as_ref() else {
             return;
         };
-        let message = sunrise_game_data::text::Text::translate(
-            if too_high {
-                "build.tooHigh"
-            } else {
-                "build.tooLow"
-            },
-            &[sunrise_game_data::text::Text::literal(limit.to_string())],
-        )
-        .with_color(sunrise_game_data::text::RED);
+        let message = crate::game::server_side::titles_server::build_limit_text(too_high, limit);
         host.hub.send_to(
             conn,
             &C::SystemChat(play::SystemChat {
@@ -430,6 +422,7 @@ impl crate::game::ServerGame<'_> {
     ) -> Option<ItemStack> {
         let s = stack.as_ref()?;
         let mut out = self.server.lan.as_ref()?.hub.stack_from_network(s);
+        out.settle(self.common.res.items());
         out.count = out.count.max(1);
         Some(out)
     }
@@ -1112,7 +1105,7 @@ impl crate::game::ServerGame<'_> {
                         g.player_on_equip(lp, "mainhand", old_main, main.as_ref());
                         match used {
                             Some(stack) => g.stop_using_item(lp, &stack),
-                            None => lp.common.pl.using = None,
+                            None => g.clear_using_item(lp),
                         }
                     });
                     if mod_api::__private::listened(mod_api::HookId::PlayerSwapWithEquipmentSlot) {
@@ -1261,8 +1254,8 @@ impl crate::game::ServerGame<'_> {
                 let key = self.server.lan.as_ref().unwrap().hub.guests[gi].player;
                 let mut players =
                     ServerPlayers::new(&mut self.server.players, &mut lp.common.pl, &mut lp.pl);
-                if let Some(body) = players.body_parts(key) {
-                    body.presence.sneaking = p.secondary;
+                if let Some(mut body) = players.body_parts(key) {
+                    body.set_sneaking(p.secondary);
                 }
                 let hand = if p.hand == 1 { Hand::Off } else { Hand::Main };
                 let _ = self.guest_interact(lp, conn, gi, p.id, hand, p.location);
@@ -1906,3 +1899,7 @@ pub(in crate::game) mod live_block_reach_tests;
 #[cfg(test)]
 #[path = "tests/held_and_unlit_click_tests.rs"]
 pub(in crate::game) mod held_and_unlit_click_tests;
+
+#[cfg(test)]
+#[path = "tests/creative_patch_tests.rs"]
+pub(in crate::game) mod creative_patch_tests;

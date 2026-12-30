@@ -123,3 +123,53 @@ impl ModLootCondition for OwnedCondition {
             .map_err(|reason| format!("mod {}: {reason}", owner.id()))
     }
 }
+
+pub(crate) fn slot_source_codec(
+    owner: CallbackOwner,
+    codec: Arc<dyn ModSlotSourceCodec>,
+) -> Arc<dyn ModSlotSourceCodec> {
+    Arc::new(SlotSourceCodec(CallbackValue::new(
+        owner,
+        "slot source type",
+        "slot_source_codec_drop",
+        codec,
+    )))
+}
+
+struct SlotSourceCodec(CallbackValue<Arc<dyn ModSlotSourceCodec>>);
+impl ModSlotSourceCodec for SlotSourceCodec {
+    fn decode(&self, data: &serde_json::Value) -> Result<Arc<dyn ModSlotSource>, String> {
+        let owner = self.0.owner();
+        let rule = owner
+            .call("slot source type", "slot_source_decode", || {
+                self.0.value().decode(data)
+            })?
+            .map_err(|reason| format!("mod {}: {reason}", owner.id()))?;
+        let rule = CallbackValue::new(owner.clone(), "slot source type", "slot_source_drop", rule);
+        let params = owner.call("slot source type", "slot_source_metadata", || {
+            rule.value().referenced_context_params()
+        })?;
+        Ok(Arc::new(OwnedSlotSource { rule, params }))
+    }
+}
+
+struct OwnedSlotSource {
+    rule: CallbackValue<Arc<dyn ModSlotSource>>,
+    params: Vec<Identifier>,
+}
+impl ModSlotSource for OwnedSlotSource {
+    fn referenced_context_params(&self) -> Vec<Identifier> {
+        self.params.clone()
+    }
+    fn resolve(
+        &self,
+        context: &mut dyn SlotSourceContext,
+    ) -> Result<Vec<Option<ItemStack>>, String> {
+        let owner = self.rule.owner();
+        owner
+            .call("slot source type", "slot_source_resolve", || {
+                self.rule.value().resolve(context)
+            })?
+            .map_err(|reason| format!("mod {}: {reason}", owner.id()))
+    }
+}

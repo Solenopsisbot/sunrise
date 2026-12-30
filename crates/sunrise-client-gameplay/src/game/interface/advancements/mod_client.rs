@@ -255,7 +255,13 @@ impl ClientGame<'_> {
         } else {
             mod_api::ToastKind::Advancement
         };
-        if self.admit_toast(lp, kind, &mut toast.title, &mut toast.description) {
+        if self.admit_toast(
+            lp,
+            kind,
+            mod_api::ToastSource::Engine(kind),
+            &mut toast.title,
+            &mut toast.description,
+        ) {
             let clock = sunrise_client::toasts::ToastClock::of(self.common.clock.still());
             self.client
                 .toast_manager
@@ -316,13 +322,32 @@ pub(in crate::game) mod tests {
             "game::client_side::advancements_client::tests::toast_admission_cancels_edits_and_preserves_queue_behavior",
             || {
                 use crate::game::toast_manager::{SystemToastId, Toast as QueuedToast};
-                use mod_api::{ClientHost, Flow, Hooks, ModEntry, ToastAddEvent, ToastKind};
+                use mod_api::{
+                    ClientHost, Flow, Hooks, ModEntry, ToastAddEvent, ToastKind, ToastSource,
+                };
                 use std::time::Duration;
                 use sunrise_client::toasts::SystemToast;
-                struct Listener;
+                struct Listener {
+                    blocked_kind: mod_api::Identifier,
+                }
                 #[mod_api::__subscriptions]
                 impl Hooks for Listener {
                     fn toast_add(&self, _: &dyn ClientHost, event: &mut ToastAddEvent<'_>) -> Flow {
+                        match event.source {
+                            ToastSource::Engine(source_kind) => {
+                                assert_eq!(source_kind, event.kind);
+                            }
+                            ToastSource::Mod { .. } => assert_eq!(event.kind, ToastKind::Mod),
+                            _ => panic!("unexpected toast source variant"),
+                        }
+                        if let ToastSource::Mod {
+                            mod_id: Some("blocked"),
+                            kind: Some(kind),
+                        } = event.source
+                            && kind == &self.blocked_kind
+                        {
+                            return Flow::Cancel;
+                        }
                         match event.description.as_ref().map(|text| &text.content) {
                             Some(mod_api::text::TextContent::Literal(value))
                                 if value == "cancel" =>
@@ -339,7 +364,60 @@ pub(in crate::game) mod tests {
                         }
                     }
                 }
-                let mods: mod_api::Mods = vec![ModEntry::new("toasts", Box::new(Listener))].into();
+                struct Emitter {
+                    title: &'static str,
+                    kind: Option<mod_api::Identifier>,
+                }
+                #[mod_api::__subscriptions]
+                impl Hooks for Emitter {
+                    fn toast_add(
+                        &self,
+                        host: &dyn ClientHost,
+                        event: &mut ToastAddEvent<'_>,
+                    ) -> Flow {
+                        if matches!(
+                            event.description.as_ref().map(|text| &text.content),
+                            Some(mod_api::text::TextContent::Literal(value)) if value == "enqueue"
+                        ) {
+                            let mut toast =
+                                mod_api::ModToast::new(mod_api::Text::literal(self.title));
+                            toast.kind = self.kind.clone();
+                            host.add_toast(toast).unwrap();
+                        }
+                        Flow::Continue
+                    }
+                }
+                let shared_kind = mod_api::Identifier::parse("shared:notice").unwrap();
+                let mods: mod_api::Mods = vec![
+                    ModEntry::new(
+                        "toasts",
+                        Box::new(Listener {
+                            blocked_kind: shared_kind.clone(),
+                        }),
+                    ),
+                    ModEntry::new(
+                        "blocked",
+                        Box::new(Emitter {
+                            title: "blocked toast",
+                            kind: Some(shared_kind.clone()),
+                        }),
+                    ),
+                    ModEntry::new(
+                        "other",
+                        Box::new(Emitter {
+                            title: "other mod toast",
+                            kind: Some(shared_kind),
+                        }),
+                    ),
+                    ModEntry::new(
+                        "kindless",
+                        Box::new(Emitter {
+                            title: "kindless mod toast",
+                            kind: None,
+                        }),
+                    ),
+                ]
+                .into();
                 mod_platform::testing::with_mods(mods, || {
                     super::super::native_entity_refs::tests::with_client_game(|game| {
                         game.with_here(|game, lp| {
@@ -388,7 +466,13 @@ pub(in crate::game) mod tests {
                         ] {
                             let mut title = Text::literal("title");
                             let mut description = Some(Text::literal("cancel"));
-                            assert!(!game.admit_toast(lp, kind, &mut title, &mut description));
+                            assert!(!game.admit_toast(
+                                lp,
+                                kind,
+                                ToastSource::Engine(kind),
+                                &mut title,
+                                &mut description,
+                            ));
                         }
                         let mut system =
                             sunrise_client::toasts::SystemToast::new("system".into(), None);
@@ -486,6 +570,35 @@ pub(in crate::game) mod tests {
                             (Some(false), false),
                             "the first visibility change wins, even while another family slides in"
                         );
+
+                        assert!(game.add_system_toast(
+                            lp,
+                            None,
+                            SystemToast::new(
+                                "source probe".into(),
+                                Some(Text::literal("enqueue")),
+                            ),
+                        ));
+                        game.admit_mod_toasts(lp);
+                        let admitted_mod_titles: Vec<_> = game
+                            .client
+                            .toast_manager
+                            .queued
+                            .iter()
+                            .filter_map(|toast| match toast {
+                                QueuedToast::Mod(entry) => Some(entry.request.toast.title.plain()),
+                                _ => None,
+                            })
+                            .collect();
+                        assert!(
+                            !admitted_mod_titles
+                                .iter()
+                                .any(|title| title == "blocked toast")
+                        );
+                        assert!(admitted_mod_titles.iter().any(|title| title == "other mod toast"));
+                        assert!(admitted_mod_titles
+                            .iter()
+                            .any(|title| title == "kindless mod toast"));
                     })
                     });
                 });

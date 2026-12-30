@@ -145,7 +145,6 @@ impl ServerGame<'_> {
         {
             j.playing = true;
             j.song_clock_present = true;
-            j.loaded_clock = false;
             j.ticks = 0;
         }
         self.jukebox_record_changed(lp, pos, true);
@@ -186,7 +185,6 @@ impl ServerGame<'_> {
             was_playing = j.playing;
             j.playing = false;
             j.song_clock_present = false;
-            j.loaded_clock = false;
             j.ticks = 0;
         }
         self.jukebox_record_changed(lp, pos, false);
@@ -219,7 +217,6 @@ impl ServerGame<'_> {
         j.items[0] = stack;
         j.playing = song.is_some();
         j.song_clock_present = song.is_some();
-        j.loaded_clock = false;
         j.ticks = 0;
         self.jukebox_record_changed(lp, pos, has_record);
         match song {
@@ -287,7 +284,6 @@ impl ServerGame<'_> {
                 ticks: 0,
                 playing: true,
                 song_clock_present: true,
-                loaded_clock: false,
             }),
         );
         self.jukebox_record_changed(lp, pos, true);
@@ -332,7 +328,6 @@ impl ServerGame<'_> {
                 let was_playing = j.playing;
                 j.playing = false;
                 j.song_clock_present = false;
-                j.loaded_clock = false;
                 j.ticks = 0;
                 (j.items[0].take(), was_playing)
             }
@@ -372,11 +367,11 @@ impl ServerGame<'_> {
         let playing = match lp.common.lv.world.block_entities.get(&key) {
             Some(BlockEntity::Jukebox(j)) if j.playing => j.record().and_then(|r| {
                 let song = song_of_record(r, self.items())?;
-                Some((song, j.ticks, j.loaded_clock))
+                Some((song, j.ticks))
             }),
             _ => None,
         };
-        let Some((song, ticks, loaded)) = playing else {
+        let Some((song, ticks)) = playing else {
             return;
         };
         let pos = [key.0, key.1, key.2];
@@ -387,20 +382,11 @@ impl ServerGame<'_> {
             if let Some(BlockEntity::Jukebox(j)) = lp.common.lv.world.block_entities.get_mut(&key) {
                 j.playing = false;
                 j.song_clock_present = false;
-                j.loaded_clock = false;
                 j.ticks = 0;
-            }
-            if loaded {
-                return;
             }
             self.stop_song_heard(lp, pos);
             self.jukebox_changed(lp, pos);
             return;
-        }
-        if loaded
-            && let Some(BlockEntity::Jukebox(j)) = lp.common.lv.world.block_entities.get_mut(&key)
-        {
-            j.loaded_clock = false;
         }
         if ticks % 20 == 0 {
             let state = lp.common.lv.world.block(pos[0], pos[1], pos[2]);

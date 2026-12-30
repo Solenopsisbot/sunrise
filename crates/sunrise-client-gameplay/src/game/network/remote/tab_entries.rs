@@ -4,6 +4,13 @@ use super::session_state::Remote;
 use sunrise_level::profile_lookup::TabPlayer;
 
 impl Remote {
+    /// Every retained player-info entry (`ClientPacketListener.getOnlinePlayers`), listed or
+    /// unlisted. `tab_players` is the client-side player-info table; its iteration order is
+    /// unspecified.
+    pub(in crate::game) fn player_info_refs(&self) -> impl Iterator<Item = &TabPlayer> {
+        self.tab_players.values()
+    }
+
     /// The player list's entry for a UUID (`ClientPacketListener.getPlayerInfo(UUID)`),
     /// whether or not it is listed now.
     pub(in crate::game) fn player_info(&self, uuid: u128) -> Option<&TabPlayer> {

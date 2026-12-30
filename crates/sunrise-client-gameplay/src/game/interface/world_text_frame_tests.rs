@@ -114,7 +114,9 @@ fn a_packs_text_draws_world_text_with_and_without_improved_transparency() {
     with_client_game(|game| {
         game.with_here(|game, lp| {
             let pack = super::pack_clouds_frame_tests::pack(&TEXT);
-            game.client.gui = UiResources::load(&pack, std::path::Path::new("")).unwrap();
+            game.client.gui =
+                UiResources::load_over_game_lightmap(&pack, &game.common.options.resources)
+                    .unwrap();
             let text = &game.client.gui.atlas.text_shaders;
             assert!(
                 text.world.is_some() && text.oit.is_some(),
@@ -304,7 +306,9 @@ fn a_world_view_draws_the_name_tag() {
     with_client_game(|game| {
         game.with_here(|game, lp| {
             let pack = super::pack_clouds_frame_tests::pack(&TEXT);
-            game.client.gui = UiResources::load(&pack, std::path::Path::new("")).unwrap();
+            game.client.gui =
+                UiResources::load_over_game_lightmap(&pack, &game.common.options.resources)
+                    .unwrap();
             let _event_loop = frame_scene(game, lp);
             assert!(
                 game.client

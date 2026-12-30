@@ -2,7 +2,7 @@
 //! gateway travel, the obsidian arrival platform, the exit portal and the End
 //! sky. The dragon fight itself lives in game/mobs/dragon.rs: the podium is
 //! inactive until the dragon dies.
-use super::Dim;
+use super::{Dim, server_travel::gateway_stands};
 use mod_api::EntityId;
 use sunrise_core::{
     geometry::Vec3,
@@ -11,6 +11,7 @@ use sunrise_core::{
 };
 use sunrise_game_data::Result;
 use sunrise_gameplay_common::game::end_state::{END_SPAWN, EyeOfEnder, GatewayArrival, GatewayJob};
+use sunrise_gameplay_common::game::entity::Entity as _;
 use sunrise_gameplay_common::game::native_entity_refs_common::store_family;
 use sunrise_items::items::ItemStack;
 use sunrise_level::containers::BlockEntity;
@@ -20,7 +21,12 @@ use sunrise_sim::store::{
     base::RemovalReason, classes_generated::EyeOfEnderC, entity_store::SyncBits, family::Family,
     key::EntityKey, occupant::ServerOccupant,
 };
-use sunrise_sim::{mobs::Who, projectiles::ProjectileKind, world_spawn::PlayerSpawnFinder};
+use sunrise_sim::{
+    end_gateway::{GatewayContact, swept_gateways},
+    mobs::Who,
+    projectiles::ProjectileKind,
+    world_spawn::PlayerSpawnFinder,
+};
 
 /// The live key and family of entity `id` in the level in place.
 fn live_entity(
@@ -300,19 +306,17 @@ impl crate::game::ServerGame<'_> {
     }
 
     /// Whether a `width` by `height` box at `position` is inside an End
-    /// portal (its entity-inside shape), and the End gateway it touches.
+    /// portal (its entity-inside shape).
     pub(in crate::game::server_side) fn inside_end_portals(
         &self,
         lp: &crate::game::server_side::ServerTurn,
         position: Vec3,
         width: f64,
         height: f64,
-    ) -> (bool, Option<[i32; 3]>) {
+    ) -> bool {
         let w = width / 2.0;
         let lo = [position.x - w, position.y, position.z - w];
         let hi = [position.x + w, position.y + height, position.z + w];
-        let mut portal = false;
-        let mut gateway = None;
         for x in lo[0].floor() as i32..=hi[0].floor() as i32 {
             for y in lo[1].floor() as i32..=hi[1].floor() as i32 {
                 for z in lo[2].floor() as i32..=hi[2].floor() as i32 {
@@ -322,14 +326,12 @@ impl crate::game::ServerGame<'_> {
                         && lo[1] < f64::from(y) + 0.75
                         && hi[1] > f64::from(y) + 0.375
                     {
-                        portal = true;
-                    } else if &*name == "minecraft:end_gateway" && lp.common.lv.dim() == Dim::End {
-                        gateway = Some([x, y, z]);
+                        return true;
                     }
                 }
             }
         }
-        (portal, gateway)
+        false
     }
 
     /// EndPortalBlock.getPortalDestination for the pending enter_dimension: into
@@ -995,8 +997,8 @@ impl crate::game::ServerGame<'_> {
                 == "minecraft:end_gateway"
         };
         let ticking = self.entity_ticking_area(lp);
-        let mut inside: Vec<(u32, BlockPos)> = Vec::new();
-        let mut pearls: Vec<(u32, Option<Who>, Option<u32>, BlockPos)> = Vec::new();
+        let mut inside: Vec<(u32, GatewayContact)> = Vec::new();
+        let mut pearls: Vec<(u32, Option<Who>, Option<u32>, GatewayContact)> = Vec::new();
         for (id, key, family, to, [width, height], allowed) in self.gateway_candidates(lp) {
             if !ticking(to.x.floor() as i32, to.z.floor() as i32) || !allowed {
                 continue;
@@ -1006,34 +1008,31 @@ impl crate::game::ServerGame<'_> {
                 let Some(pearl) = lp.common.lv.bodies.projectiles.get(key) else {
                     continue;
                 };
-                if let Some(pos) = sunrise_sim::end_gateway::swept_gateway(
-                    pearl.previous,
-                    to,
-                    width,
-                    height,
-                    |b| is_gateway(self, b),
-                ) {
-                    pearls.push((id, pearl.owner, pearl.guest, pos));
-                }
+                let (owner, guest) = (pearl.owner, pearl.guest);
+                let met =
+                    swept_gateways(pearl.previous, to, width, height, |b| is_gateway(self, b));
+                pearls.extend(met.into_iter().map(|contact| (id, owner, guest, contact)));
+                continue;
+            }
+            if let Some(item) = lp.common.lv.bodies.items.get(key)
+                && let Some(base) = lp.common.lv.store.base(key)
+                && !item.is_affected_by_blocks(base)
+            {
                 continue;
             }
             let from = self.server.portals.before.get(&id).copied().unwrap_or(to);
-            let found = sunrise_sim::end_gateway::swept_gateway(from, to, width, height, |p| {
-                is_gateway(self, p)
-            });
-            if let Some(pos) = found {
-                inside.push((id, pos));
-            }
+            let met = swept_gateways(from, to, width, height, |p| is_gateway(self, p));
+            inside.extend(met.into_iter().map(|contact| (id, contact)));
         }
-        for (id, owner, guest, pos) in pearls {
+        for (id, owner, guest, contact) in pearls {
             if owner == Some(Who::Player) {
-                self.pearl_owner_in_gateway(lp, guest, pos);
+                self.pearl_owner_in_gateway(lp, guest, contact.gateway);
             }
-            inside.push((id, pos));
+            inside.push((id, contact));
         }
-        for (id, pos) in inside {
+        for (id, contact) in inside {
             // One entity at a time: the gateway cools down for 40 ticks.
-            if !self.gateway_enter(lp, [pos.x, pos.y, pos.z]) {
+            if !self.gateway_enter(lp, contact) {
                 continue;
             }
             // An entity that just came through any portal stays out of this one.
@@ -1046,7 +1045,7 @@ impl crate::game::ServerGame<'_> {
                 .gateways
                 .entry(id)
                 .or_default()
-                .enter_with_delay(pos, delay);
+                .enter_with_delay(contact.gateway, delay);
         }
         // ThrowableProjectile applies the gateway's block effect before Entity.tick.
         self.handle_end_gateway_portals_phase(lp, true);
@@ -1199,10 +1198,11 @@ impl crate::game::ServerGame<'_> {
         id: u32,
         gateway: BlockPos,
     ) {
-        if live_entity(lp, id).is_none() {
+        let at = [gateway.x, gateway.y, gateway.z];
+        if live_entity(lp, id).is_none() || !gateway_stands(lp, at) {
             return;
         }
-        let (job, target) = self.gateway_job(lp, [gateway.x, gateway.y, gateway.z]);
+        let (job, target) = self.gateway_job(lp, at);
         let arrival = GatewayArrival {
             traveller: id,
             job,
@@ -1480,6 +1480,51 @@ pub(in crate::game) mod tests {
                 assert_eq!(pearl.portal_cooldown(&game.at_ref(lp)), Some(300));
                 assert!(!pearl.set_portal_cooldown(&mut game.at(lp), 40));
                 assert_eq!(pearl.portal_cooldown(&game.at_ref(lp)), Some(300));
+            });
+        });
+    }
+
+    /// `triggerCooldown` queues a block event that sets the 40 ticks again
+    /// before the next tick's entities: the gateway opens 41 ticks after an
+    /// entry, or 40 when the walk went on to another block and took the event
+    /// with it.
+    #[test]
+    #[ignore = "daily"]
+    fn a_gateway_opens_again_41_ticks_after_an_entry() {
+        use crate::game::native_entity_refs::tests::with_resident_game;
+
+        with_resident_game(|game| {
+            game.with_turn(|game, lp| {
+                let gateway = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:end_gateway")
+                    .unwrap();
+                let at = (4, 64, 4);
+                lp.common.lv.world.set(at.0, at.1, at.2, gateway).unwrap();
+                lp.common
+                    .lv
+                    .world
+                    .block_entities
+                    .insert(at, BlockEntity::EndGateway(EndGateway::default()));
+                let pos = [at.0, at.1, at.2];
+                let gateway = BlockPos::new(at.0, at.1, at.2);
+                for (event, closed) in [(gateway, 41), (gateway.offset(1, 0, 1), 40)] {
+                    assert!(game.gateway_enter(lp, GatewayContact { gateway, event }));
+                    game.tick_end_gateway(lp, at);
+                    let mut ticks = 1;
+                    loop {
+                        // ServerLevel.tick: runBlockEvents, the entities, the block entities.
+                        game.tick_block_events(lp).unwrap();
+                        if game.gateway_available(lp, pos) {
+                            break;
+                        }
+                        game.tick_end_gateway(lp, at);
+                        ticks += 1;
+                    }
+                    assert_eq!(ticks, closed);
+                }
             });
         });
     }

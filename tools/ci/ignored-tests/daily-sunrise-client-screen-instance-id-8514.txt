@@ -1,0 +1,2 @@
+# Per-screen instance identity (#8514): the game test opens real screens in a window.
+sunrise-client cut_layout::game::client_side::native_hooks_client::base::screen_widgets_tests::current_screen_instance_mints_stable_across_resize_and_distinct_on_reopen lib daily child-process

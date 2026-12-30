@@ -361,6 +361,18 @@ impl crate::game::ClientGame<'_> {
         .iter()
         .any(|k| self.movement_key_held(*k))
     }
+    fn show_hand_snapshot(&mut self, hand: usize, next: &(usize, Option<ItemStack>)) {
+        self.client.visible_hands[hand] = next.clone();
+        if hand == 0 {
+            self.client.visible_main_hand_slot_generation = self
+                .client
+                .hotbar_slot_generations
+                .get(next.0)
+                .copied()
+                .unwrap_or_default();
+        }
+    }
+
     /// `LocalPlayer.tick`: the swing (`LivingEntity.baseTick`), the attack
     /// strength and item swap tickers (`Player.tick`), then
     /// `FirstPersonHandsAndItems.tick`.
@@ -396,7 +408,7 @@ impl crate::game::ClientGame<'_> {
             let replaced = self.client.hands_replaced[h];
             let same = shows_held_stack(&self.client.visible_hands[h], &next[h], replaced);
             if same {
-                self.client.visible_hands[h] = next[h].clone();
+                self.show_hand_snapshot(h, &next[h]);
                 self.client.hands_replaced[h] = false;
             }
             vanilla_same[h] = same;
@@ -412,7 +424,7 @@ impl crate::game::ClientGame<'_> {
                     self.reequip_part(lp, h, &next[h], &mut reequip);
                 }
                 if !reequip && !vanilla_same[h] {
-                    self.client.visible_hands[h] = next[h].clone();
+                    self.show_hand_snapshot(h, &next[h]);
                     self.client.hands_replaced[h] = false;
                 }
                 changed[h] = reequip;
@@ -426,7 +438,7 @@ impl crate::game::ClientGame<'_> {
         );
         for h in 0..2 {
             if replace[h] {
-                self.client.visible_hands[h] = next[h].clone();
+                self.show_hand_snapshot(h, &next[h]);
                 self.client.hands_replaced[h] = false;
             }
         }
@@ -661,11 +673,19 @@ impl crate::game::ClientGame<'_> {
             using,
         )
     }
-    /// The visible main- and off-hand items.
-    pub(in crate::game::client_side) fn visible_hand_items(&self) -> [Option<ItemStack>; 2] {
+    /// The visible main- and off-hand slot provenance and items.
+    pub(in crate::game::client_side) fn visible_hand_items(
+        &self,
+    ) -> [(usize, Option<ItemStack>); 2] {
         [
-            self.client.visible_hands[0].1.clone(),
-            self.client.visible_hands[1].1.clone(),
+            (
+                self.client.visible_hands[0].0,
+                self.client.visible_hands[0].1.clone(),
+            ),
+            (
+                self.client.visible_hands[1].0,
+                self.client.visible_hands[1].1.clone(),
+            ),
         ]
     }
 }

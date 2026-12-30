@@ -292,7 +292,7 @@ impl ServerGame<'_> {
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         item: &mut ItemStack,
-        map: &sunrise_sim::merchant::ExplorationMap,
+        map: &mod_api::ExplorationMap,
         origin: [f64; 3],
     ) -> bool {
         let names = self.structure_tag(&map.destination);

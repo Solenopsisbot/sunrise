@@ -55,7 +55,8 @@ fn entity(uuid: [i32; 4], position: Vec3) -> EntityBase {
 
 /// Loads `tag` as an armor stand and saves it back over itself.
 fn stand_round_trip(tag: &Tag) -> Tag {
-    let (a, at, motion, [yaw, pitch], fall_distance) = armor_stand_from_nbt(tag).unwrap();
+    let (a, at, motion, [yaw, pitch], fall_distance) =
+        armor_stand_from_nbt(tag, &Default::default()).unwrap();
     let mut base = entity(UUID, at);
     (base.velocity, base.yaw, base.pitch, base.fall_distance) = (motion, yaw, pitch, fall_distance);
     armor_stand_to_nbt(&a, &base, Some(tag), &Default::default())
@@ -117,7 +118,7 @@ fn a_saved_armor_stand_keeps_its_body_and_saddle() {
     let fixture = read_named(&file, Limits::default()).unwrap().0.tag;
     let equipment = fixture.get("equipment").unwrap();
     assert!(equipment.get("body").is_some() && equipment.get("saddle").is_some());
-    let (stand, ..) = armor_stand_from_nbt(&fixture).unwrap();
+    let (stand, ..) = armor_stand_from_nbt(&fixture, &Default::default()).unwrap();
     assert!(stand.equipment[sunrise_items::equipment::BODY].is_some());
     assert!(stand.equipment[sunrise_items::equipment::SADDLE].is_some());
     assert_eq!(stand_round_trip(&fixture), fixture);

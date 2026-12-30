@@ -158,6 +158,8 @@ pub struct ChunkMap {
     recent_deltas: VecDeque<(u64, ChunkMembershipDelta)>,
     /// The resident chunks generation has not placed its animals in yet.
     fresh: FxHashSet<Key>, // LOOKUP
+    /// The resident chunks whose generation left postprocessing marks.
+    marked: FxHashSet<Key>, // LOOKUP
     attachment_observer: Option<Arc<dyn AttachmentObserver>>,
     group_residency: Option<GroupResidency>,
     /// For each column, how many of the 3×3 columns around it (itself
@@ -198,6 +200,7 @@ impl Default for ChunkMap {
             min_valid_revision: revision,
             recent_deltas: VecDeque::new(),
             fresh: FxHashSet::default(),
+            marked: FxHashSet::default(),
             attachment_observer: None,
             group_residency: None,
             near: FxHashMap::default(),
@@ -583,6 +586,11 @@ impl ChunkMap {
         } else {
             self.fresh.remove(&key);
         }
+        if chunk.postprocess.is_empty() {
+            self.marked.remove(&key);
+        } else {
+            self.marked.insert(key);
+        }
         let groups = chunk.connection_groups.len();
         let previous = self.columns.insert(key, chunk);
         if let Some(residency) = &mut self.group_residency {
@@ -636,6 +644,7 @@ impl ChunkMap {
     }
     pub fn remove(&mut self, key: &Key) -> Option<Arc<Chunk>> {
         self.fresh.remove(key);
+        self.marked.remove(key);
         let previous = if let Some(chunk) = self.columns.remove(key) {
             self.remove_visible(*key);
             self.recheck_send_ready(*key);
@@ -675,6 +684,7 @@ impl ChunkMap {
             }
             self.ordered.clear();
             self.fresh.clear();
+            self.marked.clear();
             self.near.clear();
             self.not_surrounded.clear();
             if let Some(send) = &mut self.send_ready {
@@ -757,14 +767,35 @@ impl ChunkMap {
     /// The fresh keys in the chunk map's own iteration order, so the spawns
     /// they drive run in the order a scan of the columns gave.
     pub fn fresh_keys_ordered(&self) -> Vec<Key> {
-        if self.fresh.is_empty() {
-            Vec::new()
-        } else if self.fresh.len() == 1 {
-            self.fresh.iter().copied().collect() // ORDER-FREE: one element
+        self.in_column_order(&self.fresh)
+    }
+    /// The columns ready for `LevelChunk.postProcessGeneration` (marked, lit and surrounded), in
+    /// the chunk map's own iteration order.
+    pub fn marked_keys_ordered(&self) -> Vec<Key> {
+        let ready = self
+            .marked
+            .iter() // ORDER-FREE: gathered into a set
+            .filter(|&&key| self.is_ticking_ready(key))
+            .copied()
+            .collect();
+        self.in_column_order(&ready)
+    }
+    /// Takes the postprocessing marks of the column at `key`.
+    pub fn take_marks(&mut self, key: &Key) -> Vec<[i32; 3]> {
+        if !self.marked.remove(key) {
+            return Vec::new();
+        }
+        self.get_mut(key).map_or_else(Vec::new, |chunk| {
+            std::mem::take(&mut Arc::make_mut(chunk).postprocess)
+        })
+    }
+    fn in_column_order(&self, keys: &FxHashSet<Key>) -> Vec<Key> {
+        if keys.len() < 2 {
+            keys.iter().copied().collect() // ORDER-FREE: at most one element
         } else {
             self.columns
                 .keys()
-                .filter(|k| self.fresh.contains(k))
+                .filter(|k| keys.contains(k))
                 .copied()
                 .collect()
         }
@@ -1288,6 +1319,35 @@ mod tests {
 
         map.remove(&(3, 4));
         assert!(!map.has_fresh());
+    }
+
+    #[test]
+    fn marked_columns_wait_for_light_and_neighbours_and_hand_out_their_marks_once() {
+        let mut map = ChunkMap::default();
+        let marks = vec![[3, 40, 5]];
+        let mut chunk = Chunk::empty(0, 0);
+        chunk.postprocess = marks.clone();
+        chunk.lit = true;
+        map.insert((0, 0), Arc::new(chunk));
+        for x in -1..=1 {
+            for z in -1..=1 {
+                if (x, z) != (0, 0) {
+                    assert!(
+                        map.marked_keys_ordered().is_empty(),
+                        "a neighbour is missing"
+                    );
+                    map.insert((x, z), Arc::new(Chunk::empty(x, z)));
+                }
+            }
+        }
+        Arc::make_mut(map.get_mut(&(0, 0)).unwrap()).lit = false;
+        assert!(map.marked_keys_ordered().is_empty(), "not lit yet");
+        Arc::make_mut(map.get_mut(&(0, 0)).unwrap()).lit = true;
+        assert_eq!(map.marked_keys_ordered(), [(0, 0)]);
+        assert_eq!(map.take_marks(&(0, 0)), marks);
+        assert!(map.marked_keys_ordered().is_empty());
+        assert!(map.take_marks(&(0, 0)).is_empty());
+        assert!(map.get(&(0, 0)).unwrap().postprocess.is_empty());
     }
 
     #[test]

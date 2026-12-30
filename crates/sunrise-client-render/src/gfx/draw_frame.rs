@@ -1109,9 +1109,9 @@ impl Renderer {
             core.prepare(
                 &mut self.uploads,
                 &mut encoder,
-                sky.as_deref(),
-                dark.as_deref(),
-                stars.as_deref(),
+                sky.as_ref().map(|data| data.as_slice()),
+                dark.as_ref().map(|data| data.as_slice()),
+                stars.as_ref().map(|data| data.as_slice()),
             );
         }
         let view_target = target_texture.create_view(&wgpu::TextureViewDescriptor {

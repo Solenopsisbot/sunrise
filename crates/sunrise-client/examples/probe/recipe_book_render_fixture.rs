@@ -64,13 +64,10 @@ pub fn main() -> sunrise_client::Result<()> {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|t| {
-                let (a, b) = tab_list[t["tab"].as_u64().unwrap_or(0) as usize].icons();
-                TabView {
-                    icons: (a.to_owned(), b.map(str::to_owned)),
-                    selected: t["selected"].as_bool().unwrap_or(false),
-                    anim: t["anim"].as_f64().unwrap_or(0.0) as f32,
-                }
+            .map(|t| TabView {
+                icons: tab_list[t["tab"].as_u64().unwrap_or(0) as usize].icons(),
+                selected: t["selected"].as_bool().unwrap_or(false),
+                anim: t["anim"].as_f64().unwrap_or(0.0) as f32,
             })
             .collect();
         let s = &case["search"];

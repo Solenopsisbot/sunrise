@@ -72,6 +72,28 @@ impl Behaviours {
     pub(crate) fn instance_of(&self, state: BlockStateId, class: Class) -> bool {
         self.data(state).is(class)
     }
+    /// Whether [`Self::entity_inside`] looks for entities at a block of `state`: a sensing block nothing presses yet.
+    pub fn awaits_entities(&self, state: BlockStateId) -> bool {
+        let data = self.data(state);
+        if data.is(Class::BasePressurePlate) {
+            return self.plate_signal_for_state(state) == 0;
+        }
+        // ButtonBlock.entityInside: only a wooden button reacts, to an arrow.
+        let senses = data.is(Class::DetectorRail)
+            || data.is(Class::TripWire)
+            || data.is(Class::Button) && data.set_type.as_ref().is_some_and(|s| s.arrows);
+        senses && !self.table.bool(state, self.props.powered)
+    }
+    /// `BasePressurePlateBlock.getSignalForState`.
+    pub(crate) fn plate_signal_for_state(&self, state: BlockStateId) -> i32 {
+        if self.instance_of(state, Class::WeightedPressurePlate) {
+            self.table.int(state, self.props.power)
+        } else if self.table.bool(state, self.props.powered) {
+            15
+        } else {
+            0
+        }
+    }
     pub(crate) fn implements(&self, state: BlockStateId, interface: Interface) -> bool {
         self.data(state).implements(interface)
     }

@@ -320,20 +320,37 @@ pub(super) fn add(
     }
 }
 
-/// `quad` as four section vertices in its pass, drawn with atlas `layer`.
-fn emit(mesher: &Mesher<'_>, quad: &SectionQuad, layer: u16, out: &mut SectionMesh) {
+/// Encodes `quad`'s four vertices with atlas `layer`.
+///
+/// Solid terrain vertices encode HDR emission in the low nibble of alpha (`0xF` = none) and
+/// fluid-face flags in the high nibble (`0xF` = non-fluid), so solid mod quads force alpha to
+/// `0xFF`. Translucent mod quads keep `quad.color`'s alpha and set [`super::VERTEX_ALPHA_LAYER`]
+/// on `layer` so `terrain.wgsl` multiplies the sprite's opacity by it.
+pub(crate) fn pack_vertices(quad: &SectionQuad, layer: u16) -> [TerrainVertex; 4] {
     let [a, r, g, b] = quad.color.to_be_bytes().map(u32::from);
-    let color = r | g << 8 | b << 16 | a << 24;
+    let alpha = if quad.translucent { a } else { 0xFF };
+    let color = r | g << 8 | b << 16 | alpha << 24;
     let [sky, block] = quad.light.map(|l| u16::from(l.min(15)) * 16);
     let light = sky | block << 8;
-    let vertices = std::array::from_fn(|i| {
-        TerrainVertex::new(quad.positions[i], quad.uvs[i], 0, color, light)
-    });
+    let packed_layer = if quad.translucent {
+        layer | super::VERTEX_ALPHA_LAYER
+    } else {
+        layer
+    };
+    std::array::from_fn(|i| {
+        TerrainVertex::new(quad.positions[i], quad.uvs[i], packed_layer, color, light)
+    })
+}
+
+/// `quad` as four section vertices in its pass, drawn with atlas `layer`.
+fn emit(mesher: &Mesher<'_>, quad: &SectionQuad, layer: u16, out: &mut SectionMesh) {
+    let vertices = pack_vertices(quad, layer);
     let tile = TileLayer::Layer {
         layer,
         translucent: quad.translucent,
         opaque: false,
     };
+    let start = out.translucent.len();
     mesher.quad_as(
         out,
         false,
@@ -342,6 +359,11 @@ fn emit(mesher: &Mesher<'_>, quad: &SectionQuad, layer: u16, out: &mut SectionMe
         false,
         Some(quad.color & 0xFF_FFFF),
     );
+    if quad.translucent {
+        for v in &mut out.translucent[start..] {
+            v.layer |= super::VERTEX_ALPHA_LAYER;
+        }
+    }
 }
 
 #[cfg(test)]

@@ -7,9 +7,12 @@
 pub use sunrise_game_data::suggestion::{Range, Suggestion};
 pub mod args;
 pub mod block;
+pub mod block_fields;
 pub mod codec;
 pub mod component;
+mod component_parts;
 pub mod item;
+pub mod item_tests;
 pub mod network;
 pub mod packrat;
 pub mod selector;

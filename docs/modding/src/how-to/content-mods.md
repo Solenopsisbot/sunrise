@@ -764,7 +764,8 @@ published shape, is read without a call. It reverses the rule above for those bl
 
 `event.query` is a `CollisionQuery`, vanilla's `EntityCollisionContext` as it was when the query
 was made: `entity()` (the entity's id, `None` for the empty, position and cache contexts),
-`kind()`, `is_descending()`, `is_placement()`, `always_collide_with_fluid()`,
+`kind()` (an item, a projectile, a player, another living entity or anything else),
+`is_descending()`, `is_placement()`, `always_collide_with_fluid()`,
 `is_above(shape, pos, default)`, `is_holding_item(item)` and `can_stand_on_fluid(above, fluid)`;
 and `dimension()`, the dimension id of the level the query is in (the `level` vanilla's
 `getCollisionShape` gets), `None` only for a query a mod built by hand.
@@ -780,9 +781,9 @@ and `dimension()`, the dimension id of the level the query is in (the `level` va
 - **Every query.** A part is asked for every query that meets an opted-in state, as vanilla asks
   `getCollisionShape` for every block of every sweep. A step-up retry or a second sweep asks
   again, and a change to the mod's own state inside a tick is seen by the next query.
-- **Not the selection shape.** The outline a player targets is the declared shape or the one the
-  block entity publishes; this part is never asked for it, so a block can be solid and
-  unselectable, or passable and selectable.
+- **Separate collision and selection shapes.** `collision_shape` is never asked for the selection
+  outline, the interaction shape or the camera clip; `outline_shape` (below) answers selection
+  outlines independently, so a block can be solid and unselectable, or passable and selectable.
 - **No re-entry.** The query holds the entity's state from before the move, and a collision query
   made inside the callback gets the empty-context answer, never a nested call.
 - **No `Host`.** A move holds the level's collision data and cannot lend a `Host`, as for
@@ -803,6 +804,33 @@ and `dimension()`, the dimension id of the level the query is in (the `level` va
   returns an error to its caller without changing the answer.
 - **Cost.** Nothing for a block without such a part. An opted-in block costs one call per
   query that meets it.
+
+A block part can likewise answer a per-query selection outline shape, as vanilla's
+`BlockBehaviour.getShape(state, level, pos, context)` does: `BlockPart::outline_shape(level,
+event)` takes a scoped read-only `LevelSide` host for the queried level (`LevelSide::Server` or
+`LevelSide::Client`), the same `CollisionQuery` (carrying `entity()`, `kind()`,
+`is_holding_item(item)`, `is_descending()`, `is_above(...)`, `can_stand_on_fluid(...)`, and
+`dimension()`), and `shape: &mut Option<VoxelShape>`.
+
+- **Ordering and fallback.** `*event.shape = Some(shape)` replaces the block's selection outline
+  for this query; `None` keeps the block-entity-published, class-keyed (`outline_context_shapes`)
+  or declared outline.
+- **Scoped read host.** `level` reads live block states, fluids, light, tags, and resident block
+  entities on the side making the query without loading chunks. Keep the answer pure and consistent
+  between client and server.
+- **Who asks.** Selection ray traces on both client and server (`clip_ray`, client view raycast),
+  the drawn block highlight outline, `LevelRef::clip` with `ClipBlock::Outline`, and
+  `LevelRef::visit_block_shape` with `BlockShapeKind::Outline` (empty context). Cancelling the
+  highlight draw stays on `block_highlight`; `outline_shape` answers what is targeted and outlined,
+  not the draw pass.
+- **Unchanged channels.** Interaction shapes (`interaction_shapes`) and camera-clip / visual shapes
+  (`ClipBlock::Visual`, `BlockShapeKind::Visual`) keep their existing rules and never ask
+  `outline_shape`. Entity collision sweeps never ask `outline_shape` (those ask `collision_shape`).
+- **No re-entry and faults.** An outline query made inside the callback gets the empty-context
+  answer, never a nested call. A Part that panics loses only that invocation's answer without being
+  disabled; earlier answers stand and later Parts still run.
+- **Cost.** Nothing for a block without a subscribing part. An opted-in block costs one call per
+  selection or outline query, never per entity movement sweep.
 
 #### Items
 
@@ -951,12 +979,29 @@ doesn't have are left out):
 ```
 
 They come after vanilla's tabs, ten to a page; the
-buttons above the inventory turn the pages. The title is a lang key or English
+arrows in the window's top right corner and Page Up and Page Down turn the pages. A resource
+pack with Fabric API's `fabric:textures/gui/creative_buttons.png` redraws the arrows. The title is a lang key or English
 text: `"title": "itemGroup.ruby"` uses that key from the mod's lang files, and a
 lang file's `itemGroup.<mod id>.<file name>` (`creative_tab/gems.json` →
 `itemGroup.ruby.gems`) translates any title. As in Java, the search tab holds only what
 the other tabs hold, so a mod item on no tab (none lists it and no listener adds it) is
 not in it.
+
+A code mod can declare a tab of its own with `Registrar::declare_creative_tab`.
+Only both-side packages may declare one, so the client and server catalogs agree.
+The tab joins the catalog at load; fill it from `build_creative_mode_tab_contents`
+like any vanilla tab. Ordering is relative (`TabOrder::After` / `Before` an
+anchor tab id). An empty declared tab is hidden, like any empty
+vanilla category tab.
+
+```rust,ignore
+registrar.declare_creative_tab(CreativeTab::new(
+    "example:cedar_works",
+    "Cedar Works",
+    "example:cedar_log",
+    TabOrder::After("minecraft:building_blocks".into()),
+))?;
+```
 
 A file only makes new tabs. To edit a registered tab's contents, listen to
 `build_creative_mode_tab_contents` (NeoForge's `BuildCreativeModeTabContentsEvent`). It fires for every tab on the
@@ -1037,6 +1082,32 @@ amplifier changes and removed with the effect, however it ends (expiry, milk, `/
 no such attribute gets none. The modifiers are saved and synced as the entity's others are, and a potion's "When
 Applied:" lines list them, for the potion's own effects and its `custom_effects`.
 
+A code mod declares the same effect in `Hooks::register` with
+`registrar.declare_mob_effect("glow", MobEffectDefinition::new(EffectCategory::Beneficial, 0x94A061))`,
+which returns the `EffectKey` for `mob_effect_part`. `with_sort_order` and
+`with_attribute_modifier(MobEffectAttributeModifier::new(...))` set the optional fields. The same
+refusals apply: a duplicate (including one already in content JSON), a `minecraft:` id, and a wrong
+side. Only `side = "both"` packages may declare. Instant effects are not declarable yet.
+
+```rust,ignore
+fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+    let glow = r
+        .declare_mob_effect(
+            "glow",
+            MobEffectDefinition::new(EffectCategory::Beneficial, 0x94A061)
+                .with_sort_order(10)
+                .with_attribute_modifier(MobEffectAttributeModifier::new(
+                    "minecraft:movement_speed",
+                    "ruby:effect/glow_speed",
+                    0.2,
+                    AttributeOperation::AddMultipliedTotal,
+                )),
+        )
+        .unwrap();
+    let _ = r.mob_effect_part(&glow, Glow);
+}
+```
+
 It is the effect `<id>:<name>`: `/effect give @s ruby:glow 30` gives it, saves and mobs keep it, and it reaches LAN and
 dedicated server players who run the same mods (its network id follows vanilla's). Its name is the translation
 `effect.<id>.<name>` from the mod's `assets/<id>/lang/`, its icon `assets/<id>/textures/mob_effect/<name>.png` (18x18,
@@ -1051,7 +1122,8 @@ returns `None` before the effect registry is complete; it never guesses a catego
 #### Entity types
 
 A mod entity type is declared in `data/<id>/sunrise/entity_type/<name>.json`. It copies a vanilla type:
-`minecraft:snowball`, a thrown item projectile, `minecraft:arrow`, an arrow (below), or a living mob (below). A thrown
+`minecraft:snowball`, a thrown item projectile, `minecraft:arrow`, an arrow (below), `minecraft:hopper_minecart`, a
+minecart (below), or a living mob (below). A thrown
 type's `item` is one of the mod's own items (one type per item), and `damage` (0 by default) is what a hit deals to
 anything it hits, as `thrown` damage from the thrower (the snowball's 3 to blazes is not copied):
 
@@ -1119,6 +1191,41 @@ damage, explosions, particles, summons, functions, item damage) is refused befor
 Owner launch also refuses unsupported requirement contexts (including entity flags),
 and invalid clamped level-value ranges before insertion. Supported requirements
 are entity type predicates, random chance, and their boolean combinations.
+
+A minecart type copies vanilla's hopper minecart: it rolls, holds five slots, pulls from above, picks up items and is
+switched by an activator rail as `MinecartHopper` does. `item` is what it drops when destroyed (`getDropItem`), under
+the cart's custom name:
+
+```json
+{
+  "template": "minecraft:hopper_minecart",
+  "item": "ruby:sorter_cart",
+  "pick_item": "ruby:sorter_cart",
+  "dispensable": true,
+  "display_block": "ruby:sorter",
+  "display_offset": 6,
+  "title": "container.ruby.sorter"
+}
+```
+
+| Key | What it does | When omitted |
+| --- | --- | --- |
+| `pick_item` | What a middle click on the cart gives (`getPickResult`). | `minecraft:hopper_minecart`, as for a subclass that overrides only `getDropItem` |
+| `placement` | How using `item` on a rail places the cart: `vanilla` as `MinecartItem` does, with the stack's custom name and entity data; `bare` without them; `none` not at all, for an item your code places. | `vanilla` |
+| `dispensable` | Whether a dispenser puts the cart on a rail in front of it. | `false`: the item is thrown out as an item, since vanilla registers `MinecartDispenseItemBehavior` for its own six carts only |
+| `display_block` | The block whose default state the cart carries (`getDefaultDisplayBlockState`). | the template's hopper |
+| `display_block_fixed` | `true` always shows `display_block`, as a class overriding `getDisplayBlockState` does: a `DisplayState` in the cart's data is saved but not shown. | `false` |
+| `display_offset` | The block's height in the cart, in sixteenths of a block (`getDefaultDisplayOffset`). | the template's 1 |
+| `title` | A translation key for the menu's title, whatever the cart is named. | the cart's own title |
+| `menu` | The menu the cart opens: `minecraft:hopper`, or one of the mod's own [menus](client/screens.md) with exactly five plain container slots and no `data_slots`, `crafting` or other link to a block. | `minecraft:hopper` |
+
+While `item` places the cart or a dispenser does, it must be one of the mod's own items, and one type per item. With
+`placement` `none` and no `dispensable` it is only the drop, and may be any item. The thrown, arrow and living types'
+own keys are refused on a minecart, and the keys in the table on any other type.
+
+The cart is saved with its chunk under its own id, `/summon <id>:<name>` makes one, `@e[type=<id>:<name>]` finds it and
+`/data` reads and writes it as a hopper minecart. It has the hopper minecart's row in `entity-types.json` and its model
+and texture. A code mod reaches it as it reaches vanilla's carts, through `MinecartRef` and entity attachments.
 
 A living type may set optional `shadow_radius` and `shadow_strength` next to `template`:
 `{ "template": "minecraft:zombie", "shadow_radius": 0.2, "shadow_strength": 0.6 }`.
@@ -1289,6 +1396,47 @@ a range that leaves the default out refuses the load, naming the mod. A client n
 check it already passes at join: a client without the mod cannot join. A save keeps a base past vanilla's bound while
 the mod is there; once it is gone, the load clamps the base into the bounds and logs it, once per attribute in each
 world load.
+
+#### Custom sound events
+
+A code mod can declare a sound event of its own with
+`Registrar::declare_sound_event(id, category, range)` during `Hooks::register`, before worlds open.
+A bare `path` uses the mod's namespace (`chime` of `demo` is `demo:chime`), while an explicit valid
+`namespace:path` keeps its namespace. `category` is a `SoundSource` mixer group. `range` is
+`SoundEventRange::Variable` (vanilla `createVariableRangeEvent`, range `16 * max(volume, 1)`) or
+`SoundEventRange::Fixed(distance)` (vanilla `createFixedRangeEvent`). The call returns a
+`SoundEventHandle` that is stable for the process lifetime; pass `handle.key()` wherever a
+`SoundEventKey` is already accepted, for example a `BlockSoundType` slot.
+
+```rust,ignore
+fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+    let chime = r
+        .declare_sound_event("chime", SoundSource::Blocks, SoundEventRange::Variable)
+        .unwrap();
+    // Keep `chime` in mod state; later hooks use chime.key().
+    let _ = chime.key();
+}
+```
+
+Only both-side packages may declare sound events. A malformed id, a `minecraft` namespace id, a
+duplicate (the first declaration stands; the refusal names both mods), or a fixed range that is
+not finite and greater than zero refuses with `DeclarationError`, naming the mod, the id, and the
+reason.
+
+The declared id is appended to the `minecraft:sound_event` protocol registry after every vanilla
+entry, in registration order. The server and a client running the same mods share that order, so
+sound packets carry the registered numeric id. The content identity check refuses a client that
+lacks the declaring mod, including a vanilla client joining a server whose mods declare sound
+events. There is no unregister.
+
+`SoundEventRange::Fixed` is the hearing range of sounds the server plays through that event,
+regardless of volume. `/playsound` ignores it and always uses the variable formula, and the client
+attenuates every event by its `sounds.json` `attenuation_distance`, as vanilla does.
+Provide the event in `assets/<namespace>/sounds.json` if the client should play it: declaration
+does not change `sounds.json` resolution, and a missing entry still plays nothing.
+
+The declared `SoundSource` is the event's mixer group on the handle. Play calls that already pass
+a source keep that caller-chosen source, as vanilla does.
 
 #### Custom static registries
 
@@ -1509,6 +1657,21 @@ Empty keeps the top-level `Items`. The nested compounds keep their other fields.
 is written as `Items: []` at the path, unless loot is pending or a non-compound field blocks the path.
 Ctrl + Pick Block leaves the empty list out of the item's data.
 
+Two flags, both `false` by default, say how the block entity differs from a Java
+`BaseContainerBlockEntity`:
+
+- `silent_set_item`: its `setItem` leaves out `setChanged()`, as a hopper's does. `/item` and
+  `/loot replace` then write a slot without updating comparators or marking the chunk unsaved. An
+  open menu still shows the write.
+- `handler_only`: it is no Java `Container`; the slots only back its menu, `ITEMS` and `STORAGE`.
+  `/item`, `/loot` and `execute if items` answer that the block is not a container, and breaking the
+  block drops nothing: drop the contents from `pre_remove_side_effects`. It has no loot table: a
+  `LootTable` field in its data is the mod's own.
+
+```rust,ignore
+ModContainer { slots: 5, ..Default::default() }.with_handler_only(true)
+```
+
 Registration refuses an empty key, more than 8 keys, a first key the engine owns (`id`, `x`, `y`,
 `z`, `components`, `keepPacked`, `lock`, `CustomName`, `LootTable`, `LootTableSeed`,
 `sunrise:published_shapes`, `sunrise:attachments`, `sunrise:stack_limit`) and a path nested under
@@ -1527,9 +1690,10 @@ block's declared container shape.
 For state-dependent admission, implement `BlockEntityPart::can_place_item`
 (vanilla's `Container.canPlaceItem`). Its `CanPlaceItemEvent` gives the server part the block
 entity's own `pos` and current block `state`, its saved data and slots, the queried slot index,
-and the offered stack. Parts shared by several blocks can branch on `state.block()`. To filter
-by a property without a Host in this query, resolve matching `BlockState` values in a hook with
-block metadata and keep them for comparison here. Returning
+the offered stack and the `face` it comes in through (`None` for an insert with no direction).
+Parts shared by several blocks can branch on `state.block()`. To filter by a property without
+a Host in this query, resolve matching `BlockState` values in a hook with block metadata and
+keep them for comparison here. Returning
 `Some(true)` or `Some(false)` replaces the declared rule for that slot; `None` keeps it. Face
 and input-slot rules and stack limits still apply. Hoppers and hopper minecarts, droppers,
 default `ITEMS` and `STORAGE` insertion, and nonempty offers from `/loot insert` and
@@ -1587,8 +1751,8 @@ only what equips there and one at a time, armour with Curse of Binding stays on 
 plays the equip sound. A shift-click from the inventory tries the container first, then puts an equippable
 stack on, as `InventoryMenu` does: to its empty armour slot, else to an empty off hand; one from the armour or
 off hand goes to the inventory. The screen places them with `armor_x`/`armor_y` and `offhand_x`/`offhand_y`
-([screens](client/screens.md)). Only a block's menu shows them: `player.open_mod_menu` refuses such a type
-with `PlayerEquipmentWithoutBlock`.
+([screens](client/screens.md)). They show on a block's menu and on `player.open_mod_menu`'s blockless
+open alike; a blockless menu moves nothing until its slots are backed, as its other slots do.
 
 ```json
 { "slots": 4, "player_equipment": true }

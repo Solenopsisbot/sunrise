@@ -1036,12 +1036,13 @@ fn a_method_below_the_game_crate_is_named_by_its_types_module() {
     .expect("refused");
     assert_eq!(code, "E_MIXIN_TARGET_MISSING");
     assert!(why.contains(&format!("`{named}`")), "{why}");
-    let copy = crate::patch::generate_for_main_sdk(
+    let copy = crate::patch::generate_for_sdk(
         root.path(),
         "fixture",
         &[named.into()],
         &Default::default(),
         &index,
+        true,
     )
     .unwrap();
     assert_eq!(copy.patched.len(), 1);

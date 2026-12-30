@@ -18,6 +18,8 @@ use syn::visit::Visit;
 use syn::{ImplItem, Item};
 
 mod reexports;
+#[cfg(test)]
+mod sdk_tests;
 use reexports::Narrowing;
 
 /// One target function, copied.
@@ -279,13 +281,6 @@ impl Source {
             hashes,
             stale: None,
         })
-    }
-
-    fn extras_owner<'a>(&self, path: &'a str) -> &'a str {
-        let owner = path.split("::").next().expect("a crate");
-        self.layout
-            .domain(owner)
-            .map_or(self.layout.runtime.key, |domain| domain.key)
     }
 
     /// The source layout (`legacy` or `split`).
@@ -1132,22 +1127,23 @@ pub fn generate(
     generate_with_layout(root, layout, krate, targets, extras, index)
 }
 
-/// Copy patches from a main-layout archive selected by its verified SDK identity.
-pub fn generate_for_main_sdk(
+/// Copy SDK patches using the source layout marker. Legacy SDK identities may omit it.
+pub fn generate_for_sdk(
     root: &Path,
     krate: &str,
     targets: &[String],
     extras: &Extras,
     index: &crate::functions::FunctionIndex,
+    allow_legacy_layout: bool,
 ) -> Result<PatchCrate, Vec<Refusal>> {
-    generate_with_layout(
-        root,
-        crate::source::LEGACY_LAYOUT,
-        krate,
-        targets,
-        extras,
-        index,
-    )
+    let layout = SourceLayout::read_for_sdk(root, allow_legacy_layout).map_err(|why| {
+        vec![Refusal {
+            target: root.display().to_string(),
+            code: "E_MIXIN_SOURCE",
+            why,
+        }]
+    })?;
+    generate_with_layout(root, layout, krate, targets, extras, index)
 }
 
 pub(crate) fn generate_with_layout(
@@ -1163,13 +1159,21 @@ pub(crate) fn generate_with_layout(
         code,
         why,
     };
+    // A failure of the whole source refuses every target, or the source itself when a mod only
+    // adds modules or bridges: an error always says why.
+    let refuse_source = |why: String| -> Vec<Refusal> {
+        if targets.is_empty() {
+            return vec![refuse(&root.display().to_string(), "E_MIXIN_SOURCE", why)];
+        }
+        targets
+            .iter()
+            .map(|target| refuse(target, "E_MIXIN_SOURCE", why.clone()))
+            .collect()
+    };
     let mut source = match Source::indexed(root, layout, index, extras.lower_crate_cfg.as_ref()) {
         Ok(source) => source,
         Err(why) => {
-            return Err(targets
-                .iter()
-                .map(|t| refuse(t, "E_MIXIN_SOURCE", why.clone()))
-                .collect());
+            return Err(refuse_source(why));
         }
     };
     let mut refusals = Vec::new();
@@ -1421,10 +1425,10 @@ pub(crate) fn generate_with_layout(
     for module in &extras.modules {
         match support_module(&source, module) {
             Ok((path, tokens)) => {
-                let mut node = trees
-                    .entry(source.extras_owner(&path).to_owned())
-                    .or_default();
-                for segment in path.split("::").skip(1) {
+                let mut segments = path.split("::");
+                let owner = segments.next().expect("a crate");
+                let mut node = trees.entry(owner.to_owned()).or_default();
+                for segment in segments {
                     node = node.children.entry(segment.to_owned()).or_default();
                 }
                 node.own.insert(module.name.clone());
@@ -1442,17 +1446,14 @@ pub(crate) fn generate_with_layout(
     for bridge in &extras.bridges {
         match bridge_trait(&mut source, bridge) {
             Ok((path, trait_name, tokens)) => {
-                let (declaring, module) = path.split_once("::").unwrap_or((&path, ""));
-                let owner = source.extras_owner(&path);
+                let (owner, module) = path.split_once("::").unwrap_or((&path, ""));
                 let mut node = trees.entry(owner.to_owned()).or_default();
                 for segment in path.split("::").skip(1) {
                     node = node.children.entry(segment.to_owned()).or_default();
                 }
                 node.own.insert(trait_name.to_string());
                 node.copies.push(tokens);
-                let mirror: syn::Path = if owner != declaring {
-                    syn::parse_str(&path).expect("a module path")
-                } else if module.is_empty() {
+                let mirror: syn::Path = if module.is_empty() {
                     syn::parse_quote!(crate)
                 } else {
                     syn::parse_str(&format!("crate::{module}")).expect("a module path")
@@ -1465,10 +1466,7 @@ pub(crate) fn generate_with_layout(
         }
     }
     if let Some(why) = source.stale.take() {
-        return Err(targets
-            .iter()
-            .map(|t| refuse(t, "E_MIXIN_SOURCE", why.clone()))
-            .collect());
+        return Err(refuse_source(why));
     }
     if !refusals.is_empty() {
         return Err(refusals);
@@ -1490,10 +1488,7 @@ pub(crate) fn generate_with_layout(
         let body = match mirror(&mut source, source_crate, tree, bridges, narrowing.as_ref()) {
             Ok(body) => body,
             Err(why) => {
-                return Err(targets
-                    .iter()
-                    .map(|t| refuse(t, "E_MIXIN_SOURCE", why.clone()))
-                    .collect());
+                return Err(refuse_source(why));
             }
         };
         let bridge_module = (!bridges.is_empty()).then(|| {
@@ -1519,10 +1514,7 @@ pub(crate) fn generate_with_layout(
     }
     // A mirror's module read from a file that is not the build's.
     if let Some(why) = source.stale.take() {
-        return Err(targets
-            .iter()
-            .map(|t| refuse(t, "E_MIXIN_SOURCE", why.clone()))
-            .collect());
+        return Err(refuse_source(why));
     }
     Ok(PatchCrate {
         libs,

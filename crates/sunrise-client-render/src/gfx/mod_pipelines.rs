@@ -94,21 +94,21 @@ pub(crate) fn fallback_vanilla_blocks(
     viewport: [u32; 2],
     time: f32,
 ) -> [u8; 1024] {
-    let mut data = [0f32; 256];
+    let mut globals = [0f32; 12];
     // Globals (offset 0, 48 bytes): CameraBlockPos(0..3), GlintAlpha(3), CameraOffset(4..7),
     // GameTime(7), ScreenSize(8..10), MenuBlurRadius(10), UseRgss(11).
-    data[7] = time;
-    data[8] = viewport[0] as f32;
-    data[9] = viewport[1] as f32;
-    // Projection (offset 256 -> float 64): ProjMat.
-    data[64..80].copy_from_slice(&view_proj.to_cols_array());
-    // DynamicTransforms (offset 512 -> float 128): ModelViewMat, TextureMat, ColorModulator, ModelOffset.
-    data[128..144].copy_from_slice(&Mat4::IDENTITY.to_cols_array());
-    data[144..160].copy_from_slice(&Mat4::IDENTITY.to_cols_array());
-    data[160..164].fill(1.0);
-    let mut bytes = [0u8; 1024];
-    bytes.copy_from_slice(bytemuck::cast_slice(&data));
-    bytes
+    globals[7] = time;
+    globals[8] = viewport[0] as f32;
+    globals[9] = viewport[1] as f32;
+    let globals: [u8; 48] = bytemuck::cast(globals);
+    super::vanilla_uniforms::pack_vanilla_uniforms(
+        globals,
+        view_proj,
+        Mat4::IDENTITY,
+        [1.0; 4],
+        [0.0; 4],
+        [0.0; 6],
+    )
 }
 
 /// Generate triangle-list indices (`[0, i, i + 1]` for `i` in `1..vertex_count - 1`) to emulate

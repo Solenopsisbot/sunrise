@@ -1550,7 +1550,8 @@ mod tests {
         b.data_mut()
             .set_other(id, Some(Tag::compound([("ignored", Tag::Int(42))])));
         assert!(component_equal(id, &a, &b));
-        assert!(!stored_component_equal(id, &a, &b));
+        // The unit codec writes no fields, so the stacks hold the same value.
+        assert!(stored_component_equal(id, &a, &b));
         b.data_mut().set_other(id, Some(Tag::Byte(1)));
         assert!(!component_equal(id, &a, &b));
         b.data_mut().set_other(id, None);

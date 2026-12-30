@@ -4,15 +4,13 @@ use crate::game::ServerGame;
 use sunrise_command::args::Selector;
 
 impl ServerGame<'_> {
-    /// `select_in_level`, then, for a mod's token, only the candidates its type keeps.
+    /// What a selector found, in listed order; for a mod's token, only what its type keeps.
     pub(in crate::game) fn native_selector_kept(
         &mut self,
         lp: &mut crate::game::server_side::ServerTurn,
         s: &Selector,
-        candidates: Vec<Target>,
-        origin: [f64; 3],
+        selected: Vec<(Target, f64)>,
     ) -> Vec<(Target, f64)> {
-        let selected = self.select_in_level(lp, candidates, s, origin);
         let Some(token) = &s.token else {
             return selected;
         };

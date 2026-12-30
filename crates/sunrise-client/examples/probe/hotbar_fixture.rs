@@ -24,7 +24,9 @@ pub fn main() -> sunrise_client::Result<()> {
         let case: Value = serde_json::from_str(line)?;
         let rows = match case["snbt"].as_str() {
             Some(text) => match parse_snbt(text) {
-                Ok((tag @ Tag::Compound(_), _)) => hotbar::from_tag(tag, &known),
+                Ok((tag @ Tag::Compound(_), _)) => {
+                    hotbar::from_tag(tag, &known, &Default::default())
+                }
                 _ => return Err("case snbt".into()),
             },
             None => (0..hotbar::GROUPS)

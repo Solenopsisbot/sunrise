@@ -36,7 +36,7 @@ pub fn stack_max_damage(items: &Items, stack: &ItemStack) -> u32 {
 mod tests {
     use super::*;
     use crate::item_data::{command_components, decode_components, encode_components};
-    use crate::item_nbt::{item_from_nbt, item_to_nbt};
+    use crate::item_nbt::{item_from_nbt_as_written, item_to_nbt};
     use std::fs;
     use sunrise_core::nbt::Tag;
     use sunrise_world::loot::PackOverlay;
@@ -67,7 +67,7 @@ mod tests {
         (stick.damage, stick.extra) = decode_components(Some(&durable));
         assert_eq!(stack_max_damage(&items, &stick), 20);
         assert_eq!(items.mining_damage_capacity(&stick), 20);
-        let restored = item_from_nbt(&item_to_nbt(&stick, &Default::default())).unwrap();
+        let restored = item_from_nbt_as_written(&item_to_nbt(&stick, &Default::default())).unwrap();
         assert_eq!(
             stack_max_damage(&items, &restored),
             20,

@@ -123,7 +123,7 @@ impl crate::game::ClientGame<'_> {
         lp: &crate::game::ClientTurn,
         stack: &ItemStack,
     ) -> bool {
-        if self.mod_use(lp, stack) {
+        if self.mod_use_item(lp, stack) {
             return true;
         }
         matches!(

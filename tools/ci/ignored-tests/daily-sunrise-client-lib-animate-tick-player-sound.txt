@@ -1,0 +1,2 @@
+# animate_tick: dry grass asks for a sound bound to the player, over the test resources.
+sunrise-client-lib animate_tick::player_sound_tests::dry_grass_binds_its_sound_to_the_player_with_a_level_random_seed lib daily resources

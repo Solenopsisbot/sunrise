@@ -1,0 +1,7 @@
+sunrise-gameplay game::server_side::commands_server::items::mod_container_command_tests::a_level_frozen_before_its_first_tick_knows_its_mod_containers lib daily child-process
+sunrise-gameplay game::server_side::commands_server::items::mod_container_command_tests::a_silent_set_item_is_lost_with_an_unchanged_chunk lib daily child-process
+sunrise-gameplay game::server_side::commands_server::items::mod_container_command_tests::a_silent_set_item_rolls_its_loot_without_an_unsaved_chunk lib daily child-process
+sunrise-gameplay game::server_side::commands_server::items::mod_container_command_tests::a_silent_set_item_wakes_no_comparator lib daily child-process
+sunrise-gameplay game::server_side::commands_server::items::mod_container_command_tests::an_open_menu_sees_a_silent_set_item lib daily child-process
+sunrise-gameplay game::server_side::commands_server::items::mod_container_command_tests::handler_only_slots_are_no_container lib daily child-process
+sunrise-gameplay game::server_side::commands_server::items::mod_container_command_tests::handler_only_slots_never_roll_loot lib daily child-process

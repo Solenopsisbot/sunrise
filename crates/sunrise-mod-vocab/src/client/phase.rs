@@ -428,6 +428,10 @@ pub trait ClientSetupContext:
     fn observed_screen_id(&self) -> Option<crate::ScreenId> {
         None
     }
+    /// Identity of the open screen instance, if a screen is open.
+    fn current_screen_instance(&self) -> Option<crate::ScreenInstanceId> {
+        None
+    }
     /// The mod whose custom screen is currently open, if any.
     fn mod_screen(&self) -> Option<&str> {
         None

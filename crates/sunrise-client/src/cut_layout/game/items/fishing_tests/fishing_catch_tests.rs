@@ -19,7 +19,7 @@ use sunrise_world::rows::{RegistryRows, RowRegistry};
 // Included as fishing's child so fixtures can construct its private hook state.
 use std::sync::Arc;
 
-struct NoSources;
+pub(crate) struct NoSources;
 impl RegistryRows for NoSources {
     fn row(&self, _: RowRegistry, _: &sunrise_core::identifier::Identifier) -> Option<u32> {
         None
@@ -142,7 +142,7 @@ impl mod_api::Hooks for InvalidCatch {
     }
 }
 
-fn run(mode: Option<u8>) -> (Vec<(String, u32)>, usize, i32, u32, i64, bool) {
+fn run(mode: Option<u8>) -> (Vec<(String, u32)>, usize, i32, i32, i64, bool) {
     let mut result = None;
     mod_platform::testing::with_mods(Default::default(), || {
         sunrise_gameplay::game::native_entity_refs::tests::with_game(|game| {
@@ -200,7 +200,6 @@ fn run(mode: Option<u8>) -> (Vec<(String, u32)>, usize, i32, u32, i64, bool) {
                     },
                 )
                 .unwrap();
-                let hook = lp.common.lv.bodies.hooks.remove(key).unwrap();
                 let mods = mode
                     .map(|m| {
                         let mut mods = vec![mod_api::ModEntry::new(
@@ -233,14 +232,7 @@ fn run(mode: Option<u8>) -> (Vec<(String, u32)>, usize, i32, u32, i64, bool) {
                     };
                 let before_stat = stat(game, lp);
                 let damage = mod_platform::testing::with_mods(mods, || {
-                    game.retrieve_hook_extracted(
-                        lp,
-                        &ItemStack::new("minecraft:fishing_rod", 1),
-                        &hook,
-                        key,
-                        id,
-                        at,
-                    )
+                    game.reel_in_hook(lp, &ItemStack::new("minecraft:fishing_rod", 1), key, id, at)
                 });
                 result = Some((
                     lp.common

@@ -815,6 +815,7 @@ fn pack_assembly_reports_a_missing_water_default() {
                 true, false, false, false,
             )]),
             material_states: [sunrise_world::registry::BlockStateId(0); 6],
+            block_tags: Default::default(),
             blocks_fluid_flow: Default::default(),
         };
         let items = sunrise_client::item_render::ItemRenderer::load_for_server(

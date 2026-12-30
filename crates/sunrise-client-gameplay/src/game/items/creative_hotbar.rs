@@ -23,7 +23,7 @@ impl ClientGame<'_> {
         }
         let path = sunrise_gameplay_common::game::options_path().with_file_name("hotbar.nbt");
         let known = |id: &str| self.common.res.items().get(id).is_some();
-        let rows = hotbar::load(&path, &known);
+        let rows = hotbar::load(&path, &known, self.common.res.items());
         let key =
             |mapping: &str| keybinds::display_name(self.client.settings.keys.get(mapping)).plain();
         let empty = || ItemStack::new("minecraft:air", 0);
@@ -80,7 +80,7 @@ impl ClientGame<'_> {
     ) {
         let path = sunrise_gameplay_common::game::options_path().with_file_name("hotbar.nbt");
         let known = |id: &str| self.items().get(id).is_some();
-        let mut rows = hotbar::load(&path, &known);
+        let mut rows = hotbar::load(&path, &known, self.common.res.items());
         if load {
             for (slot, stack) in rows[index].iter().enumerate() {
                 lp.common.pl.inventory[slot] = stack.clone();

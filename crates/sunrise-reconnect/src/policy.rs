@@ -3,145 +3,12 @@
 //! kicks, bans or refusals; attempts back off and stop after a few.
 use std::time::{Duration, Instant};
 
+use sunrise_platform::hooks::connection::{classify_key, classify_text};
+
 /// Seconds before each attempt; there are no more after the last.
 pub(crate) const DELAYS: [u64; 5] = [5, 10, 20, 40, 60];
 /// Staying connected this long counts the next drop as a fresh one.
 pub(crate) const STABLE: Duration = Duration::from_secs(60);
-
-/// One classification rule: a translation key's prefix, an English keyword
-/// in a plain reason, or both, and whether that reason may be retried.
-struct Rule {
-    key: Option<&'static str>,
-    keyword: Option<&'static str>,
-    retry: bool,
-}
-
-/// The one table behind both decisions. The never rules stay before the
-/// retry ones: a reason that matches both is never retried.
-const RULES: &[Rule] = &[
-    // Never: kicks, bans, whitelists, version refusals, the account's session
-    // refusals (`disconnect.loginFailedInfo.*` but the unreachable session
-    // servers, the server's failed username check, joining an online-mode
-    // server without an account) and Sunrise's own refusals.
-    Rule {
-        key: Some("multiplayer.disconnect.banned"),
-        keyword: Some("ban"),
-        retry: false,
-    },
-    Rule {
-        key: Some("multiplayer.disconnect.ip_banned"),
-        keyword: None,
-        retry: false,
-    },
-    Rule {
-        key: Some("multiplayer.disconnect.kicked"),
-        keyword: Some("kick"),
-        retry: false,
-    },
-    Rule {
-        key: Some("multiplayer.disconnect.not_whitelisted"),
-        keyword: Some("white-list"),
-        retry: false,
-    },
-    Rule {
-        key: None,
-        keyword: Some("whitelist"),
-        retry: false,
-    },
-    Rule {
-        key: Some("multiplayer.disconnect.incompatible"),
-        keyword: Some("incompatible"),
-        retry: false,
-    },
-    Rule {
-        key: Some("multiplayer.disconnect.outdated_client"),
-        keyword: Some("outdated"),
-        retry: false,
-    },
-    Rule {
-        key: Some("multiplayer.disconnect.outdated_server"),
-        keyword: None,
-        retry: false,
-    },
-    Rule {
-        key: Some("multiplayer.disconnect.duplicate_login"),
-        keyword: Some("another location"),
-        retry: false,
-    },
-    Rule {
-        key: Some("sunrise.multiplayer.not_signed_in"),
-        keyword: Some("online mode"),
-        retry: false,
-    },
-    Rule {
-        key: None,
-        keyword: Some("microsoft account"),
-        retry: false,
-    },
-    Rule {
-        key: Some("sunrise.multiplayer.invalid_address"),
-        keyword: Some("invalid server address"),
-        retry: false,
-    },
-    Rule {
-        key: Some("disconnect.loginFailedInfo.invalidSession"),
-        keyword: Some("invalid session"),
-        retry: false,
-    },
-    Rule {
-        key: Some("disconnect.loginFailedInfo.insufficientPrivileges"),
-        keyword: Some("multiplayer is disabled"),
-        retry: false,
-    },
-    Rule {
-        key: Some("disconnect.loginFailedInfo.userBanned"),
-        keyword: None,
-        retry: false,
-    },
-    Rule {
-        key: Some("multiplayer.disconnect.unverified_username"),
-        keyword: Some("failed to verify username"),
-        retry: false,
-    },
-    // Retry: the server going away for a while — vanilla's shutdown and
-    // time-out reasons, a full server, a slow login, the server's own session
-    // servers being down, and restart messages.
-    Rule {
-        key: Some("multiplayer.disconnect.server_shutdown"),
-        keyword: Some("server closed"),
-        retry: true,
-    },
-    Rule {
-        key: None,
-        keyword: Some("restart"),
-        retry: true,
-    },
-    Rule {
-        key: Some("multiplayer.disconnect.server_full"),
-        keyword: Some("the server is full"),
-        retry: true,
-    },
-    Rule {
-        key: Some("multiplayer.disconnect.slow_login"),
-        keyword: Some("took too long to log in"),
-        retry: true,
-    },
-    Rule {
-        key: Some("multiplayer.disconnect.authservers_down"),
-        keyword: Some("authentication servers"),
-        retry: true,
-    },
-    Rule {
-        key: Some("disconnect.loginFailedInfo.serversUnavailable"),
-        keyword: None,
-        retry: true,
-    },
-    Rule {
-        key: Some("disconnect.timeout"),
-        keyword: Some("timed out"),
-        retry: true,
-    },
-];
 
 /// Whether a disconnect may be retried. `from_server`: the server (or a
 /// permanent refusal) gave `reason`, rather than the connection failing.
@@ -152,35 +19,10 @@ const RULES: &[Rule] = &[
 /// plain reasons (OS errors, servers' literal kicks), whose language is
 /// the server's own.
 pub(crate) fn allowed(reason: &str, key: Option<&str>, from_server: bool) -> bool {
-    if let Some(decision) = key.and_then(classified_key) {
-        return decision;
+    match key.and_then(classify_key).or_else(|| classify_text(reason)) {
+        Some(kind) => kind.may_retry(),
+        None => !from_server,
     }
-    let r = reason.to_lowercase();
-    for rule in RULES {
-        let Some(keyword) = rule.keyword else {
-            continue;
-        };
-        if !r.contains(keyword) {
-            continue;
-        }
-        if !rule.retry {
-            return false;
-        }
-        if from_server {
-            return true;
-        }
-    }
-    !from_server
-}
-
-/// The table's key-based side: `Some` when the key alone decides. Prefix
-/// match, so a key's arguments' variants
-/// (`multiplayer.disconnect.banned.expiration`) share the base's verdict.
-fn classified_key(key: &str) -> Option<bool> {
-    RULES.iter().find_map(|rule| {
-        let prefix = rule.key?;
-        key.starts_with(prefix).then_some(rule.retry)
-    })
 }
 
 /// Attempts at one address.
@@ -325,6 +167,21 @@ mod tests {
             true
         ));
         assert!(!allowed("Kicked for spamming", None, false));
+    }
+
+    #[test]
+    fn every_shared_rule_decides_the_retry() {
+        for rule in sunrise_platform::hooks::connection::END_RULES {
+            let retry = rule.kind.may_retry();
+            for from_server in [false, true] {
+                if let Some(key) = rule.key {
+                    assert_eq!(allowed("x", Some(key), from_server), retry, "{key}");
+                }
+                if let Some(phrase) = rule.phrase {
+                    assert_eq!(allowed(phrase, None, from_server), retry, "{phrase}");
+                }
+            }
+        }
     }
 
     #[test]

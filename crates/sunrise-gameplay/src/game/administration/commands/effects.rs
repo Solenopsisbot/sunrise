@@ -75,14 +75,16 @@ impl crate::game::ServerGame<'_> {
                 (Target::Player | Target::Guest(_), Some(e)) => self
                     .for_player(lp, t, |g, lp| g.remove_player_effects(lp, Some(e.index)))
                     .unwrap_or(false),
-                (Target::Mob(id), e) => super::entity_key_of(&lp.common.lv.store, id)
-                    .and_then(|key| {
-                        self.with_mob_turn(lp, key, |t| {
+                (Target::Mob(id), e) => self
+                    .in_target_level(lp, t, |g, lp| {
+                        let key = super::entity_key_of(&lp.common.lv.store, id)?;
+                        g.with_mob_turn(lp, key, |t| {
                             t.mob.retain_effects(t.synced, |x| {
                                 e.is_some_and(|e| x.id != namespaced(e.id))
                             })
                         })
                     })
+                    .flatten()
                     .unwrap_or(false),
                 _ => continue,
             };
@@ -93,7 +95,7 @@ impl crate::game::ServerGame<'_> {
             ([], Some(_)) => return Err(err("commands.effect.clear.specific.failed", &[])),
             ([one], None) => Text::translate(
                 "commands.effect.clear.everything.success.single",
-                &[self.target_name(lp, *one)],
+                &[self.target_name_in_own_level(lp, *one)],
             ),
             (many, None) => Text::translate(
                 "commands.effect.clear.everything.success.multiple",
@@ -101,7 +103,7 @@ impl crate::game::ServerGame<'_> {
             ),
             ([one], Some(e)) => Text::translate(
                 "commands.effect.clear.specific.success.single",
-                &[effect_name(e.id), self.target_name(lp, *one)],
+                &[effect_name(e.id), self.target_name_in_own_level(lp, *one)],
             ),
             (many, Some(e)) => Text::translate(
                 "commands.effect.clear.specific.success.multiple",
@@ -146,9 +148,7 @@ impl crate::game::ServerGame<'_> {
                     })
                 }
                 _ if single => {
-                    let name = self
-                        .in_target_level(lp, t, |g, lp| g.target_name(lp, t))
-                        .unwrap_or_else(|| self.target_name(lp, t));
+                    let name = self.target_name_in_own_level(lp, t);
                     return Err(err("commands.enchant.failed.entity", &[&name.plain()]));
                 }
                 _ => None,
@@ -164,12 +164,7 @@ impl crate::game::ServerGame<'_> {
         let message = match tracker.changed.as_slice() {
             [] => return Err(err("commands.enchant.failed", &[])),
             [one] => {
-                let target = if one.is_player() {
-                    self.target_name(lp, *one)
-                } else {
-                    self.in_target_level(lp, *one, |g, lp| g.target_name(lp, *one))
-                        .unwrap_or_else(|| self.target_name(lp, *one))
-                };
+                let target = self.target_name_in_own_level(lp, *one);
                 Text::translate("commands.enchant.success.single", &[full, target])
             }
             many => Text::translate(
@@ -281,11 +276,14 @@ impl crate::game::ServerGame<'_> {
             None => 600,
         };
         let source = self.source_entity(lp).and_then(|t| {
-            let id = match t {
-                Target::Player => self.own_entity_id(lp) as u32,
-                other => self.network_entity_id(lp, other)? as u32,
-            };
-            self.entity(lp, id)
+            self.in_target_level(lp, t, |g, lp| {
+                let id = match t {
+                    Target::Player => g.own_entity_id(lp) as u32,
+                    other => g.network_entity_id(lp, other)? as u32,
+                };
+                g.entity(lp, id)
+            })
+            .flatten()
         });
         let mut tracker = Tracker::default();
         for t in self.living_targets(lp, ctx)? {
@@ -303,7 +301,8 @@ impl crate::game::ServerGame<'_> {
                     // `new MobEffectInstance(effect, duration, amplifier, false, particles)`.
                     let instance = EffectInstance::new(effect.id, duration, amplifier)
                         .with_flags(false, particles);
-                    self.add_mob_effect(lp, id, instance, source)
+                    self.in_target_level(lp, t, |g, lp| g.add_mob_effect(lp, id, instance, source))
+                        .unwrap_or(false)
                 }
                 _ => continue,
             };
@@ -315,7 +314,7 @@ impl crate::game::ServerGame<'_> {
                 "commands.effect.give.success.single",
                 &[
                     effect_name(effect.id),
-                    self.target_name(lp, *one),
+                    self.target_name_in_own_level(lp, *one),
                     Text::literal((duration / 20).to_string()),
                 ],
             ),

@@ -1,0 +1,2 @@
+sunrise-gameplay game::server_side::levels::level_open_tests::a_world_whose_data_packs_fail_to_load_opens_in_safe_mode_and_keeps_its_packs lib daily child-process
+sunrise-client cut_layout::game::server_side::integrated::tests::a_world_with_a_broken_pack_asks_and_then_opens_in_safe_mode lib daily child-process

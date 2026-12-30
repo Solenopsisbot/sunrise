@@ -1,0 +1,3 @@
+sunrise-gameplay game::server_side::structure_blocks::tests::a_template_keeps_a_containers_lock_and_name lib daily resources
+sunrise-gameplay game::server_side::block_items_server::container_kept_fields_tests::a_container_keeps_the_components_it_was_placed_with lib daily child-process
+sunrise-gameplay game::server_side::structure_blocks::tests::a_template_keeps_a_hoppers_cooldown lib daily resources

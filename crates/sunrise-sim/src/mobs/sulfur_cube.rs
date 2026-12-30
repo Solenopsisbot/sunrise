@@ -531,6 +531,13 @@ pub fn adopt_body(m: &mut Mob) {
 pub fn swallowable(m: &Mob, item: &str) -> bool {
     m.kind.tempt.iter().any(|t| t == item)
 }
+/// `isSwallowableItem` against active item tags (the server's data pack or the synced client table).
+pub fn swallowable_in(items: &crate::items::Items, item: &str) -> bool {
+    items
+        .item_tags
+        .get("minecraft:sulfur_cube_swallowable")
+        .is_some_and(|t| t.contains(item))
+}
 pub fn has_body(m: &Mob) -> bool {
     m.extra.body_id().is_some()
 }
@@ -1528,7 +1535,7 @@ pub fn tick_fuse(
                 None => crate::text::Text::translate("entity.minecraft.sulfur_cube", &[]),
             };
             events.push(MobEvent::ExplosionSource {
-                mob: base.id.get(),
+                entity: crate::health::DamageEntity::from(base),
                 charged: false,
                 name,
                 in_water: base.flags.contains(BaseFlags::IN_WATER),
@@ -2128,7 +2135,7 @@ mod fuse_anim_tests {
         m.damage(level, 1.0, source);
         assert_eq!(m.synced.health(), health - 1.0);
         assert_eq!(
-            m.last_damage.map(|(d, _)| d.kind),
+            m.last_damage.map(|hit| hit.damage.kind),
             Some(DamageKind::Fireworks)
         );
         assert!(m.base.velocity.x < 0.0);

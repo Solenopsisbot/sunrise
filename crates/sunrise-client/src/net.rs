@@ -842,6 +842,11 @@ impl Session {
     pub fn poll(&self) -> Vec<ingress::OwnedReceipt<Event>> {
         self.events.take_turn()
     }
+    /// Blocks until the reader thread publishes the next event; its end is an `Event::Disconnected`.
+    #[cfg(feature = "test-support")]
+    pub fn wait_event(&self, timeout: Duration) -> Option<ingress::OwnedReceipt<Event>> {
+        self.events.recv_timeout_owned(timeout).ok()
+    }
     #[cfg(feature = "test-payload-probe")]
     pub fn hold_test_ingress_credit(&self) -> impl Drop + use<> {
         self.payload_events

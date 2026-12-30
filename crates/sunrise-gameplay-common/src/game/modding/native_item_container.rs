@@ -8,13 +8,12 @@
 //! they return. The contents live in `minecraft:container`, as a shulker box
 //! item keeps them. They hold no world state, so they work on any side.
 
+use std::borrow::Cow;
 use sunrise_core::nbt::Tag;
-use sunrise_items::items::ItemStack;
+use sunrise_items::items::{ItemStack, Items};
 
 /// `ItemContainerContents`' limit on slots.
 const MAX_SLOTS: u32 = 256;
-/// `Container.getMaxStackSize`.
-const CONTAINER_MAX: u32 = 99;
 
 /// The slots of one item of `stack`, empty ones included; slots past `size`
 /// are dropped, as the item has no room for them.
@@ -28,6 +27,17 @@ fn contents(stack: &ItemStack, size: u32) -> Vec<Option<ItemStack>> {
         }
     }
     slots
+}
+
+/// `stack` with what it holds settled, copied only when that can matter.
+fn opened<'a>(stack: &'a ItemStack, items: &Items) -> Cow<'a, ItemStack> {
+    let mut stack = Cow::Borrowed(stack);
+    if stack.container().iter().any(|(_, s)| s.data().is_some()) {
+        for (_, item) in &mut stack.to_mut().data_mut().container {
+            item.settle(items);
+        }
+    }
+    stack
 }
 
 /// One item of `stack`, unchanged.
@@ -177,21 +187,18 @@ impl crate::game::CommonGame<'_> {
     fn fits_inside_container_items(&self, item: &ItemStack) -> bool {
         sunrise_sim::menu::fits_inside_container_items(&self.loop_context, item)
     }
-    /// `Container.getMaxStackSize(stack)`: the container's 99, or the stack's
-    /// own limit (its `max_stack_size` component, else the item's) when less.
+    /// `Container.getMaxStackSize(stack)`: the stack's own limit (its
+    /// `max_stack_size` component, else the item's), at most the container's 99
+    /// unless a native mod raised the item's past it.
     fn item_container_limit(&self, stack: &ItemStack) -> u32 {
-        let own = match stack
+        let info = self.res.items().get(&stack.item);
+        match stack
             .data()
             .and_then(|d| d.other("minecraft:max_stack_size"))
         {
-            Some(Tag::Int(n)) => (*n).clamp(1, 99) as u32,
-            _ => self
-                .res
-                .items()
-                .get(&stack.item)
-                .map_or(64, |i| i.max_stack),
-        };
-        own.min(CONTAINER_MAX)
+            Some(Tag::Int(_)) => stack.max_stack_size(info),
+            _ => info.map_or(64, |i| i.max_stack),
+        }
     }
 }
 
@@ -215,7 +222,7 @@ pub trait NativeItemContainerGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         stack: &ItemStack,
     ) -> Option<Vec<Option<ItemStack>>> {
         let size = self.item_container_size(lp, &stack.item)?;
-        (stack.count > 0).then(|| contents(stack, size))
+        (stack.count > 0).then(|| contents(&opened(stack, self.res.items()), size))
     }
     /// `ResourceHandler.insert`: as much of `item` as fits into one item of
     /// `stack`, topping up the slots that hold the same item and components
@@ -234,7 +241,8 @@ pub trait NativeItemContainerGameExt1<'__sg>: crate::game::SideGame<'__sg> {
     ) -> Option<(u32, ItemStack)> {
         let size = self.item_container_size(lp, &stack.item);
         let fits = self.fits_inside_container_items(item);
-        insert_one(stack, size, item, self.item_container_limit(item), fits)
+        let stack = opened(stack, self.res.items());
+        insert_one(&stack, size, item, self.item_container_limit(item), fits)
     }
     /// `ResourceHandler.insert_at(index, …)`: as `item_container_insert`,
     /// into slot `slot` alone: topped up when it holds the same item and
@@ -250,7 +258,7 @@ pub trait NativeItemContainerGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         let size = self.item_container_size(lp, &stack.item);
         let fits = self.fits_inside_container_items(item);
         insert_into(
-            stack,
+            &opened(stack, self.res.items()),
             size,
             slot,
             item,
@@ -292,7 +300,7 @@ pub trait NativeItemContainerGameExt1<'__sg>: crate::game::SideGame<'__sg> {
         max: u32,
     ) -> Option<(Option<ItemStack>, ItemStack)> {
         let size = self.item_container_size(lp, &stack.item);
-        extract_one(stack, size, slot, max)
+        extract_one(&opened(stack, self.res.items()), size, slot, max)
     }
 }
 impl<'__sg, G: crate::game::SideGame<'__sg>> NativeItemContainerGameExt1<'__sg> for G {}

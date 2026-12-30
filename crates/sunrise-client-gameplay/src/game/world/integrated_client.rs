@@ -11,6 +11,7 @@ use std::{
 use sunrise_game_data::Result;
 use sunrise_gameplay_common::game::Dim;
 use sunrise_gameplay_common::game::execution_role::ExecutionRole;
+use sunrise_gameplay_common::game::function_pack_stack::PacksRefused;
 use sunrise_gameplay_common::game::integrated_link::{
     CALL_TIMEOUT, Finished, Flags, Launch, Ready, attach_retained_integrated_thread,
     resume_retained_integrated_servers, server_thread_stack,
@@ -206,6 +207,8 @@ pub struct Starting {
     /// `Minecraft.doWorldLoad`'s `newWorld`: the loading screen stays 500 ms
     /// once the level is ready.
     pub new_world: bool,
+    /// The world opens with the vanilla data pack only.
+    pub safe_mode: bool,
 }
 
 impl crate::game::ClientGame<'_> {
@@ -246,6 +249,28 @@ impl crate::game::ClientGame<'_> {
         creative: bool,
         create: Option<&WorldOptions>,
     ) -> Result<()> {
+        self.start_integrated(lp, folder, name, seed, creative, create, false)
+    }
+    /// Opens the world again in safe mode, after its data packs failed to load.
+    pub(in crate::game::client_side) fn open_in_safe_mode(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+        folder: &str,
+    ) -> Result<()> {
+        self.client.perf.world_opening();
+        self.start_integrated(lp, folder, None, None, false, None, true)
+    }
+    #[expect(clippy::too_many_arguments)]
+    fn start_integrated(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+        folder: &str,
+        name: Option<&str>,
+        seed: Option<i64>,
+        creative: bool,
+        create: Option<&WorldOptions>,
+        safe_mode: bool,
+    ) -> Result<()> {
         self.reset_server_debug_lines();
         self.client_logging_out(lp);
         sunrise_command::vanilla::set_sunrise_commands(
@@ -273,6 +298,7 @@ impl crate::game::ClientGame<'_> {
             session_verifier: self.client.session_verifier.clone(),
             rule_registry: rule_registry.clone(),
             folder: folder.to_owned(),
+            safe_mode,
             name: name.map(str::to_owned),
             seed,
             creative,
@@ -357,6 +383,9 @@ impl crate::game::ClientGame<'_> {
             if let Err(e) = result {
                 log::error!("Sunrise: integrated server: {e}");
                 *server_flags.failure.lock().unwrap() = Some(e.to_string());
+                server_flags
+                    .packs_refused
+                    .store(e.is::<PacksRefused>(), Ordering::Release);
                 let _ = ready_tx.send(Err(e.to_string()));
             }
         };
@@ -388,6 +417,7 @@ impl crate::game::ClientGame<'_> {
             player,
             folder: folder.to_owned(),
             new_world,
+            safe_mode,
         });
         // Harnesses, control scripts and runs without a window go on with the world open.
         if self.client.window.0.is_none() || super::synchronous_startup(&self.common.options) {
@@ -422,7 +452,22 @@ impl crate::game::ClientGame<'_> {
                 return Ok(());
             }
             Ok(Err(e)) => {
+                let asks = !starting.new_world
+                    && starting.handle.flags.packs_refused.load(Ordering::Acquire);
+                let (folder, safe_mode) = (starting.folder.clone(), starting.safe_mode);
                 self.client.integrated_starting = None;
+                if asks && let Some(title) = self.client.title.0.as_mut() {
+                    log::warn!(
+                        "Failed to load level data or datapacks, can't proceed with server load"
+                    );
+                    self.client.perf.cancel_world_opening();
+                    if safe_mode {
+                        title.safe_mode_failed(&folder);
+                    } else {
+                        title.packs_refused(&folder);
+                    }
+                    return Ok(());
+                }
                 return Err(e.into());
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {

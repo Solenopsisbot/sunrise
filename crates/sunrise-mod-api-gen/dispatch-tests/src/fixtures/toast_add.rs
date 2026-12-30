@@ -5,6 +5,10 @@ fn toast_add_passes_kind_and_text_edits_and_stops_on_cancel() {
     impl Hooks for Filter {
         fn toast_add(&self, _: &dyn ClientHost, event: &mut ToastAddEvent<'_>) -> Flow {
             assert_eq!(event.kind, generated::mod_api::ToastKind::Advancement);
+            assert_eq!(
+                event.source,
+                generated::mod_api::ToastSource::Engine(generated::mod_api::ToastKind::Advancement)
+            );
             if self.0 {
                 assert!(event.description.is_some());
                 *event.description = None;
@@ -30,6 +34,7 @@ fn toast_add_passes_kind_and_text_edits_and_stops_on_cancel() {
     dispatch_toast_add(
         &TestHost,
         generated::mod_api::ToastKind::Advancement,
+        generated::mod_api::ToastSource::Engine(generated::mod_api::ToastKind::Advancement),
         &mut Text,
         &mut description,
         &mut cancel,
@@ -50,5 +55,11 @@ mod api {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum ToastKind {
         Advancement,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ToastSource<'a> {
+        Engine(ToastKind),
+        Mod { mod_id: Option<&'a str> },
     }
 }

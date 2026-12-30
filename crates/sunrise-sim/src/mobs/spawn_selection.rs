@@ -19,6 +19,8 @@ use crate::biome::SpawnEntry;
 use crate::fast_hash::FxHashMap;
 use mod_api::{SpawnCheck, SpawnFlags, SpawnLimits};
 use serde_json::Value;
+use smallvec::SmallVec;
+use std::sync::Arc;
 use std::{
     borrow::{Borrow, Cow},
     fs,
@@ -394,13 +396,7 @@ pub trait NaturalLevel: SpawnLevel {
     fn creature_probability(&self, x: i32, y: i32, z: i32) -> f32;
     /// Every structure whose references reach the position's chunk and
     /// whose id `wanted` takes, in the chunk's reference order.
-    fn structures_at(
-        &self,
-        x: i32,
-        y: i32,
-        z: i32,
-        wanted: &dyn Fn(&str) -> bool,
-    ) -> Vec<StructureAt>;
+    fn structures_at(&self, x: i32, y: i32, z: i32, wanted: &dyn Fn(&str) -> bool) -> StructuresAt;
     fn structure_spawns(&self) -> &StructureSpawns;
     /// Where the players `getNearestPlayer(x, y, z, -1, false)` measures to
     /// are: every one that is not a spectator.
@@ -428,6 +424,10 @@ pub trait NaturalLevel: SpawnLevel {
     fn heightmap(&self, kind: Heightmap, x: i32, z: i32) -> i32;
     /// `isPathfindable(PathComputationType.LAND)` of the block.
     fn pathfindable_land(&self, x: i32, y: i32, z: i32) -> bool;
+    /// Whether the block at `(x, y, z)` has `REDSTONE_CONDUCTOR` set in `mob_data()`.
+    fn is_redstone_conductor(&self, x: i32, y: i32, z: i32) -> bool {
+        self.mob_data().state(self.state(x, y, z)).flags & super::data::REDSTONE_CONDUCTOR != 0
+    }
 }
 
 /// The heightmap types `SpawnPlacements` registers.
@@ -795,10 +795,13 @@ impl StructureSpawns {
     }
 }
 
+/// Structures at a position; rarely more than one.
+pub type StructuresAt = SmallVec<[StructureAt; 1]>;
+
 /// A structure whose references reach a position's chunk.
 #[derive(Clone, Debug)]
 pub struct StructureAt {
-    pub id: String,
+    pub id: Arc<str>,
     /// A piece of one of its starts holds the position.
     pub in_piece: bool,
     /// One of its starts' bounding boxes holds the position.
@@ -865,7 +868,7 @@ fn vanilla_mobs_at<L: NaturalLevel>(
     if category == Category::Monster
         && structures
             .iter()
-            .any(|s| s.id == "minecraft:fortress" && s.in_bounds)
+            .any(|s| &*s.id == "minecraft:fortress" && s.in_bounds)
         && name_at(l, x, y - 1, z) == "minecraft:nether_bricks"
     {
         return fortress_enemies();
@@ -1529,7 +1532,7 @@ impl SpawnCluster {
         start: [i32; 3],
     ) -> Option<Self> {
         let [x, y, z] = start;
-        if l.mob_data().state(l.state(x, y, z)).flags & super::data::REDSTONE_CONDUCTOR != 0 {
+        if l.is_redstone_conductor(x, y, z) {
             return None;
         }
         Some(Self {

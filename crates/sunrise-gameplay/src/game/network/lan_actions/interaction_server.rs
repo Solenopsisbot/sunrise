@@ -176,6 +176,7 @@ impl crate::game::ServerGame<'_> {
         lp: &crate::game::server_side::ServerTurn,
         eye: [f64; 3],
         point: [f64; 3],
+        query: &mod_api::CollisionQuery,
     ) -> bool {
         let d = [point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]];
         let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
@@ -183,7 +184,16 @@ impl crate::game::ServerGame<'_> {
             return false;
         }
         let dir = [d[0] / dist, d[1] / dist, d[2] / dist];
-        self.clip_ray(lp, eye, dir, dist).is_some_and(|h| {
+        sunrise_gameplay_common::game::clip_ray::ClipRayGameExt1::clip_ray_fluids_with_query(
+            self,
+            lp,
+            eye,
+            dir,
+            dist,
+            false,
+            Some(query),
+        )
+        .is_some_and(|h| {
             let hd = [
                 h.point[0] - eye[0],
                 h.point[1] - eye[1],
@@ -1080,7 +1090,13 @@ impl crate::game::ServerGame<'_> {
                 ([mn.x, mn.y, mn.z], [mx.x, mx.y, mx.z])
             });
         let centre = match mob_box {
-            Some((lo, hi)) => visible_aim_point(eye, lo, hi, |p| self.block_between(lp, eye, p)),
+            Some((lo, hi)) => {
+                // The aiming ray precedes the guest turn. Read the same player record it will use.
+                let guest =
+                    self.command_guest_read(lp, self.server.lan.as_ref()?.hub.guests[gi].conn)?;
+                let query = outline_query_for_guest(&guest, lp.common.lv.dim().id());
+                visible_aim_point(eye, lo, hi, |p| self.block_between(lp, eye, p, &query))
+            }
             None if self.server_object_target(lp, id).is_some() => object()?,
             // A dragon part or an end crystal (game/mobs/dragon.rs).
             None => {
@@ -1109,8 +1125,6 @@ use sunrise_gameplay_common::game::side_ops::presentation::PresentationSideGameE
 
 use sunrise_gameplay_common::game::tables::WorldTablesExt as _;
 
-use sunrise_gameplay_common::game::GameGameExt1 as _;
-
 use sunrise_gameplay_common::game::commands_common::CommandsCommonGameExt2 as _;
 
 use sunrise_gameplay_common::game::dragon_common::DragonCommonGameExt1 as _;
@@ -1131,9 +1145,69 @@ pub(in crate::game) enum Struck {
 
 use sunrise_gameplay_common::game::tables::GameItems as _;
 
+fn outline_query_for_guest(guest: &GuestRead<'_>, dimension: &str) -> mod_api::CollisionQuery {
+    use sunrise_gameplay_common::game::native_hooks::outline_shape::outline_query_from_parts;
+    let held = guest
+        .player
+        .main_hand()
+        .filter(|s| s.count > 0)
+        .map(|s| &*s.item);
+    outline_query_from_parts(
+        Some(guest.entity_id as u32),
+        sunrise_world::collision_context::EntityContextKind::Player,
+        Some(guest.position()[1]),
+        guest.body.presence.sneaking,
+        held,
+        dimension,
+        None,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outline_query_for_guest_uses_guest_identity_sneak_and_held_item() {
+        use std::sync::{Arc, atomic::AtomicI32, mpsc};
+        use sunrise_sim::lan::{Joined, PlayerSender, guest::Guest};
+
+        let (tx, _rx) = mpsc::channel();
+        let mut slab = sunrise_sim::lan::TestSlab::new();
+        let key = slab.alloc_at([1.0, 65.5, 2.0]);
+        let guest = Guest::new(
+            key,
+            Joined {
+                conn: 2,
+                uuid: 2,
+                name: "Guest".into(),
+                properties: Vec::new(),
+                info: sunrise_protocol::packets::configuration::ClientInformation::new(2),
+                brand: String::new(),
+                sender: PlayerSender::new(tx, Arc::default()),
+                latency: Arc::new(AtomicI32::new(0)),
+                address: "127.0.0.1:2".parse().unwrap(),
+                expected: false,
+            },
+            77,
+            [1.0, 65.5, 2.0],
+            2,
+        );
+        let (items, body) = sunrise_sim::lan::PlayerBodies::both(&mut slab, key).unwrap();
+        body.presence.sneaking = true;
+        *items.selected = 1;
+        items.items.inventory[1] = Some(ItemStack::new("minecraft:blaze_rod", 1));
+
+        let query = outline_query_for_guest(
+            &GuestRead::of(&guest, &slab).unwrap(),
+            "minecraft:overworld",
+        );
+        assert_eq!(query.entity(), Some(77));
+        assert!(query.is_descending());
+        assert!(query.is_holding_item("minecraft:blaze_rod"));
+        assert!(!query.is_holding_item("minecraft:stick"));
+        assert_eq!(query.dimension(), Some("minecraft:overworld"));
+    }
 
     #[test]
     fn use_item_rotation_matches_vanilla_wrap_and_abs_snap() {

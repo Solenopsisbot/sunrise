@@ -105,6 +105,11 @@ impl LoadConditions {
         view
     }
 
+    /// Whether any mod beside the built-in package is enabled.
+    pub fn has_mods(&self) -> bool {
+        !self.mods.is_empty()
+    }
+
     pub fn mod_loaded(&self, id: &str) -> bool {
         id == "minecraft"
             || self

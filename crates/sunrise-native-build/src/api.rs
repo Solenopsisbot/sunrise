@@ -641,6 +641,18 @@ mod tests {
                 declared.iter().any(|d| d.id == "geckolib"),
                 expect_in_build_deps
             );
+            if label == "optional" {
+                let dependency = declared
+                    .iter()
+                    .find(|dependency| dependency.id == "geckolib")
+                    .expect("optional built-in dependency is declared");
+                assert_eq!(
+                    super::super::prebuilt::dependency_feature_cfg(
+                        dependency, &project2, &sdk, false,
+                    ),
+                    Some("feature=\"geckolib\"".into())
+                );
+            }
 
             sdk.builtin_libraries[0].version = "5.0.0".into();
             let mut id_a = super::super::library_record::Identities::default();

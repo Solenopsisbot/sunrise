@@ -186,6 +186,11 @@ jobs:
         run: |
           python3 tools/ci/with_xvfb.py python3 tools/test_glint_parity.py --record-only
           echo "SUNRISE_ITEM_GLINT_WITNESS=$PWD/.local/witness/$GAME_VERSION/glint/witness.json" >> "$GITHUB_ENV"
+      - name: Generate the light texture test's vanilla witness
+        if: matrix.shard == 'sunrise-client-render' || startsWith(matrix.shard, 'sunrise-client-render#')
+        run: |
+          witness=$(mktemp -d "$RUNNER_TEMP/lightmap-witness.XXXXXX")
+          python3 tools/ci/with_xvfb.py python3 tools/test_lightmap_parity.py --prepare-witness "$witness" --env-file "$GITHUB_ENV"
       - name: Run the ignored tests that need prepared data
         env:
           SHARD: ${{ matrix.shard }}

@@ -1,6 +1,12 @@
 use super::*;
 
-fn run(item: &str, maxes: [Option<i32>; 2], damages: [u32; 2], remove: bool) -> Option<ItemStack> {
+/// The repaired stack and its `ItemStack.getMaxDamage`, which falls back to the item's own component.
+fn run(
+    item: &str,
+    maxes: [Option<i32>; 2],
+    damages: [u32; 2],
+    remove: bool,
+) -> Option<(ItemStack, i32)> {
     let root = std::path::PathBuf::from(
         std::env::var_os("SUNRISE_TEST_RESOURCES").expect("prepared resources"),
     );
@@ -38,27 +44,29 @@ fn run(item: &str, maxes: [Option<i32>; 2], damages: [u32; 2], remove: bool) -> 
     if !Special::RepairItem.matches(&ctx, &input) {
         return None;
     }
-    Special::RepairItem.assemble(&ctx, &input)
+    let out = Special::RepairItem.assemble(&ctx, &input)?;
+    let max = out.max_damage(items.get(&out.item));
+    Some((out, max))
 }
 
 #[test]
 #[ignore = "daily"]
 fn repair_overridden_durability() {
-    let out = run(
+    let (out, max) = run(
         "minecraft:diamond_pickaxe",
         [Some(100), Some(100)],
         [60, 70],
         false,
     )
     .unwrap();
-    assert_eq!(out.max_damage(None), 100);
+    assert_eq!(max, 100);
     assert_eq!(out.damage, 25);
 }
 
 #[test]
 #[ignore = "daily"]
 fn repair_added_durability() {
-    let out = run(
+    let (out, max) = run(
         "minecraft:totem_of_undying",
         [Some(10), Some(10)],
         [3, 3],
@@ -66,7 +74,7 @@ fn repair_added_durability() {
     )
     .unwrap();
     assert_eq!(&*out.item, "minecraft:totem_of_undying");
-    assert_eq!(out.max_damage(None), 10);
+    assert_eq!(max, 10);
     assert_eq!(out.damage, 0);
     // A totem has no default `damage`: the result keeps it at 0, so it stays damageable.
     assert!(out.data().is_some_and(|d| d.explicit_zero_damage));
@@ -81,14 +89,19 @@ fn repair_removed_durability() {
 #[test]
 #[ignore = "daily"]
 fn repair_plain_pickaxes() {
-    let out = run(
+    let (out, max) = run(
         "minecraft:diamond_pickaxe",
         [None, None],
         [1000, 1200],
         false,
     )
     .unwrap();
-    assert_eq!(out.max_damage(None), 1561);
+    assert_eq!(max, 1561);
+    // `PatchedDataComponentMap.set` keeps no entry equal to the prototype's.
+    assert!(
+        out.data()
+            .is_none_or(|d| d.other("minecraft:max_damage").is_none())
+    );
     assert_eq!(out.damage, 561);
 }
 
@@ -96,14 +109,14 @@ fn repair_plain_pickaxes() {
 #[ignore = "daily"]
 fn repair_takes_the_larger_maximum() {
     // remaining = (100 - 60) + (200 - 150) + 200 * 5 / 100 = 40 + 50 + 10 = 100
-    let out = run(
+    let (out, max) = run(
         "minecraft:diamond_pickaxe",
         [Some(100), Some(200)],
         [60, 150],
         false,
     )
     .unwrap();
-    assert_eq!(out.max_damage(None), 200);
+    assert_eq!(max, 200);
     assert_eq!(out.damage, 100);
 }
 
@@ -111,13 +124,13 @@ fn repair_takes_the_larger_maximum() {
 #[ignore = "daily"]
 fn repair_clamps_damage_above_the_maximum() {
     // Both stacks claim damage 150 of 100: each counts as fully broken, so remaining = 0 + 0 + 100 * 5 / 100 = 5.
-    let out = run(
+    let (out, max) = run(
         "minecraft:diamond_pickaxe",
         [Some(100), Some(100)],
         [150, 150],
         false,
     )
     .unwrap();
-    assert_eq!(out.max_damage(None), 100);
+    assert_eq!(max, 100);
     assert_eq!(out.damage, 95);
 }

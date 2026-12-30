@@ -39,6 +39,7 @@ pub mod hud_mode;
 pub(crate) mod indirect_draw;
 pub(crate) mod key_mapping;
 pub(crate) mod keyframe_animation;
+pub(crate) mod map_decoration_renderers;
 pub(crate) mod menu_screen;
 pub(crate) mod mod_key_refusal;
 // hidden: module of an API-owned render value; mods use the re-export

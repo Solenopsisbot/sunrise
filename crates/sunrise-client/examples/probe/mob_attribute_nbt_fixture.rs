@@ -140,7 +140,8 @@ pub fn main() -> sunrise_client::Result<()> {
         };
         let read_names: &[Value] = case["read"].as_array().map_or(&[], Vec::as_slice);
         let (reads, health, saved_tag) = if entity == "minecraft:armor_stand" {
-            let (mut stand, at, ..) = entity_nbt::armor_stand_from_nbt(&tag).ok_or("stand")?;
+            let (mut stand, at, ..) =
+                entity_nbt::armor_stand_from_nbt(&tag, &Default::default()).ok_or("stand")?;
             let base = stand_base(at);
             let mut live = std::mem::take(&mut stand.live);
             run(&mut live, &mut stand.equipment, &Vec::new);
@@ -220,7 +221,8 @@ pub fn main() -> sunrise_client::Result<()> {
         if case["reload"].as_bool().unwrap_or(false) {
             let (reload_reads, reload_saved) = if entity == "minecraft:armor_stand" {
                 let (stand, at, ..) =
-                    entity_nbt::armor_stand_from_nbt(&saved_tag).ok_or("stand")?;
+                    entity_nbt::armor_stand_from_nbt(&saved_tag, &Default::default())
+                        .ok_or("stand")?;
                 let base = stand_base(at);
                 let reads: Vec<Option<(f64, f64)>> = read_names
                     .iter()

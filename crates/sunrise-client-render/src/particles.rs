@@ -9,6 +9,7 @@ use crate::{
     blocks::{BlockFacts, Fluid},
     hud::Rect,
     mesher::Vertex,
+    mod_hooks::ParticleOutcome,
     world::World,
 };
 use glam::{DVec3, Quat, Vec3 as FVec3};
@@ -29,6 +30,7 @@ pub use sunrise_level::particle_options::{
     Burst, ParticleOptions, around_self, entity_event_burst, item_use_particles,
 };
 pub use sunrise_level::potent_sulfur_level::SulfurLevel;
+use sunrise_level::random_source::unique_seed;
 use sunrise_world::block_collision::BlockCollisionRegistry;
 
 pub use sunrise_game_data::particle_type::ParticleType;
@@ -950,6 +952,17 @@ impl PendingParticle {
     }
 }
 
+/// A sound that follows the local player (`ClientLevel.playPlayerSound`), with its drawn seed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerSound {
+    pub event: &'static str,
+    /// `SoundSource` index.
+    pub source: usize,
+    pub volume: f32,
+    pub pitch: f32,
+    pub seed: i64,
+}
+
 thread_local! {
     static REQUESTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -1036,11 +1049,15 @@ pub struct ParticleEngine {
     /// Local sounds requested by particles (dripstone drips, firework bursts):
     /// (event, position, volume, pitch, distanceDelay, `SoundSource` index or the event's own).
     pub sounds: Vec<(&'static str, [f64; 3], f32, f32, bool, Option<usize>)>,
+    /// `ClientLevel.playPlayerSound` requests: the game binds each to its local player.
+    pub player_sounds: Vec<PlayerSound>,
     /// How many of each type were made, for `sunrise-ctl status`.
     made: std::collections::BTreeMap<&'static str, u64>,
     /// The item particles' sprites (`BreakingItemParticle`'s slime ball, snowball
     /// and cobweb models, resolved for the ground), one per model layer.
     pub item_sprites: HashMap<ParticleType, Vec<String>>,
+    /// Types bound to vanilla's item-fragment provider (`ParticleProviders::register_special_item`).
+    item_fragments: HashSet<ParticleKey>,
 }
 /// `ElderGuardianParticle.lifetime`.
 pub const ELDER_GUARDIAN_LIFETIME: i32 = 30;
@@ -1102,10 +1119,33 @@ fn below_half_pixel(radius: f64, distance_squared: f64, pixel_focal_length: f32)
         && projected_limit * projected_limit < distance_squared
 }
 
+/// The options edited by the particle hook, borrowed unchanged otherwise.
+fn edited<'a>(
+    options: &'a ParticleOptions,
+    outcome: ParticleOutcome,
+) -> std::borrow::Cow<'a, ParticleOptions> {
+    match outcome {
+        ParticleOutcome::Edit {
+            color,
+            to_color,
+            scale,
+            lifetime,
+        } => {
+            let mut o = options.clone();
+            o.color = color;
+            o.to_color = to_color;
+            o.scale = scale;
+            o.lifetime = lifetime;
+            std::borrow::Cow::Owned(o)
+        }
+        _ => std::borrow::Cow::Borrowed(options),
+    }
+}
+
 impl ParticleEngine {
     /// Build the particle tables without loading any presentation resources.
     pub fn without_sprites() -> Self {
-        Self::with_factories(&[], HashMap::new())
+        Self::with_factories(&[], &mod_api::ParticleProviderTable::default())
     }
 
     pub fn new(
@@ -1113,7 +1153,7 @@ impl ParticleEngine {
         atlas: &HashMap<String, Rect>,
         translucent: &HashSet<String>,
     ) -> Self {
-        let mut engine = Self::with_factories(groups::registered(), native::registered().clone());
+        let mut engine = Self::with_factories(groups::registered(), native::registered());
         engine.reload(root, atlas, translucent);
         engine
     }
@@ -1124,7 +1164,7 @@ impl ParticleEngine {
         atlas: &HashMap<String, Rect>,
         translucent: &HashSet<String>,
     ) -> Self {
-        let mut engine = Self::with_factories(&[], HashMap::new());
+        let mut engine = Self::with_factories(&[], &mod_api::ParticleProviderTable::default());
         engine.reload(root, atlas, translucent);
         engine
     }
@@ -1136,7 +1176,7 @@ impl ParticleEngine {
         atlas: &HashMap<String, Rect>,
         providers: mod_api::ParticleProviderRegistry,
     ) -> Self {
-        let mut engine = Self::with_factories(&[], providers.into_providers());
+        let mut engine = Self::with_factories(&[], &providers.into_providers());
         engine.reload(root, atlas, &HashSet::new());
         engine
     }
@@ -1148,25 +1188,27 @@ impl ParticleEngine {
         translucent: &HashSet<String>,
         factories: &[groups::Factory],
     ) -> Self {
-        let mut engine = Self::with_factories(factories, HashMap::new());
+        let mut engine =
+            Self::with_factories(factories, &mod_api::ParticleProviderTable::default());
         engine.reload(root, atlas, translucent);
         engine
     }
 
     fn with_factories(
         factories: &[groups::Factory],
-        providers: HashMap<ParticleKey, Arc<ParticleProviderFactory>>,
+        providers: &mod_api::ParticleProviderTable,
     ) -> Self {
         Self {
             particles: Vec::new(),
             groups: groups::Group::all(factories),
             pending: Vec::new(),
             spawned_in_tick: None,
-            random: LegacyRandom::new(0x7061_7274),
-            level_random: std::cell::RefCell::new(LegacyRandom::new(0x6c65_7665)),
-            spell_random: LegacyRandom::new(0x7370_656c),
+            // Vanilla makes each of these with an unseeded `RandomSource.create()`.
+            random: LegacyRandom::new(unique_seed()),
+            level_random: std::cell::RefCell::new(LegacyRandom::new(unique_seed())),
+            spell_random: LegacyRandom::new(unique_seed()),
             scope_eye: None,
-            seeds: LegacyRandom::new(0x7365_6564),
+            seeds: LegacyRandom::new(unique_seed()),
             requested: None,
             created_requests: None,
             names: Vec::new(),
@@ -1175,7 +1217,8 @@ impl ParticleEngine {
             sets: HashMap::new(),
             mod_sets: HashMap::new(),
             typed_sets: HashMap::new(),
-            providers,
+            providers: providers.providers().clone(),
+            item_fragments: providers.item_fragments().clone(),
             block_state_source: || None,
             mod_hooks: crate::mod_hooks::ModHooks::default(),
             provided_live: Arc::default(),
@@ -1195,6 +1238,7 @@ impl ParticleEngine {
             camera: [0.0; 3],
             particle_level: 0,
             sounds: Vec::new(),
+            player_sounds: Vec::new(),
             made: Default::default(),
             item_sprites: HashMap::new(),
         }
@@ -1209,6 +1253,10 @@ impl ParticleEngine {
     /// The mods' hooks this engine calls; see [`crate::mod_hooks`].
     pub fn set_mod_hooks(&mut self, hooks: crate::mod_hooks::ModHooks) {
         self.mod_hooks = hooks;
+    }
+    /// Whether `key` is bound to vanilla's item-fragment provider.
+    pub fn is_item_fragment(&self, key: ParticleKey) -> bool {
+        self.item_fragments.contains(&key)
     }
     /// `onResourceManagerReload`: sprite rects and sets come from the
     /// reloaded atlas and pack; a live particle keeps drawing its sprite by
@@ -1571,6 +1619,23 @@ impl ParticleEngine {
     pub fn next_level_random_long(&self) -> i64 {
         self.level_random.borrow_mut().next_long()
     }
+    /// `ClientLevel.playPlayerSound`: the seed is `ClientLevel.random`'s next long.
+    pub fn play_player_sound(
+        &mut self,
+        event: &'static str,
+        source: usize,
+        volume: f32,
+        pitch: f32,
+    ) {
+        let seed = self.level_random.get_mut().next_long();
+        self.player_sounds.push(PlayerSound {
+            event,
+            source,
+            volume,
+            pitch,
+            seed,
+        });
+    }
     /// `ClientLevel.addParticle`: dropped beyond 32 blocks of the camera unless
     /// the type overrides the limiter, and thinned by the Particles option.
     pub fn add(&mut self, options: &ParticleOptions, p: [f64; 3], v: [f64; 3]) {
@@ -1589,16 +1654,12 @@ impl ParticleEngine {
         override_limiter: bool,
         always_show: bool,
     ) -> bool {
-        let type_override = options
-            .typed_particle
-            .as_ref()
-            .map_or_else(|| options.ty.override_limiter(), |(_, flag)| *flag);
         self.do_add_particle(
             level,
             options,
             p,
             v,
-            override_limiter || type_override,
+            override_limiter || options.override_limiter,
             always_show,
         )
     }
@@ -1624,14 +1685,15 @@ impl ParticleEngine {
         override_limiter: bool,
         always_show: bool,
     ) -> bool {
-        if !self.mods_admit(options, &mut p, &mut v, override_limiter, always_show) {
+        let outcome = self.mods_particle(options, &mut p, &mut v, override_limiter, always_show);
+        if outcome == ParticleOutcome::Drop {
             return true;
         }
-        if self.capture(options, p, v) {
+        if self.requested.is_some() && self.capture(&edited(options, outcome), p, v) {
             return true;
         }
         if self.admit_particle_at(p, override_limiter, always_show) {
-            self.create_with_level(level, options, p, v)
+            self.create_with_level(level, &edited(options, outcome), p, v)
         } else {
             true
         }
@@ -1647,21 +1709,22 @@ impl ParticleEngine {
         true
     }
 
-    /// `client_particle_add`, when a mod listens: false drops the particle, as does a
-    /// position or velocity a listener left non-finite.
-    fn mods_admit(
+    fn mods_particle(
         &self,
         options: &ParticleOptions,
         p: &mut [f64; 3],
         v: &mut [f64; 3],
         override_limiter: bool,
         always_show: bool,
-    ) -> bool {
+    ) -> ParticleOutcome {
         let Some(hook) = self.mod_hooks.particle_add else {
-            return true;
+            return ParticleOutcome::Keep;
         };
-        hook(options, p, v, override_limiter, always_show)
-            && p.iter().chain(v.iter()).all(|x| x.is_finite())
+        let outcome = hook(options, p, v, override_limiter, always_show);
+        if outcome == ParticleOutcome::Drop || !p.iter().chain(v.iter()).all(|x| x.is_finite()) {
+            return ParticleOutcome::Drop;
+        }
+        outcome
     }
 
     /// An option its caller admitted already (`ClientLevel.doAddParticle` admits before it
@@ -1676,12 +1739,13 @@ impl ParticleEngine {
         mut v: [f64; 3],
         override_limiter: bool,
     ) -> bool {
-        if !self.mods_admit(options, &mut p, &mut v, override_limiter, false)
-            || !override_limiter && !self.within_limiter_distance(p)
+        let outcome = self.mods_particle(options, &mut p, &mut v, override_limiter, false);
+        if outcome == ParticleOutcome::Drop || !override_limiter && !self.within_limiter_distance(p)
         {
             return true;
         }
-        self.capture(options, p, v) || self.create_with_level(level, options, p, v)
+        let options = edited(options, outcome);
+        self.capture(&options, p, v) || self.create_with_level(level, &options, p, v)
     }
 
     /// The limiter's 32 blocks around the camera.
@@ -2042,6 +2106,55 @@ impl ParticleEngine {
             }
         }
         q
+    }
+
+    fn make_breaking_item(
+        &mut self,
+        ty: ParticleType,
+        layers: &[String],
+        tint: Option<[f32; 4]>,
+        p: [f64; 3],
+        v: [f64; 3],
+        r: &mut LegacyRandom,
+    ) -> Particle {
+        let sprite = if ty == ParticleType::SulfurCubeGoo {
+            self.first(ty)
+        } else if layers.is_empty() {
+            Sprite::Index(u32::MAX)
+        } else {
+            let i = self.random.next_int_bound(layers.len() as i32).unwrap_or(0);
+            Sprite::Named(layers[i as usize].clone())
+        };
+        let mut q = Particle::moving(r, ty, p, [0.0; 3]);
+        q.sprite = sprite;
+        q.gravity = 1.0;
+        q.size /= 2.0;
+        let uo = r.next_float() * 3.0;
+        let vo = r.next_float() * 3.0;
+        q.uv = [(uo + 1.0) / 4.0, vo / 4.0, uo / 4.0, (vo + 1.0) / 4.0];
+        if let Some(color) = tint {
+            for i in 0..3 {
+                q.rgba[i] *= color[i];
+            }
+        }
+        if ty == ParticleType::Item {
+            for i in 0..3 {
+                q.velocity[i] = q.velocity[i] * f64::from(0.1f32) + v[i];
+            }
+        }
+        q
+    }
+
+    pub(super) fn make_item_fragment(
+        &mut self,
+        o: &ParticleOptions,
+        p: [f64; 3],
+        v: [f64; 3],
+        seed: i64,
+    ) -> Option<Particle> {
+        let layers = o.item.as_deref()?;
+        let mut local = LegacyRandom::new(seed);
+        Some(self.make_breaking_item(ParticleType::Item, layers, None, p, v, &mut local))
     }
 
     #[allow(clippy::too_many_lines)]
@@ -3288,40 +3401,13 @@ impl ParticleEngine {
             }
             // BreakingItemParticle: a crumb of the item's sprite.
             T::Item | T::ItemSlime | T::ItemSnowball | T::ItemCobweb | T::SulfurCubeGoo => {
-                let sprite = if ty == T::SulfurCubeGoo {
-                    self.first(ty)
-                } else {
-                    // ItemStackRenderState.pickParticleMaterial.
-                    let layers = match ty {
-                        T::Item => o.item.clone().unwrap_or_default(),
-                        _ => self.item_sprites.get(&ty).cloned().unwrap_or_default(),
-                    };
-                    if layers.is_empty() {
-                        Sprite::Index(u32::MAX)
-                    } else {
-                        let i = self.random.next_int_bound(layers.len() as i32).unwrap_or(0);
-                        Sprite::Named(layers[i as usize].clone())
-                    }
+                let layers = match ty {
+                    T::SulfurCubeGoo => Vec::new(),
+                    T::Item => o.item.clone().unwrap_or_default(),
+                    _ => self.item_sprites.get(&ty).cloned().unwrap_or_default(),
                 };
-                let mut q = Particle::moving(r, ty, p, [0.0; 3]);
-                q.sprite = sprite;
-                q.gravity = 1.0;
-                q.size /= 2.0;
-                let uo = r.next_float() * 3.0;
-                let vo = r.next_float() * 3.0;
-                q.uv = [(uo + 1.0) / 4.0, vo / 4.0, uo / 4.0, (vo + 1.0) / 4.0];
-                // The spawn's colour, white unless a mod gave one (`ParticleOptions::with_color`).
-                if ty.is_item_crumb() {
-                    for i in 0..3 {
-                        q.rgba[i] *= o.color[i];
-                    }
-                }
-                if ty == T::Item {
-                    for i in 0..3 {
-                        q.velocity[i] = q.velocity[i] * f64::from(0.1f32) + v[i];
-                    }
-                }
-                q
+                let tint = ty.is_item_crumb().then_some(o.color);
+                self.make_breaking_item(ty, &layers, tint, p, v, r)
             }
             // FireworkParticles.OverlayParticle: the flash of an explosion.
             T::Flash => {
@@ -5230,6 +5316,69 @@ mod tests {
         });
     }
 
+    fn empty_engine() -> ParticleEngine {
+        ParticleEngine::new(
+            &ResourceSource::indexed(Default::default()),
+            &HashMap::new(),
+            &HashSet::new(),
+        )
+    }
+
+    /// The states of the own randoms of three new smoke particles.
+    fn particle_random_states(engine: &mut ParticleEngine) -> Vec<u64> {
+        for _ in 0..3 {
+            engine.add(
+                &ParticleOptions::simple(ParticleType::Smoke),
+                [0.0; 3],
+                [0.0; 3],
+            );
+        }
+        let states: Vec<_> = engine
+            .pending
+            .drain(..)
+            .map(|p| p.ordinary().expect("a smoke particle").random.state())
+            .collect();
+        assert_eq!(states.len(), 3);
+        states
+    }
+
+    /// `RandomSource.create()` seeds every generator apart, in one engine and between engines.
+    #[test]
+    fn new_engines_do_not_repeat_each_others_randoms() {
+        let (mut first, mut second) = (empty_engine(), empty_engine());
+        let draws: HashSet<i64> = [&mut first, &mut second]
+            .into_iter()
+            .flat_map(|engine| engine.next_randoms())
+            .collect();
+        assert_eq!(draws.len(), 6, "{draws:?}");
+        assert_ne!(
+            particle_random_states(&mut first),
+            particle_random_states(&mut second)
+        );
+    }
+
+    /// The explicit seeds replace the unseeded generators: the draws are `java.util.Random`'s.
+    #[test]
+    fn seeded_engines_repeat_exact_sequences() {
+        let (mut first, mut second) = (empty_engine(), empty_engine());
+        for engine in [&mut first, &mut second] {
+            engine.seed_randoms(0, 1, 42);
+            assert_eq!(
+                engine.next_randoms(),
+                [
+                    -4_962_768_465_676_381_896,
+                    -4_964_420_948_893_066_024,
+                    -5_025_562_857_975_149_833,
+                ]
+            );
+            engine.seed_particle_randoms(719);
+        }
+        let states = particle_random_states(&mut first);
+        assert_eq!(states, particle_random_states(&mut second));
+        first.seed_particle_randoms(719);
+        assert_eq!(states, particle_random_states(&mut first), "seeded again");
+    }
+
     /// An entity effect takes its colour and alpha from the option, and its spell behaviour
     /// restores that alpha; a trail lasts the ticks the option gives, `-1` included.
     #[test]
@@ -6735,13 +6884,19 @@ mod tests {
         velocity: &mut [f64; 3],
         _: bool,
         _: bool,
-    ) -> bool {
+    ) -> ParticleOutcome {
         match options.ty {
             ParticleType::Portal => pos[0] += 100.0,
             ParticleType::Cloud => velocity[1] = f64::NAN,
-            _ => return options.ty != ParticleType::Flame,
+            _ => {
+                return if options.ty == ParticleType::Flame {
+                    ParticleOutcome::Drop
+                } else {
+                    ParticleOutcome::Keep
+                };
+            }
         }
-        true
+        ParticleOutcome::Keep
     }
 
     #[test]
@@ -6759,6 +6914,65 @@ mod tests {
         assert_eq!(requested.len(), 1);
         assert_eq!(requested[0].0.ty, ParticleType::Portal);
         assert_eq!(requested[0].1, [101.0, 2.0, 3.0]);
+    }
+
+    /// Moves portals, drops flames and recolours and resizes the rest.
+    fn recolour_hook(
+        options: &ParticleOptions,
+        pos: &mut [f64; 3],
+        velocity: &mut [f64; 3],
+        _: bool,
+        _: bool,
+    ) -> ParticleOutcome {
+        match options.ty {
+            ParticleType::Portal => pos[0] += 100.0,
+            ParticleType::Cloud => velocity[1] = f64::NAN,
+            ParticleType::Flame => return ParticleOutcome::Drop,
+            _ => {}
+        }
+        assert_eq!(*pos, [1.0, 2.0, 3.0]);
+        ParticleOutcome::Edit {
+            color: [0.25, 0.5, 0.75, 1.0],
+            to_color: [1.0, 0.0, 0.5],
+            scale: 2.5,
+            lifetime: Some(7),
+        }
+    }
+
+    #[test]
+    fn mod_hook_recolours_and_retimes_admitted_particles_only() {
+        let mut engine = hooked_engine(recolour_hook);
+        engine.requested = Some(Vec::new());
+        engine.add(
+            &ParticleOptions::dust([1.0, 0.0, 0.0], 1.0),
+            [1.0, 2.0, 3.0],
+            [0.0; 3],
+        );
+        engine.add(
+            &ParticleOptions::simple(ParticleType::Flame),
+            [1.0, 2.0, 3.0],
+            [0.0; 3],
+        );
+        let requested = engine.requested.take().unwrap();
+        assert_eq!(requested.len(), 1);
+        assert_eq!(requested[0].0.color, [0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(requested[0].0.to_color, [1.0, 0.0, 0.5]);
+        assert_eq!(requested[0].0.scale, 2.5);
+        assert_eq!(requested[0].0.lifetime, Some(7));
+        assert_eq!(requested[0].1, [1.0, 2.0, 3.0]);
+        // Created for real, the lifetime edit replaces the provider's lifetime.
+        engine.add(
+            &ParticleOptions::dust([1.0, 0.0, 0.0], 1.0),
+            [1.0, 2.0, 3.0],
+            [0.0; 3],
+        );
+        assert_eq!(engine.pending.len(), 1);
+        assert_eq!(
+            engine.pending[0]
+                .ordinary()
+                .map(|particle| particle.lifetime),
+            Some(7)
+        );
     }
 
     #[test]

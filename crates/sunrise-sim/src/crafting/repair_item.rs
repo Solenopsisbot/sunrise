@@ -83,6 +83,8 @@ pub(super) fn assemble(ctx: &Context, stacks: &[&ItemStack]) -> Option<ItemStack
         }
     }
     out.set_crafting_enchantments(curses);
+    // Two of an unpatched item leave its own durability, and a full repair its own damage: no patch.
+    ctx.recipes.stack_defaults.settle(&mut out);
     Some(out)
 }
 

@@ -23,5 +23,5 @@ pub use pack::{
 };
 pub use settings::{
     General, clock_for_kind, has_template, kind_by_name, register_templates, settings_by_name,
-    settings_for_kind, templates,
+    settings_for_kind, template_kind, templates,
 };

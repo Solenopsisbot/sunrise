@@ -867,7 +867,7 @@ pub(crate) mod bell_command_identity_tests {
                 assert_eq!(tag.get("x"), Some(&Tag::Int(-3)));
                 assert_eq!(tag.get("y"), Some(&Tag::Int(204)));
                 assert_eq!(tag.get("z"), Some(&Tag::Int(11)));
-                let (pos, back) = save::decode_block_entity(&tag).unwrap();
+                let (pos, back) = save::decode_block_entity(&tag, &Default::default()).unwrap();
                 assert_eq!(pos, (-3, 204, 11));
                 assert_eq!(back.id(), "minecraft:bell");
                 assert!(game.run_command(

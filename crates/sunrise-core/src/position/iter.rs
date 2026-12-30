@@ -69,6 +69,13 @@ impl BlockBoxIter {
             count: count as usize,
         })
     }
+    /// The last position this iterator gives.
+    pub fn end(&self) -> BlockPos {
+        let [x, y, z] = std::array::from_fn(|i| {
+            self.start[i].wrapping_add(self.steps[i].wrapping_mul(self.sizes[i] as i32 - 1))
+        });
+        BlockPos::new(x, y, z)
+    }
 }
 impl Iterator for BlockBoxIter {
     type Item = BlockPos;
@@ -145,6 +152,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![BlockPos::new(0, 0, 0), a, b, BlockPos::new(-1, 1, 0)]
         );
+        for direction in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(-1.0, 2.0, -0.5)] {
+            let cells = BlockPos::between_corners_in_direction(a, b, direction).unwrap();
+            assert_eq!(Some(cells.end()), cells.last());
+        }
+        assert_eq!(BlockPos::between_closed(a, b).unwrap().end(), b);
         assert_eq!(
             BlockPos::between_closed_box(Aabb::unit_cube(Vec3::ZERO))
                 .unwrap()

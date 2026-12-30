@@ -28,7 +28,7 @@ fn a_wither_skull_keeps_whether_it_is_dangerous() {
         ("Motion", doubles(&[0.0, 0.0, 0.0])),
         ("dangerous", Tag::Byte(1)),
     ]);
-    let mut skull = fireball_from_nbt(&blue, None).unwrap();
+    let mut skull = fireball_from_nbt(&blue, None, &Default::default()).unwrap();
     assert_eq!(skull.kind, ProjectileKind::WitherSkull { dangerous: true });
     assert!(saved_with_chunk(&skull));
     skull.age = 5;
@@ -42,7 +42,7 @@ fn a_wither_skull_keeps_whether_it_is_dangerous() {
         ("id", Tag::String("minecraft:wither_skull".into())),
         ("Pos", doubles(&[0.0, 0.0, 0.0])),
     ]);
-    let skull = fireball_from_nbt(&black, None).unwrap();
+    let skull = fireball_from_nbt(&black, None, &Default::default()).unwrap();
     assert_eq!(skull.kind, ProjectileKind::WitherSkull { dangerous: false });
     let back = fireball_to_nbt(&skull, &base_of(&black), None, None, &Default::default()).unwrap();
     assert_eq!(number(back.get("dangerous")), Some(0));
@@ -57,7 +57,7 @@ fn a_fireball_round_trips_its_flight() {
         ("ExplosionPower", Tag::Byte(4)),
         ("acceleration_power", Tag::Double(0.0f64.to_bits())),
     ]);
-    let p = fireball_from_nbt(&raw, None).unwrap();
+    let p = fireball_from_nbt(&raw, None, &Default::default()).unwrap();
     assert_eq!(p.kind, ProjectileKind::LargeFireball { power: 4 });
     assert_eq!(p.acceleration, 0.0);
     let back = fireball_to_nbt(&p, &base_of(&raw), None, None, &Default::default()).unwrap();
@@ -76,7 +76,7 @@ fn a_fireball_round_trips_its_flight() {
         ("id", Tag::String("minecraft:fireball".into())),
         ("Pos", doubles(&[0.0, 0.0, 0.0])),
     ]);
-    let p = fireball_from_nbt(&plain, None).unwrap();
+    let p = fireball_from_nbt(&plain, None, &Default::default()).unwrap();
     assert_eq!(
         (p.kind, p.acceleration),
         (ProjectileKind::LargeFireball { power: 1 }, 0.1)
@@ -93,7 +93,12 @@ fn a_fireball_round_trips_its_flight() {
             ("id", Tag::String(id.into())),
             ("Pos", doubles(&[0.0, 0.0, 0.0])),
         ]);
-        assert_eq!(fireball_from_nbt(&tag, None).unwrap().kind, kind);
+        assert_eq!(
+            fireball_from_nbt(&tag, None, &Default::default())
+                .unwrap()
+                .kind,
+            kind
+        );
     }
 }
 
@@ -102,7 +107,7 @@ fn a_fireball_round_trips_its_flight() {
 #[test]
 fn a_fireball_saves_its_item() {
     let item_of = |tag: &Tag| {
-        let item = tag.get("Item").and_then(item_from_nbt).unwrap();
+        let item = tag.get("Item").and_then(item_from_nbt_as_written).unwrap();
         (item.item.to_string(), item.count)
     };
     let base = entity([1, 2, 3, 4], Vec3::ZERO);
@@ -111,7 +116,7 @@ fn a_fireball_saves_its_item() {
             ("id", Tag::String(id.into())),
             ("Pos", doubles(&[0.0, 0.0, 0.0])),
         ]);
-        let p = fireball_from_nbt(&plain, None).unwrap();
+        let p = fireball_from_nbt(&plain, None, &Default::default()).unwrap();
         let back = fireball_to_nbt(&p, &base, None, Some(&plain), &Default::default()).unwrap();
         assert_eq!(
             item_of(&back),
@@ -128,7 +133,7 @@ fn a_fireball_saves_its_item() {
                 &Default::default(),
             ),
         );
-        let p = fireball_from_nbt(&loaded, None).unwrap();
+        let p = fireball_from_nbt(&loaded, None, &Default::default()).unwrap();
         let held = p.item.as_ref().unwrap();
         assert_eq!((&*held.item, held.count), ("minecraft:diamond", 1), "{id}");
         // `addAdditionalSaveData` writes `getItem()`: the item in the
@@ -155,7 +160,7 @@ fn a_fireball_saves_its_item() {
                 &Default::default(),
             ),
         );
-        let p = fireball_from_nbt(&empty, None).unwrap();
+        let p = fireball_from_nbt(&empty, None, &Default::default()).unwrap();
         let back = fireball_to_nbt(&p, &base, None, Some(&empty), &Default::default()).unwrap();
         assert_eq!(
             item_of(&back),
@@ -168,7 +173,7 @@ fn a_fireball_saves_its_item() {
         ("id", Tag::String("minecraft:wind_charge".into())),
         ("Pos", doubles(&[0.0, 0.0, 0.0])),
     ]);
-    let p = fireball_from_nbt(&wind, None).unwrap();
+    let p = fireball_from_nbt(&wind, None, &Default::default()).unwrap();
     let back = fireball_to_nbt(&p, &base, None, Some(&wind), &Default::default()).unwrap();
     assert!(back.get("Item").is_none());
 }
@@ -194,7 +199,7 @@ fn a_summoned_potion_flies_as_the_item_its_compound_names() {
         );
         assert!(saved_with_chunk(&p));
         let tag = throwable_to_nbt(&p, &base_of(&bare), None, None, &Default::default()).unwrap();
-        let item = tag.get("Item").and_then(item_from_nbt).unwrap();
+        let item = tag.get("Item").and_then(item_from_nbt_as_written).unwrap();
         assert_eq!((&*item.item, item.count), (id, 1));
         assert_eq!(item.potion(), None);
     }
@@ -226,7 +231,7 @@ fn a_summoned_potion_flies_as_the_item_its_compound_names() {
         &Default::default(),
     )
     .unwrap();
-    let item = tag.get("Item").and_then(item_from_nbt).unwrap();
+    let item = tag.get("Item").and_then(item_from_nbt_as_written).unwrap();
     assert_eq!(item.potion(), Some("minecraft:harming"));
     // A lingering potion is its own entity type.
     let lingering = Tag::compound([
@@ -256,7 +261,7 @@ fn wind_charges_in_flight_are_saved_and_read_back() {
             ("NoGravity", Tag::Byte(1)),
             ("acceleration_power", Tag::Double(0.1_f64.to_bits())),
         ]);
-        let p = fireball_from_nbt(&saved, None).unwrap();
+        let p = fireball_from_nbt(&saved, None, &Default::default()).unwrap();
         assert_eq!(p.kind.id(), id);
         assert!(saved_with_chunk(&p), "{id}");
         let tag = fireball_to_nbt(
@@ -291,7 +296,7 @@ fn a_lingering_potion_keeps_its_type_whatever_item_it_flies_as() {
     assert_eq!(p.kind.id(), "minecraft:lingering_potion");
     let back = throwable_to_nbt(&p, &base_of(&tag), None, Some(&tag), &Default::default()).unwrap();
     assert_eq!(kind(&back).as_deref(), Some("minecraft:lingering_potion"));
-    let item = back.get("Item").and_then(item_from_nbt).unwrap();
+    let item = back.get("Item").and_then(item_from_nbt_as_written).unwrap();
     assert_eq!(&*item.item, "minecraft:splash_potion");
 }
 
@@ -372,7 +377,12 @@ fn a_summoned_painting_or_frame_has_no_block_pos_and_sits_at_its_position() {
         ("Pos", doubles(&[-0.5, 80.0, 6.5])),
         ("Facing", Tag::Byte(1)),
     ]);
-    assert_eq!(item_frame_from_nbt(&frame).unwrap().pos, [-1, 80, 6]);
+    assert_eq!(
+        item_frame_from_nbt(&frame, &Default::default())
+            .unwrap()
+            .pos,
+        [-1, 80, 6]
+    );
     // BlockAttachedEntity.readAdditionalSaveData: a block_pos 16 blocks or
     // more from the Pos block is refused for that block.
     let mut far = painting.clone();
@@ -406,7 +416,7 @@ fn frame_missing_facing_loads_down_and_valid_directions_round_trip() {
             if let Some(direction) = facing {
                 put(&mut tag, "Facing", Tag::Byte(direction));
             }
-            let frame = item_frame_from_nbt(&tag).unwrap();
+            let frame = item_frame_from_nbt(&tag, &Default::default()).unwrap();
             assert_eq!(frame.kind(), kind);
             assert!(frame.fixed);
             assert_eq!(
@@ -461,12 +471,17 @@ fn frame_rotation_uses_signed_byte_value_and_round_trips() {
             if let Some(rotation) = rotation {
                 put(&mut tag, "ItemRotation", rotation);
             }
-            let frame = item_frame_from_nbt(&tag).unwrap();
+            let frame = item_frame_from_nbt(&tag, &Default::default()).unwrap();
             assert_eq!(frame.rotation, expected, "{kind}: {tag:?}");
             for raw in [None, Some(&tag)] {
                 let saved = item_frame_to_nbt(&frame, [1, 2, 3, 4], raw, &Default::default());
                 assert_eq!(saved.get("ItemRotation"), Some(&Tag::Byte(expected)));
-                assert_eq!(item_frame_from_nbt(&saved).unwrap().rotation, expected);
+                assert_eq!(
+                    item_frame_from_nbt(&saved, &Default::default())
+                        .unwrap()
+                        .rotation,
+                    expected
+                );
             }
         }
     }
@@ -484,7 +499,7 @@ fn a_named_frame_drops_with_its_custom_name() {
             ("Facing", Tag::Byte(2)),
             ("CustomName", string("Gallery")),
         ]);
-        let frame = item_frame_from_nbt(&tag).unwrap();
+        let frame = item_frame_from_nbt(&tag, &Default::default()).unwrap();
         let stack = frame.item_stack_with_data();
         assert_eq!(&*stack.item, id);
         assert_eq!(stack.count, 1);
@@ -497,7 +512,7 @@ fn a_named_frame_drops_with_its_custom_name() {
         ("Pos", doubles(&[0.5, 64.0, 0.5])),
         ("Facing", Tag::Byte(3)),
     ]);
-    let frame = item_frame_from_nbt(&bare).unwrap();
+    let frame = item_frame_from_nbt(&bare, &Default::default()).unwrap();
     assert!(frame.custom_name.is_none());
     assert!(frame.item_stack_with_data().custom_name().is_none());
     assert!(
@@ -522,7 +537,7 @@ fn projectile_shot_flag_round_trips_independently_of_age() {
                 ("HasBeenShot", Tag::Byte(shot)),
             ]);
             let mut p = throwable_from_nbt(&raw, None)
-                .or_else(|| fireball_from_nbt(&raw, None))
+                .or_else(|| fireball_from_nbt(&raw, None, &Default::default()))
                 .or_else(|| spit_or_bullet_from_nbt(&raw, None, None))
                 .unwrap();
             assert_eq!(p.has_been_shot, shot != 0);
@@ -556,7 +571,7 @@ fn thrown_item_projectiles_round_trip_their_flight_item_and_owner() {
         let tag = throwable_to_nbt(&p, &base, player, None, &Default::default()).unwrap();
         assert_eq!(super::kind(&tag).as_deref(), Some(id));
         // ThrowableItemProjectile: the item it flies as, by its default.
-        let item = tag.get("Item").and_then(item_from_nbt).unwrap();
+        let item = tag.get("Item").and_then(item_from_nbt_as_written).unwrap();
         assert_eq!((&*item.item, item.count), (id, 1));
         assert_eq!(number(tag.get("HasBeenShot")), Some(1));
         assert_eq!(uuid_from_tag(tag.get("Owner")), player);
@@ -605,7 +620,7 @@ fn thrown_item_projectiles_round_trip_their_flight_item_and_owner() {
     let egg = throwable_from_nbt(&raw, None).unwrap();
     let tag =
         throwable_to_nbt(&egg, &base_of(&raw), None, Some(&raw), &Default::default()).unwrap();
-    let item = tag.get("Item").and_then(item_from_nbt).unwrap();
+    let item = tag.get("Item").and_then(item_from_nbt_as_written).unwrap();
     assert_eq!(&*item.item, "minecraft:blue_egg");
     assert!(tag.get("LeftOwner").is_none() && tag.get("Owner").is_none());
     assert_eq!(number(tag.get("HasBeenShot")), Some(0));
@@ -720,7 +735,10 @@ fn throwable_item_codec_falls_back_on_rejected_input_and_never_lets_raw_override
         &Default::default(),
     )
     .unwrap();
-    let item = saved.get("Item").and_then(item_from_nbt).unwrap();
+    let item = saved
+        .get("Item")
+        .and_then(item_from_nbt_as_written)
+        .unwrap();
     assert_eq!(
         (&*item.item, item.count, item.potion()),
         ("minecraft:splash_potion", 1, Some("minecraft:harming"))
@@ -781,7 +799,7 @@ fn a_frame_does_not_save_mob_flags() {
             ("NoAI", Tag::Byte(1)),
             ("PersistenceRequired", Tag::Byte(1)),
         ]);
-        let frame = item_frame_from_nbt(&tag).unwrap();
+        let frame = item_frame_from_nbt(&tag, &Default::default()).unwrap();
         let saved = item_frame_to_nbt(&frame, [1, 2, 3, 4], Some(&tag), &Default::default());
         assert!(saved.get("NoAI").is_none(), "{kind}");
         assert!(saved.get("PersistenceRequired").is_none(), "{kind}");

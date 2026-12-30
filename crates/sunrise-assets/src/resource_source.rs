@@ -180,6 +180,25 @@ impl std::fmt::Debug for ResourceSource {
     }
 }
 
+/// The `Pack.getId` of each opened pack a composed source holds files of, kept with
+/// [`ResourceSource::cached`] on that source and read through [`ResourceSource::pack_id`].
+#[derive(Clone, Default)]
+pub struct PackIds(Vec<(ResourceSource, String)>);
+impl PackIds {
+    /// Name the pack whose files are read from `source`; the first name stays.
+    pub fn record(&mut self, source: &ResourceSource, id: &str) {
+        if self.id(source).is_none() {
+            self.0.push((source.clone(), id.to_owned()));
+        }
+    }
+    fn id(&self, source: &ResourceSource) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(known, _)| known.same_generation(source))
+            .map(|(_, id)| id.as_str())
+    }
+}
+
 /// Prepared registry tables, resource reads and disposable loader caches have
 /// separate locations. Archive resources never acquire a filesystem pathname.
 #[derive(Clone, Debug)]
@@ -558,6 +577,14 @@ impl ResourceSource {
         let memo = self.1.lock().unwrap_or_else(|e| e.into_inner());
         let value = memo.get(&std::any::TypeId::of::<T>())?;
         Arc::clone(value).downcast().ok()
+    }
+    /// The `Pack.getId` of the selected pack `file` is read from: none for vanilla's own files,
+    /// merged bytes, and a source not composed from packs.
+    pub fn pack_id(&self, file: &Resource) -> Option<String> {
+        let ResourceStorage::File { source, .. } = &file.0 else {
+            return None;
+        };
+        self.cached_get::<PackIds>()?.id(source).map(str::to_owned)
     }
     pub fn directory(root: PathBuf) -> Self {
         Self::from(Storage::Directory(root))

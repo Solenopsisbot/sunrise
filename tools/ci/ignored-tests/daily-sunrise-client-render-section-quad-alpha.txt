@@ -1,0 +1,1 @@
+sunrise-client-render gfx::section_quad_alpha_tests::translucent_section_quad_multiplies_sprite_alpha_without_affecting_vanilla_or_solid_emission lib daily gpu

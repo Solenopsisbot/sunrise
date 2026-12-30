@@ -1,0 +1,3 @@
+ids = ["hook:fluid_tooltip", "type:FluidTooltipEvent.advanced", "type:FluidTooltipEvent.player"]
+why = "#1130: fluid_tooltip carries the advanced-tooltip option (F3+H) and the local player when one exists. FluidStack::tooltip(host) gives a mod's own GUI the same lines and dispatch; a query made while the event is dispatched returns the game's own lines without firing it again."
+migrate = "Rebuild fluid_tooltip listeners against version 2. Existing listeners can continue reading stack and editing lines, or use event.advanced and event.player; hand-built FluidTooltipEvent literals must supply both, and exhaustive patterns must name them or use `..`."

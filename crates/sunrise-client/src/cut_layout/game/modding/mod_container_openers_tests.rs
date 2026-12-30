@@ -386,6 +386,552 @@ pub(crate) mod tests {
         });
     }
 
+    /// Replacement containers start their own opener counter independent of stale host/guest menus and family switches.
+    #[test]
+    #[ignore = "daily"]
+    fn a_replacement_counts_only_the_openers_of_its_own_block_entity() {
+        use sunrise_core::geometry::Vec3;
+        use sunrise_core::position::{BlockPos, ChunkPos};
+        use sunrise_gameplay_common::game::Hit;
+
+        type GameEvents = Arc<Mutex<Vec<(String, [i32; 3])>>>;
+        type ViewerNotices = Arc<Mutex<Vec<([i32; 3], u32, u32)>>>;
+        struct Recorder(GameEvents, ViewerNotices);
+        #[mod_api::__subscriptions]
+        impl Hooks for Recorder {
+            fn vanilla_game_event(
+                &self,
+                _: &mut dyn ServerHost,
+                event: &mut VanillaGameEventEvent<'_>,
+            ) -> Flow {
+                if event.event == "minecraft:container_open"
+                    || event.event == "minecraft:container_close"
+                {
+                    let pos = [
+                        event.pos[0].floor() as i32,
+                        event.pos[1].floor() as i32,
+                        event.pos[2].floor() as i32,
+                    ];
+                    self.0.lock().unwrap().push((event.event.to_owned(), pos));
+                }
+                Flow::Continue
+            }
+
+            fn mod_container_viewers(
+                &self,
+                _: &mut dyn ServerHost,
+                event: &mut ModContainerViewersEvent<'_>,
+            ) {
+                self.1
+                    .lock()
+                    .unwrap()
+                    .push((event.pos, event.previous, event.viewers));
+            }
+        }
+
+        let game_events = Arc::new(Mutex::new(Vec::new()));
+        let viewer_notices = Arc::new(Mutex::new(Vec::new()));
+        let mods = vec![ModEntry::new(
+            "replacement_openers_probe",
+            Box::new(Recorder(game_events.clone(), viewer_notices.clone())),
+        )]
+        .into();
+        let root = crate::prepared_test_root::prepared_root(&[]);
+        mod_platform::testing::with_mods(mods, || {
+            sunrise_gameplay::game::native_guest_turn_tests::with_guests_at(root, |game| {
+                game.with_turn(|game, lp| {
+                    use sunrise_gameplay::game::server_side::{ServerAtRef, ServerTurn};
+                    super::super::native_entity_refs::tests::prepare_entity_ticking_neighborhood(
+                        game,
+                        lp,
+                        ChunkPos::new(0, 0),
+                    );
+                    let mut host = sunrise_sim::motion::PlayerMotion::new(
+                        game.motion,
+                        Vec3::new(3.5, 64.0, 5.5),
+                    );
+                    host.entity_id = 11;
+                    game.hold_console_body(lp, Box::new(host));
+                    game.server.players.forged_actor().name = Some("host".into());
+                    super::super::native_entity_refs::tests::bind_local_player(game, lp, 11, 11);
+                    lp.pl.permission = 0;
+                    assert!(
+                        game.common.eye_position(&lp.common).is_some(),
+                        "host body must be installed so tick_container_reach runs validity checks"
+                    );
+                    let chest = game
+                        .pack
+                        .assets
+                        .registry
+                        .default_state("minecraft:chest")
+                        .unwrap();
+                    let barrel = game
+                        .pack
+                        .assets
+                        .registry
+                        .default_state("minecraft:barrel")
+                        .unwrap();
+                    let shulker = game
+                        .pack
+                        .assets
+                        .registry
+                        .default_state("minecraft:shulker_box")
+                        .unwrap();
+                    let stone = game
+                        .pack
+                        .assets
+                        .registry
+                        .default_state("minecraft:stone")
+                        .unwrap();
+                    let level = game.level(lp, "minecraft:overworld").unwrap();
+                    assert_eq!(
+                        game.level_set_block(lp, level, AT, chest, BlockUpdateFlags::NEIGHBORS),
+                        Ok(true)
+                    );
+                    game.set_allow_commands(true);
+                    assert!(
+                        game.run_command(lp, "forceload add 0 0"),
+                        "the chest must tick"
+                    );
+                    let hit_at = |pos: [i32; 3]| Hit {
+                        pos,
+                        inside: false,
+                        face: [0, 1, 0],
+                        point: [
+                            f64::from(pos[0]) + 0.5,
+                            f64::from(pos[1]) + 1.0,
+                            f64::from(pos[2]) + 0.5,
+                        ],
+                    };
+                    let use_host = |game: &mut sunrise_gameplay::game::ServerGame<'_>,
+                                    lp: &mut ServerTurn,
+                                    pos: [i32; 3]| {
+                        let hit = hit_at(pos);
+                        assert!(game.use_hand(lp, Some(&hit)).unwrap());
+                    };
+                    let use_guest = |game: &mut sunrise_gameplay::game::ServerGame<'_>,
+                                     lp: &mut ServerTurn,
+                                     conn: u32,
+                                     pos: [i32; 3]| {
+                        let hit = hit_at(pos);
+                        assert_eq!(
+                            game.as_player(lp, conn, |g, lp| g.use_hand(lp, Some(&hit)).unwrap()),
+                            Some(true)
+                        );
+                    };
+                    let take = |game: &mut sunrise_gameplay::game::ServerGame<'_>,
+                                lp: &mut ServerTurn,
+                                pos: [i32; 3]| {
+                        let lids: Vec<i32> = std::mem::take(&mut lp.lv.lan_queues.block_events)
+                            .into_iter()
+                            .filter_map(|(p, a, b, _)| (p == pos && a == 1).then_some(b))
+                            .collect();
+                        let sounds: Vec<String> = std::mem::take(&mut game.server.pending_sounds)
+                            .into_iter()
+                            .map(|s| s.event)
+                            .collect();
+                        let events: Vec<String> = std::mem::take(&mut *game_events.lock().unwrap())
+                            .into_iter()
+                            .filter_map(|(event, p)| (p == pos).then_some(event))
+                            .collect();
+                        let notices: Vec<(u32, u32)> =
+                            std::mem::take(&mut *viewer_notices.lock().unwrap())
+                                .into_iter()
+                                .filter_map(|(p, prev, count)| (p == pos).then_some((prev, count)))
+                                .collect();
+                        (lids, sounds, events, notices)
+                    };
+                    let take_queued_lids = |lp: &mut ServerTurn, pos: [i32; 3]| {
+                        let target = BlockPos::new(pos[0], pos[1], pos[2]);
+                        let mut out = Vec::new();
+                        lp.common.lv.block_ticks.retain_block_events(|e| {
+                            if e.pos == target && e.param_a == 1 {
+                                out.push(e.param_b);
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        out
+                    };
+                    let recount = |game: &mut sunrise_gameplay::game::ServerGame<'_>,
+                                   lp: &mut ServerTurn| {
+                        game.level_data.game_time += 5;
+                        game.tick_scheduled(lp).unwrap();
+                    };
+                    game.start_audio_capture();
+
+                    // Case 1: Guest B opens a replacement chest via normal block use before the five-tick recount runs.
+                    use_guest(game, lp, 12, AT);
+                    assert_eq!(lp.lv.lid_openers.get(&POS).copied(), Some(1));
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert_eq!(lids, [1]);
+                    assert!(sounds.iter().any(|s| s == "minecraft:block.chest.open"));
+                    assert_eq!(events, ["minecraft:container_open"]);
+                    let entity = lp.common.lv.world.block_entities.get(&POS).unwrap().clone();
+                    lp.common
+                        .lv
+                        .world
+                        .block_entities
+                        .replace(POS, entity)
+                        .unwrap();
+                    use_guest(game, lp, 13, AT);
+                    assert_eq!(lp.lv.lid_openers.get(&POS).copied(), Some(1));
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert_eq!(lids, [1]);
+                    assert!(sounds.iter().any(|s| s == "minecraft:block.chest.open"));
+                    assert_eq!(events, ["minecraft:container_open"]);
+                    recount(game, lp);
+                    assert_eq!(lp.lv.lid_openers.get(&POS).copied(), Some(1));
+                    assert_eq!(take_queued_lids(lp, AT), [1]);
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert!(lids.is_empty());
+                    assert!(sounds.is_empty());
+                    assert!(events.is_empty());
+                    game.guest_close_all(lp, 12);
+                    assert_eq!(lp.lv.lid_openers.get(&POS).copied(), Some(1));
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert!(lids.is_empty());
+                    assert!(sounds.is_empty());
+                    assert!(events.is_empty());
+                    game.guest_close_all(lp, 13);
+                    assert_eq!(lp.lv.lid_openers.get(&POS), None);
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert_eq!(lids, [0]);
+                    assert!(sounds.iter().any(|s| s == "minecraft:block.chest.close"));
+                    assert_eq!(events, ["minecraft:container_close"]);
+
+                    // Case 2: Five-tick recount runs before anyone opens the replacement (chest queued event + barrel edge check).
+                    use_guest(game, lp, 12, AT);
+                    take(game, lp, AT);
+                    let entity = lp.common.lv.world.block_entities.get(&POS).unwrap().clone();
+                    lp.common
+                        .lv
+                        .world
+                        .block_entities
+                        .replace(POS, entity)
+                        .unwrap();
+                    recount(game, lp);
+                    assert_eq!(lp.lv.lid_openers.get(&POS).copied(), None);
+                    assert_eq!(take_queued_lids(lp, AT), [0]);
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert!(lids.is_empty());
+                    assert!(sounds.is_empty());
+                    assert!(events.is_empty());
+                    use_guest(game, lp, 13, AT);
+                    assert_eq!(lp.lv.lid_openers.get(&POS).copied(), Some(1));
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert_eq!(lids, [1]);
+                    assert!(sounds.iter().any(|s| s == "minecraft:block.chest.open"));
+                    assert_eq!(events, ["minecraft:container_open"]);
+                    game.guest_close_all(lp, 12);
+                    game.guest_close_all(lp, 13);
+                    take(game, lp, AT);
+                    assert_eq!(
+                        game.level_set_block(lp, level, AT, barrel, BlockUpdateFlags::NEIGHBORS),
+                        Ok(true)
+                    );
+                    use_guest(game, lp, 12, AT);
+                    assert_eq!(lp.lv.lid_openers.get(&POS).copied(), Some(1));
+                    take(game, lp, AT);
+                    let entity = lp.common.lv.world.block_entities.get(&POS).unwrap().clone();
+                    lp.common
+                        .lv
+                        .world
+                        .block_entities
+                        .replace(POS, entity)
+                        .unwrap();
+                    recount(game, lp);
+                    assert_eq!(lp.lv.lid_openers.get(&POS).copied(), None);
+                    let (_, sounds, events, _) = take(game, lp, AT);
+                    assert!(
+                        sounds.is_empty(),
+                        "barrel recount emits no close sound: {sounds:?}"
+                    );
+                    assert!(
+                        events.is_empty(),
+                        "barrel recount emits no close event: {events:?}"
+                    );
+                    use_guest(game, lp, 13, AT);
+                    assert_eq!(lp.lv.lid_openers.get(&POS).copied(), Some(1));
+                    let (_, sounds, events, _) = take(game, lp, AT);
+                    assert!(sounds.iter().any(|s| s == "minecraft:block.barrel.open"));
+                    assert_eq!(events, ["minecraft:container_open"]);
+                    game.guest_close_all(lp, 12);
+                    game.guest_close_all(lp, 13);
+                    take(game, lp, AT);
+
+                    // Case 3: Host opens G1; unrelated and same-position guest block uses preserve host snapshot and tick_container_reach retires G1.
+                    let other_pos = (5, 64, 4);
+                    let other_at = [other_pos.0, other_pos.1, other_pos.2];
+                    assert_eq!(
+                        game.level_set_block(lp, level, AT, chest, BlockUpdateFlags::NEIGHBORS),
+                        Ok(true)
+                    );
+                    assert_eq!(
+                        game.level_set_block(
+                            lp,
+                            level,
+                            other_at,
+                            chest,
+                            BlockUpdateFlags::NEIGHBORS
+                        ),
+                        Ok(true)
+                    );
+                    use_host(game, lp, AT);
+                    assert_eq!(lp.common.pl.container, Some(POS));
+                    let host_snapshot = lp.pl.open_container_slots;
+                    assert!(host_snapshot.is_some());
+                    assert_eq!(lp.lv.lid_openers.get(&POS).copied(), Some(1));
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert_eq!(lids, [1]);
+                    assert!(sounds.iter().any(|s| s == "minecraft:block.chest.open"));
+                    assert_eq!(events, ["minecraft:container_open"]);
+                    use_guest(game, lp, 12, other_at);
+                    assert_eq!(lp.common.pl.container, Some(POS));
+                    assert_eq!(lp.pl.open_container_slots, host_snapshot);
+                    take(game, lp, other_at);
+                    recount(game, lp);
+                    assert_eq!(lp.lv.lid_openers.get(&POS).copied(), Some(1));
+                    assert_eq!(take_queued_lids(lp, AT), [1]);
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert!(lids.is_empty());
+                    assert!(sounds.is_empty());
+                    assert!(events.is_empty());
+                    game.guest_close_all(lp, 12);
+                    take(game, lp, other_at);
+                    let entity = lp.common.lv.world.block_entities.get(&POS).unwrap().clone();
+                    lp.common
+                        .lv
+                        .world
+                        .block_entities
+                        .replace(POS, entity)
+                        .unwrap();
+                    use_guest(game, lp, 13, AT);
+                    assert_eq!(lp.common.pl.container, Some(POS));
+                    assert_eq!(lp.pl.open_container_slots, host_snapshot);
+                    assert_eq!(lp.lv.lid_openers.get(&POS).copied(), Some(1));
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert_eq!(lids, [1]);
+                    assert!(sounds.iter().any(|s| s == "minecraft:block.chest.open"));
+                    assert_eq!(events, ["minecraft:container_open"]);
+                    recount(game, lp);
+                    assert_eq!(lp.lv.lid_openers.get(&POS).copied(), Some(1));
+                    assert_eq!(take_queued_lids(lp, AT), [1]);
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert!(lids.is_empty());
+                    assert!(sounds.is_empty());
+                    assert!(events.is_empty());
+                    game.tick_container_reach(lp);
+                    assert_eq!(lp.common.pl.container, None);
+                    assert_eq!(lp.pl.open_container_slots, None);
+                    assert_eq!(lp.lv.lid_openers.get(&POS).copied(), Some(1));
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert!(lids.is_empty());
+                    assert!(sounds.is_empty());
+                    assert!(events.is_empty());
+                    game.guest_close_all(lp, 13);
+                    assert_eq!(lp.lv.lid_openers.get(&POS), None);
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert_eq!(lids, [0]);
+                    assert!(sounds.iter().any(|s| s == "minecraft:block.chest.close"));
+                    assert_eq!(events, ["minecraft:container_close"]);
+
+                    // Case 4: Switching container families (chest -> shulker -> chest and reverse) never detaches counters from their generation.
+                    use_guest(game, lp, 12, AT);
+                    assert_eq!(lp.lv.lid_openers.get(&POS).copied(), Some(1));
+                    take(game, lp, AT);
+                    lp.common
+                        .lv
+                        .world
+                        .set(POS.0, POS.1, POS.2, shulker)
+                        .unwrap();
+                    lp.common.lv.world.block_entities.replace(
+                        POS,
+                        BlockEntity::for_block("minecraft:shulker_box").unwrap(),
+                    );
+                    use_guest(game, lp, 13, AT);
+                    assert_eq!(lp.lv.anims.shulkers.get(&AT).map(|s| s.open_count), Some(1));
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert_eq!(lids, [1]);
+                    assert!(
+                        sounds
+                            .iter()
+                            .any(|s| s == "minecraft:block.shulker_box.open")
+                    );
+                    assert_eq!(events, ["minecraft:container_open"]);
+                    game.guest_close_all(lp, 13);
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert_eq!(lids, [0]);
+                    assert!(
+                        sounds
+                            .iter()
+                            .any(|s| s == "minecraft:block.shulker_box.close")
+                    );
+                    assert_eq!(events, ["minecraft:container_close"]);
+                    lp.common.lv.world.set(POS.0, POS.1, POS.2, chest).unwrap();
+                    lp.common
+                        .lv
+                        .world
+                        .block_entities
+                        .replace(POS, BlockEntity::for_block("minecraft:chest").unwrap());
+                    use_guest(game, lp, 13, AT);
+                    assert_eq!(lp.lv.lid_openers.get(&POS).copied(), Some(1));
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert_eq!(lids, [1]);
+                    assert!(sounds.iter().any(|s| s == "minecraft:block.chest.open"));
+                    assert_eq!(events, ["minecraft:container_open"]);
+                    game.guest_close_all(lp, 12);
+                    game.guest_close_all(lp, 13);
+                    take(game, lp, AT);
+                    assert_eq!(
+                        game.level_set_block(lp, level, AT, shulker, BlockUpdateFlags::NEIGHBORS),
+                        Ok(true)
+                    );
+                    use_guest(game, lp, 12, AT);
+                    assert_eq!(lp.lv.anims.shulkers.get(&AT).map(|s| s.open_count), Some(1));
+                    take(game, lp, AT);
+                    lp.common.lv.world.set(POS.0, POS.1, POS.2, chest).unwrap();
+                    lp.common
+                        .lv
+                        .world
+                        .block_entities
+                        .replace(POS, BlockEntity::for_block("minecraft:chest").unwrap());
+                    use_guest(game, lp, 13, AT);
+                    game.guest_close_all(lp, 13);
+                    take(game, lp, AT);
+                    lp.common
+                        .lv
+                        .world
+                        .set(POS.0, POS.1, POS.2, shulker)
+                        .unwrap();
+                    lp.common.lv.world.block_entities.replace(
+                        POS,
+                        BlockEntity::for_block("minecraft:shulker_box").unwrap(),
+                    );
+                    use_guest(game, lp, 13, AT);
+                    assert_eq!(lp.lv.anims.shulkers.get(&AT).map(|s| s.open_count), Some(1));
+                    let (lids, sounds, events, _) = take(game, lp, AT);
+                    assert_eq!(lids, [1]);
+                    assert!(
+                        sounds
+                            .iter()
+                            .any(|s| s == "minecraft:block.shulker_box.open")
+                    );
+                    assert_eq!(events, ["minecraft:container_open"]);
+                    game.guest_close_all(lp, 12);
+                    game.guest_close_all(lp, 13);
+                    take(game, lp, AT);
+
+                    // Case 5: Host declared-mod containers bind open, recount, viewers, reach check, and close to generation snapshots.
+                    let mod_pos = (3, 64, 6);
+                    let mod_at = [mod_pos.0, mod_pos.1, mod_pos.2];
+                    lp.common
+                        .lv
+                        .world
+                        .set(mod_pos.0, mod_pos.1, mod_pos.2, stone)
+                        .unwrap();
+                    lp.common.lv.world.block_entities.insert(
+                        mod_pos,
+                        BlockEntity::Mod(Box::new(ModBlockEntity::new(
+                            "replacement_openers_probe:crate".into(),
+                            ModBlockEntityFields {
+                                items: vec![None; 9],
+                                ..Default::default()
+                            },
+                        ))),
+                    );
+                    lp.common.lv.world.block_entities.set_mod_containers(
+                        [(
+                            stone.0,
+                            Arc::new(ModContainer {
+                                slots: 9,
+                                menu: Some("minecraft:generic_3x3".into()),
+                                ..Default::default()
+                            }),
+                        )]
+                        .into_iter()
+                        .collect(),
+                    );
+                    game.server
+                        .lan
+                        .as_mut()
+                        .unwrap()
+                        .hub
+                        .update_guest(13, |g| g.sender.menu_extra_rev = 1);
+                    game.open_block_effect_menu(lp, mod_at);
+                    assert_eq!(lp.common.pl.container, Some(mod_pos));
+                    let host_mod_snapshot = lp.pl.open_container_slots;
+                    assert!(host_mod_snapshot.is_some());
+                    let (_, _, events, notices) = take(game, lp, mod_at);
+                    assert_eq!(notices, [(0, 1)]);
+                    assert_eq!(events, ["minecraft:container_open"]);
+                    // A console body has no connected player handle. Check the
+                    // acting viewer through a real guest before the menu handoff.
+                    let original = game.block_entity(lp, level, mod_at).unwrap();
+                    game.as_player(lp, 12, |game, lp| {
+                        game.record_open_container(lp, mod_pos);
+                        let viewer = game.native_acting_player(lp).unwrap();
+                        assert_eq!(
+                            original.viewers(&ServerAtRef { g: game, lp }),
+                            Some(vec![viewer])
+                        );
+                        let entity = lp
+                            .common
+                            .lv
+                            .world
+                            .block_entities
+                            .get(&mod_pos)
+                            .unwrap()
+                            .clone();
+                        lp.common
+                            .lv
+                            .world
+                            .block_entities
+                            .replace(mod_pos, entity)
+                            .unwrap();
+                        let replaced = game.block_entity(lp, level, mod_at).unwrap();
+                        assert_eq!(replaced.viewers(&ServerAtRef { g: game, lp }), Some(vec![]));
+                        lp.common.pl.container = None;
+                        lp.pl.open_container_slots = None;
+                    })
+                    .unwrap();
+                    game.as_player(lp, 13, |g, lp| g.open_block_effect_menu(lp, mod_at))
+                        .unwrap();
+                    assert_eq!(lp.common.pl.container, Some(mod_pos));
+                    assert_eq!(lp.pl.open_container_slots, host_mod_snapshot);
+                    let (_, _, events, notices) = take(game, lp, mod_at);
+                    assert_eq!(notices, [(0, 1)]);
+                    assert_eq!(events, ["minecraft:container_open"]);
+                    let guest13 = game.player(lp, 13).unwrap();
+                    let replacement = game.block_entity(lp, level, mod_at).unwrap();
+                    assert_eq!(
+                        replacement.viewers(&ServerAtRef { g: game, lp }),
+                        Some(vec![guest13])
+                    );
+                    game.level_data.game_time += 5;
+                    game.tick_mod_container_viewers(lp);
+                    let (_, _, events, notices) = take(game, lp, mod_at);
+                    assert_eq!(notices, [(1, 1)]);
+                    assert!(events.is_empty());
+                    game.tick_container_reach(lp);
+                    assert_eq!(lp.common.pl.container, None);
+                    let (_, _, events, notices) = take(game, lp, mod_at);
+                    assert!(notices.is_empty());
+                    assert!(events.is_empty());
+                    assert_eq!(
+                        replacement.viewers(&ServerAtRef { g: game, lp }),
+                        Some(vec![guest13])
+                    );
+                    game.guest_close_all(lp, 13);
+                    let (_, _, events, notices) = take(game, lp, mod_at);
+                    assert_eq!(notices, [(1, 0)]);
+                    assert_eq!(events, ["minecraft:container_close"]);
+                });
+            });
+        });
+    }
+
     #[test]
     #[ignore = "daily"]
     fn a_shulker_close_sounds_at_its_centre_when_the_listener_replaces_it() {

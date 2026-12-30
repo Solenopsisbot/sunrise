@@ -168,9 +168,8 @@ fn a_pack_lightmap_with_an_older_larger_info_block_draws() {
         &|b| b == INFO_BLOCK,
     )
     .expect("the shaders translate");
-    let mut core = lightmap_for(&device, Some(&program), &[], ShaderOrigin::Pack)
-        .unwrap_or_else(|e| panic!("{e}"))
-        .expect("the lightmap pipeline");
+    let mut core = lightmap_for(&device, Some(&program), &[], ShaderOrigin::Vanilla)
+        .unwrap_or_else(|e| panic!("{e}"));
     core.set_readback(&device, true);
     let pixels = draw(&device, &queue, &mut core, &PROBE);
     for (sky, block) in [(0usize, 0usize), (3, 5), (15, 15)] {
@@ -199,7 +198,8 @@ fn a_pack_lightmap_shader_fills_the_texture_by_sky_row_and_block_column() {
         &|b| b == INFO_BLOCK,
     )
     .expect("the shaders translate");
-    let mut core = CoreLightmap::new(&device, &program, &[]).expect("the lightmap pipeline");
+    let mut core = CoreLightmap::new(&device, &program, &[], ShaderOrigin::Vanilla)
+        .expect("the lightmap pipeline");
     core.set_readback(&device, true);
     let pixels = draw(&device, &queue, &mut core, &PROBE);
     for sky in 0..16usize {
@@ -304,7 +304,8 @@ fn stores_the_nearest_byte(device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
         &|b| b == INFO_BLOCK,
     )
     .expect("the shaders translate");
-    let mut core = CoreLightmap::new(device, &program, &[]).expect("the lightmap pipeline");
+    let mut core = CoreLightmap::new(device, &program, &[], ShaderOrigin::Vanilla)
+        .expect("the lightmap pipeline");
     core.set_readback(device, true);
     let pixels = draw(device, queue, &mut core, &PROBE);
     match (pixels[0], pixels[2]) {
@@ -355,7 +356,8 @@ fn vanillas_lightmap_shaders_draw_vanillas_light_texture() {
         );
         return;
     }
-    let mut core = CoreLightmap::new(&device, &program, &[]).expect("the lightmap pipeline");
+    let mut core = CoreLightmap::new(&device, &program, &[], ShaderOrigin::Vanilla)
+        .expect("the lightmap pipeline");
     core.set_readback(&device, true);
     let expected = vanilla_textures();
     for (info, want) in STATES.iter().zip(expected) {
@@ -389,7 +391,8 @@ fn the_light_texture_is_read_back_only_while_f3_charts_it() {
         &|b| b == INFO_BLOCK,
     )
     .expect("the shaders translate");
-    let mut core = CoreLightmap::new(&device, &program, &[]).expect("the lightmap pipeline");
+    let mut core = CoreLightmap::new(&device, &program, &[], ShaderOrigin::Vanilla)
+        .expect("the lightmap pipeline");
     // One frame: its uniforms, its draw, its submission, and the readback it starts (if any).
     let frame = |core: &mut CoreLightmap, info: &LightmapInfo| {
         let (buffer, data) = core.uniforms([0; 48], info);
@@ -499,7 +502,8 @@ fn a_lightmap_shader_reads_its_expression_uniforms_values() {
         return;
     };
     let (program, expressions) = expression_lightmap(0, 2);
-    let mut core = CoreLightmap::new(&device, &program, &expressions).expect("the pipeline");
+    let mut core = CoreLightmap::new(&device, &program, &expressions, ShaderOrigin::Vanilla)
+        .expect("the pipeline");
     core.set_readback(&device, true);
     let names: Vec<String> = (core.extra.values().iter())
         .map(|(e, _)| e.name.clone())
@@ -561,7 +565,8 @@ fn a_lightmap_shader_reads_poly_globals() {
             &[INFO_BLOCK, sunrise_polytone::globals::BLOCK],
         )
         .expect("the uniforms resolve");
-    let mut core = CoreLightmap::new(&device, &program, &expressions).expect("the pipeline");
+    let mut core = CoreLightmap::new(&device, &program, &expressions, ShaderOrigin::Vanilla)
+        .expect("the pipeline");
     core.set_readback(&device, true);
     assert!(core.extra.reads_globals());
     core.extra.evaluate(&Default::default());
@@ -581,12 +586,7 @@ fn a_lightmap_shader_reads_poly_globals() {
     }
 }
 
-/// A device binds at most `max_uniform_buffers_per_shader_stage` blocks to each stage (12 by
-/// default): each block counts only for the stages that read it. Seven expression uniforms in
-/// each stage are drawn (seven and eight with `LightmapInfo`), and eleven in the fragment stage
-/// beside `LightmapInfo`; twelve there are past wgpu's default limit, which vanilla's device
-/// isn't held to: the light texture is computed natively and the pack stays, the note naming
-/// the stage, its 13 blocks and the limit.
+/// Each block counts only for the stages that read it, and one past the device's per-stage limit fails the load.
 #[test]
 #[ignore = "daily"]
 fn a_lightmap_shaders_blocks_count_for_the_stages_that_read_them() {
@@ -597,64 +597,61 @@ fn a_lightmap_shaders_blocks_count_for_the_stages_that_read_them() {
     assert_eq!(device.limits().max_uniform_buffers_per_shader_stage, 12);
     let made = |vertex, fragment| {
         let (program, expressions) = expression_lightmap(vertex, fragment);
-        let past = program.past_device_limit(&device.limits(), &[wgpu::TextureFormat::Rgba8Unorm]);
-        let made = lightmap_for(&device, Some(&program), &expressions, ShaderOrigin::Pack)
-            .unwrap_or_else(|e| panic!("{e}"))
-            .is_some();
-        (made, past)
+        lightmap_for(&device, Some(&program), &expressions, ShaderOrigin::Pack).map(|_| ())
     };
-    assert_eq!(made(7, 7), (true, None));
-    assert_eq!(made(0, 11), (true, None));
-    assert_eq!(
-        made(0, 12),
-        (
-            false,
-            Some(sunrise_glsl::PastDeviceLimit::UniformBlocks {
-                stage: wgpu::ShaderStages::FRAGMENT,
-                blocks: 13,
-                limit: 12
-            })
-        )
-    );
+    assert_eq!(made(7, 7), Ok(()));
+    assert_eq!(made(0, 11), Ok(()));
+    let past = sunrise_glsl::PastDeviceLimit::UniformBlocks {
+        stage: wgpu::ShaderStages::FRAGMENT,
+        blocks: 13,
+        limit: 12,
+    };
+    let pipeline = crate::hud::pack_text::LIGHTMAP[0].pipeline;
+    assert_eq!(made(0, 12), Err(format!("{pipeline}: {past}")));
 }
 
-/// What F3's lightmap chart paints across the chart closing and opening again (the renderer's
-/// `lightmap_sample`): only pixels of the texture drawn now, never an old sample. No adapter needed: the chart's state alone.
+/// F3's lightmap chart shows only the texture drawn now, across it closing, reopening and the texture changing hands.
 #[test]
 fn the_lightmap_chart_never_shows_a_stale_sample() {
     let mut chart = LightmapChart::new();
-    let (pack, native) = (Drawn::now(true), Drawn::now(false));
-    assert_eq!((pack, native), (Drawn::Pack, Drawn::Native));
-    assert_eq!(chart.shown(pack), None, "nothing read yet");
-    // The chart open: a pack-drawn copy lands.
+    let (drawn, uploaded) = (Drawn::now(true), Drawn::now(false));
+    assert_eq!((drawn, uploaded), (Drawn::Shader, Drawn::Uploaded));
+    assert_eq!(chart.shown(drawn), None, "nothing read yet");
+    // The chart open: a drawn copy lands.
     chart.pixels = [9; 16 * 16 * 4];
-    chart.pack_copied();
-    assert_eq!(chart.shown(pack), Some(&[9; 16 * 16 * 4]));
+    chart.copied();
+    assert_eq!(chart.shown(drawn), Some(&[9; 16 * 16 * 4]));
     // Closed, then opened again: nothing until a fresh copy.
-    chart.forget_pack();
-    assert_eq!(chart.shown(pack), None);
+    chart.forget_drawn();
+    assert_eq!(chart.shown(drawn), None);
     chart.pixels = [10; 16 * 16 * 4];
-    chart.pack_copied();
-    assert_eq!(chart.shown(pack), Some(&[10; 16 * 16 * 4]));
-    // The native path's pixels replace the pack's copy, and are not the pack's texture.
-    assert_eq!(chart.shown(native), None);
-    chart.native([255; 16 * 16 * 4]);
-    assert_eq!(chart.shown(native), Some(&[255; 16 * 16 * 4]));
-    assert_eq!(chart.shown(pack), None);
-    // Closing the chart leaves a native sample alone: it is current.
-    chart.forget_pack();
-    assert_eq!(chart.shown(native), Some(&[255; 16 * 16 * 4]));
+    chart.copied();
+    assert_eq!(chart.shown(drawn), Some(&[10; 16 * 16 * 4]));
+    // A palette takes over: the drawn copy is not its texture, until its pixels go up.
+    assert_eq!(chart.shown(uploaded), None);
+    chart.uploaded([200; 16 * 16 * 4]);
+    assert_eq!(chart.shown(uploaded), Some(&[200; 16 * 16 * 4]));
+    // The shader drawing again: the palette's pixels are not its texture.
+    assert_eq!(chart.shown(drawn), None);
+    // Closing the chart leaves an uploaded sample alone: it is current.
+    chart.forget_drawn();
+    assert_eq!(chart.shown(uploaded), Some(&[200; 16 * 16 * 4]));
 }
 
-/// The `notGamma` scale multiplies left to right as `lightmap.fsh` writes it. At 0.0015 Java's
-/// float `1.0f - x * x * x * x` (jshell) gives bits 1002711808; squaring twice gives 1002711680.
+/// No lightmap program, as from resources without the game's own pair, fails the reload.
 #[test]
-fn the_not_gamma_scale_multiplies_in_the_shaders_order() {
-    assert_eq!(max_scaled(0.0015).to_bits(), 1_002_711_808);
+#[ignore = "daily"]
+fn no_lightmap_program_fails_the_load() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((device, _)) = device() else {
+        return;
+    };
+    let pipeline = crate::hud::pack_text::LIGHTMAP[0].pipeline;
+    let refused = lightmap_for(&device, None, &[], ShaderOrigin::Vanilla).map(|_| ());
+    assert_eq!(refused, Err(format!("{pipeline}: no lightmap shader")));
 }
 
-/// A pack's custom lightmaps for the selection tests: the Overworld's, 32 rows (no night vision
-/// rows), every sky level 200 and every block level 0.
+/// The Overworld's custom lightmaps for the selection tests: 32 rows, every sky level 200, every block level 0.
 struct Overworld(sunrise_optifine::lightmap::Lightmaps);
 
 impl crate::custom_lightmap::Lightmaps for Overworld {
@@ -723,9 +720,7 @@ fn weather(world: i32) -> Option<crate::custom_lightmap::Weather> {
     })
 }
 
-/// The renderer's selection with a real pack lightmap behind it: a pack's own
-/// shader, then the world's palette when it serves the frame, then the default (vanilla's shader
-/// where one is installed).
+/// The renderer's selection: a pack's own shader, then the world's palette when it serves, then vanilla's shader.
 #[test]
 fn the_light_texture_source_is_pack_shader_then_palette_then_default() {
     let maps = overworld();
@@ -759,4 +754,371 @@ fn the_light_texture_source_is_pack_shader_then_palette_then_default() {
             "{shader:?} {w:?} {nv}"
         );
     }
+}
+
+/// Vanilla 26.3's light textures for made-up inputs (each `LightmapRenderState` as float bits), drawn by the player's own client outside the tree: `SUNRISE_LIGHTMAP_WITNESS`, else `.local/witness/26.3/lightmap/witness.json`.
+fn captures() -> Vec<(String, LightmapInfo, [u8; 16 * 16 * 4])> {
+    let path = std::env::var_os("SUNRISE_LIGHTMAP_WITNESS")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.local/witness")
+                .join(sunrise_core::VANILLA_VERSION)
+                .join("lightmap/witness.json")
+        });
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "no vanilla light textures at {} (generate with tools/test_lightmap_parity.py --record-only): {e}",
+            path.display()
+        )
+    });
+    let file: serde_json::Value = serde_json::from_str(&text).expect("the captures");
+    let float = |v: &serde_json::Value| f32::from_bits(v.as_u64().expect("float bits") as u32);
+    let vec3 = |v: &serde_json::Value| {
+        let a = v.as_array().expect("three floats");
+        [float(&a[0]), float(&a[1]), float(&a[2])]
+    };
+    let captures = file.as_object().expect("captures by name");
+    (captures.iter())
+        .map(|(name, capture)| {
+            let i = &capture["inputs"];
+            let info = LightmapInfo {
+                sky_factor: float(&i["sky_factor"]),
+                block_factor: float(&i["block_factor"]),
+                night_vision: float(&i["night_vision"]),
+                darkness: float(&i["darkness"]),
+                boss_darkening: float(&i["boss_darkening"]),
+                brightness: float(&i["brightness"]),
+                block_light_tint: vec3(&i["block_light_tint"]),
+                sky_light_color: vec3(&i["sky_light_color"]),
+                ambient_color: vec3(&i["ambient_color"]),
+                night_vision_color: vec3(&i["night_vision_color"]),
+            };
+            let hex = capture["texels"].as_str().expect("the texels");
+            assert_eq!(hex.len(), 16 * 16 * 4 * 2, "{name}: every texel");
+            let mut texels = [0u8; 16 * 16 * 4];
+            for (byte, pair) in texels.iter_mut().zip(hex.as_bytes().chunks(2)) {
+                *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+            }
+            (name.clone(), info, texels)
+        })
+        .collect()
+}
+
+/// Made-up light texture inputs: only the sky's factor differs between two of them.
+fn light_state(sky_factor: f32) -> LightmapInfo {
+    LightmapInfo {
+        sky_factor,
+        block_factor: 1.4,
+        night_vision: 0.0,
+        darkness: 0.0,
+        boss_darkening: 0.0,
+        brightness: 0.5,
+        block_light_tint: [1.0, 0.9, 0.7],
+        sky_light_color: [1.0; 3],
+        ambient_color: [0.05; 3],
+        night_vision_color: [0.6; 3],
+    }
+}
+
+/// A world frame whose light texture inputs are `info`'s, as `Renderer::update_lightmap` reads them.
+fn lit_frame<'a>(hud: &'a crate::hud::HudBatch, info: &LightmapInfo) -> crate::gfx::Frame<'a> {
+    let mut frame = crate::gfx::frame_tests::frame(hud);
+    frame.title = false;
+    frame.sky.sky_light_factor = info.sky_factor;
+    frame.sky.block_light_tint = info.block_light_tint;
+    frame.sky.sky_light_color = info.sky_light_color;
+    frame.sky.ambient_light_color = info.ambient_color;
+    frame.block_flicker = info.block_factor - 1.4;
+    frame.night_vision = info.night_vision;
+    frame.darkness = (0.0, info.darkness);
+    frame.boss_darken = info.boss_darkening;
+    assert_eq!(
+        (1.4 + frame.block_flicker).to_bits(),
+        info.block_factor.to_bits()
+    );
+    assert_eq!(
+        info.night_vision_color, [0.6; 3],
+        "the night vision colour the renderer gives"
+    );
+    frame
+}
+
+/// The no-pack selection: the game's own lightmap pair from the prepared resources, set as `build_renderer` does.
+fn set_default_shader(renderer: &mut crate::gfx::Renderer) {
+    let root = crate::prepared_test_root::prepared_root(&[&[
+        "assets/minecraft/shaders/core/lightmap.fsh",
+        "assets/minecraft/shaders/core/screenquad.vsh",
+    ]]);
+    let game = crate::resource_source::ResourceSource::directory(root);
+    let mut atlas = crate::hud::HudAtlas::boot();
+    atlas.load_pack_shaders(&game, &game);
+    assert_eq!(atlas.lightmap_origin, ShaderOrigin::Vanilla);
+    (renderer.set_lightmap_shader(
+        atlas.lightmap_shader.as_deref(),
+        &atlas.lightmap_expressions,
+        atlas.lightmap_origin,
+    ))
+    .expect("the game's own lightmap pipeline");
+}
+
+/// One frame's light texture through `Renderer::update_lightmap`, submitted; `wait` lets its F3 readback finish.
+fn lightmap_frame(renderer: &mut crate::gfx::Renderer, frame: &crate::gfx::Frame, wait: bool) {
+    let mut encoder = renderer.device.create_command_encoder(&Default::default());
+    renderer.update_lightmap(&mut encoder, frame);
+    renderer.uploads.finish(&encoder);
+    renderer.queue.submit([encoder.finish()]);
+    if let Some(read) = renderer.core_lightmap.as_mut().and_then(|c| c.submitted()) {
+        read();
+    }
+    if wait {
+        let poll = renderer.device.poll(wgpu::PollType::wait_indefinitely());
+        poll.unwrap();
+    }
+}
+
+/// The renderer's light texture, every byte.
+fn light_texture(renderer: &crate::gfx::Renderer) -> [u8; 16 * 16 * 4] {
+    let read = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: ROW * 16,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = renderer.device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        renderer.lightmap.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &read,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(ROW as u32),
+                rows_per_image: Some(16),
+            },
+        },
+        renderer.lightmap.size(),
+    );
+    renderer.queue.submit([encoder.finish()]);
+    read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    let poll = renderer.device.poll(wgpu::PollType::wait_indefinitely());
+    poll.unwrap();
+    let data = read.slice(..).get_mapped_range().unwrap();
+    let mut pixels = [0u8; 16 * 16 * 4];
+    for row in 0..16 {
+        pixels[row * 64..][..64].copy_from_slice(&data[row * ROW as usize..][..64]);
+    }
+    pixels
+}
+
+/// With no pack, `Renderer::update_lightmap` draws vanilla 26.3's captured light textures, every byte.
+#[test]
+#[ignore = "daily"]
+fn the_default_light_texture_is_vanillas_captured_one() {
+    in_renderer(
+        "the_default_light_texture_is_vanillas_captured_one",
+        |renderer| {
+            set_default_shader(renderer);
+            if !stores_the_nearest_byte(&renderer.device, &renderer.queue) {
+                crate::gfx::test_gpu::skip_or_fail(
+                    "this adapter does not store a unorm byte as the nearest one",
+                );
+                return;
+            }
+            let hud = crate::hud::HudBatch::new([16, 16], GUI_SCALE);
+            let captures = captures();
+            assert!(captures.iter().any(|(name, ..)| name == "night"));
+            for (name, info, want) in captures {
+                renderer.gamma = info.brightness;
+                lightmap_frame(renderer, &lit_frame(&hud, &info), true);
+                let got = light_texture(renderer);
+                let differing = (0..got.len()).filter(|&i| got[i] != want[i]).count();
+                assert_eq!(differing, 0, "{name}: bytes that differ from vanilla's");
+            }
+        },
+    );
+}
+
+/// A shader copy in flight when a palette takes over is dropped: F3's chart never shows it after the shader returns.
+#[test]
+#[ignore = "daily"]
+fn a_copy_in_flight_across_a_palette_is_never_charted() {
+    in_renderer(
+        "a_copy_in_flight_across_a_palette_is_never_charted",
+        |renderer| {
+            set_default_shader(renderer);
+            renderer.set_lightmap_readback(true);
+            renderer.set_custom_lightmap(Arc::new(overworld()));
+            let hud = crate::hud::HudBatch::new([16, 16], GUI_SCALE);
+            let (day, night) = (light_state(1.0), light_state(0.0));
+            // The shader draws day; its copy is still mapping when the palette's frame comes.
+            renderer.gamma = day.brightness;
+            lightmap_frame(renderer, &lit_frame(&hud, &day), false);
+            renderer.set_lightmap_weather(weather(0).expect("the Overworld's weather"));
+            lightmap_frame(renderer, &lit_frame(&hud, &day), true);
+            assert_eq!(
+                renderer.lightmap_drawn,
+                Drawn::Uploaded,
+                "the palette's frame"
+            );
+            // The shader draws night: day's copy is not its texture.
+            renderer.gamma = night.brightness;
+            lightmap_frame(renderer, &lit_frame(&hud, &night), true);
+            assert_eq!(
+                renderer.lightmap_sample(),
+                None,
+                "no sample until night's copy"
+            );
+            lightmap_frame(renderer, &lit_frame(&hud, &night), true);
+            let drawn = light_texture(renderer);
+            assert_eq!(renderer.lightmap_sample(), Some(&drawn), "night's own copy");
+        },
+    );
+}
+
+/// A renderer made without the menu bundle's atlas (a replay's) draws the default selection's light texture from the game's resources; without the pair it is refused.
+#[test]
+#[ignore = "daily"]
+fn the_games_resources_give_a_bare_renderer_the_default_light_texture() {
+    in_renderer(
+        "the_games_resources_give_a_bare_renderer_the_default_light_texture",
+        |renderer| {
+            let hud = crate::hud::HudBatch::new([16, 16], GUI_SCALE);
+            let night = light_state(0.0);
+            renderer.gamma = night.brightness;
+            set_default_shader(renderer);
+            lightmap_frame(renderer, &lit_frame(&hud, &night), true);
+            let want = light_texture(renderer);
+            assert!(want.iter().any(|&byte| byte < 255), "a night light texture");
+            let empty = tempfile::tempdir().unwrap();
+            let refused = renderer
+                .set_game_lightmap_shader(&crate::resource_source::ResourceSource::directory(
+                    empty.path().to_path_buf(),
+                ))
+                .unwrap_err();
+            assert!(
+                refused.starts_with("minecraft:pipeline/lightmap"),
+                "{refused}"
+            );
+            renderer.core_lightmap = None;
+            let root = crate::prepared_test_root::prepared_root(&[&[
+                "assets/minecraft/shaders/core/lightmap.fsh",
+                "assets/minecraft/shaders/core/screenquad.vsh",
+            ]]);
+            let game = crate::resource_source::ResourceSource::directory(root);
+            renderer
+                .set_game_lightmap_shader(&game)
+                .expect("the game's own lightmap pipeline");
+            let core = renderer.core_lightmap.as_ref().expect("a lightmap shader");
+            assert_eq!(core.origin, ShaderOrigin::Vanilla);
+            lightmap_frame(renderer, &lit_frame(&hud, &night), true);
+            assert_eq!(light_texture(renderer), want);
+        },
+    );
+}
+
+const GUI_SCALE: crate::hud::GuiScale = crate::hud::GuiScale {
+    requested: 1,
+    unicode: false,
+};
+
+/// What tells this test binary it is `in_renderer`'s child.
+const RENDERER_CHILD: &str = "SUNRISE_CORE_LIGHTMAP_RENDERER_CHILD";
+
+/// Runs `fixture` on a real `Renderer` in a child process running only `test` (a window needs its own event loop).
+fn in_renderer(test: &str, fixture: fn(&mut crate::gfx::Renderer)) {
+    if std::env::var_os(RENDERER_CHILD).is_some() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        run_renderer(fixture);
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            &format!("gfx::core_lightmap::tests::{test}"),
+            "--ignored",
+            "--nocapture",
+        ])
+        .current_dir(scratch.path())
+        .env(RENDERER_CHILD, "1")
+        .env("SUNRISE_LAUNCHER_NO_SELF_UPDATE", "1")
+        .env("SUNRISE_NO_AUDIO", "1")
+        .env("SUNRISE_TELEMETRY_URL", "off");
+    for name in [
+        "SUNRISE_HOME",
+        "SUNRISE_LAUNCHER_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+    ] {
+        let home = scratch.path().join(name);
+        std::fs::create_dir(&home).unwrap();
+        command.env(name, home);
+    }
+    assert!(
+        command.status().unwrap().success(),
+        "{test} failed in its renderer"
+    );
+}
+
+/// The window and renderer `in_renderer`'s child gives its fixture.
+struct RendererApp(fn(&mut crate::gfx::Renderer));
+
+impl winit::application::ApplicationHandler for RendererApp {
+    fn resumed(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+        let attributes = winit::window::Window::default_attributes().with_visible(false);
+        let window = Arc::new(event_loop.create_window(attributes).unwrap());
+        let white = [255u8; 4];
+        let zero = [0u8; 4];
+        let mut renderer = pollster::block_on(crate::gfx::Renderer::new(
+            window,
+            true,
+            &white,
+            1,
+            1,
+            1,
+            &[],
+            &[],
+            (&white, 1, 1),
+            None,
+            (&zero, 1, 1),
+            (&zero, 1, 1),
+            (&zero, 1),
+            Arc::new(crate::gfx::panorama::Faces::colour([0, 0, 0, 255])),
+            None,
+            crate::gfx::RendererDevice::New,
+            crate::graphics::GraphicsApi::Vulkan,
+            false,
+            (false, false),
+            &crate::graphics::Graphics::default(),
+            Default::default(),
+            Default::default(),
+        ))
+        .expect("a renderer");
+        (self.0)(&mut renderer);
+        event_loop.exit();
+    }
+    fn window_event(
+        &mut self,
+        _: &winit::event_loop::ActiveEventLoop,
+        _: winit::window::WindowId,
+        _: winit::event::WindowEvent,
+    ) {
+    }
+}
+
+fn run_renderer(fixture: fn(&mut crate::gfx::Renderer)) {
+    let mut builder = winit::event_loop::EventLoop::builder();
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        builder.with_any_thread(true);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        builder.with_any_thread(true);
+    }
+    let event_loop = builder.build().unwrap();
+    event_loop.run_app(&mut RendererApp(fixture)).unwrap();
 }

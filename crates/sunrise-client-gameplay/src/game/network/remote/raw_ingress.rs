@@ -34,24 +34,33 @@ pub struct ListenerTurn {
 #[cfg(any(test, feature = "test-support"))]
 impl crate::game::ClientGame<'_> {
     pub fn wait_for_test_remote_event(&mut self, until: impl Fn(&Event) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // Only a hang guard: a reader that ends reports `Disconnected`, which fails at once.
+        const HANG: Duration = Duration::from_secs(60);
+        let deadline = Instant::now() + HANG;
         let remote = self.client.remote.as_mut().unwrap();
         let mut backlog = std::mem::take(&mut remote.backlog);
+        remote.receive_credited_backlog(&mut backlog);
+        let mut seen = 0;
         loop {
-            remote.receive_credited_backlog(&mut backlog);
-            if backlog
-                .iter()
-                .any(|item| matches!(item, Received::Event(event, _) if until(event)))
-            {
-                break;
+            for item in backlog.iter().skip(seen) {
+                let Received::Event(event, _) = item else {
+                    continue;
+                };
+                if until(event) {
+                    remote.backlog = backlog;
+                    return;
+                }
+                if let Event::Disconnected { reason, .. } = event {
+                    panic!("the session ended before the expected event: {reason}");
+                }
             }
-            assert!(
-                Instant::now() < deadline,
-                "expected event did not reach main"
-            );
-            std::thread::yield_now();
+            seen = backlog.len();
+            let receipt = remote
+                .session
+                .wait_event(deadline.saturating_duration_since(Instant::now()))
+                .expect("expected event did not reach main");
+            backlog.push_back(remote.credited(receipt));
         }
-        remote.backlog = backlog;
     }
 }
 

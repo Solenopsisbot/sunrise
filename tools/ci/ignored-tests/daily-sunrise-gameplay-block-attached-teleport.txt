@@ -1,0 +1,1 @@
+sunrise-gameplay game::server_side::commands::data::summoned_base_tests::a_block_attached_entity_stands_at_its_place_on_the_block_it_is_sent_to lib daily resources

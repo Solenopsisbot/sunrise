@@ -52,7 +52,7 @@ pub enum BlockEntity {
     Furnace(Furnace),
     Brewing(Box<BrewingStand>),
     /// Signs and hanging signs (`SignBlockEntity`).
-    Sign(SignData),
+    Sign(Box<SignData>),
     /// `JukeboxBlockEntity`: the record and its `JukeboxSongPlayer`.
     Jukebox(Jukebox),
     /// `BeaconBlockEntity`.
@@ -69,7 +69,7 @@ pub enum BlockEntity {
     /// custom name of the golem it was (`createStatue`).
     CopperGolemStatue(Compound),
     /// `CrafterBlockEntity`.
-    Crafter(Crafter),
+    Crafter(Box<Crafter>),
     /// `SpawnerBlockEntity` (`crate::mobs::spawner`).
     Spawner(Box<Spawner>),
     /// `TrialSpawnerBlockEntity` (`crate::mobs::trial_spawner`).
@@ -231,9 +231,6 @@ pub struct Crafter {
     /// only at 1 ([`Crafter::is_triggered`]).
     pub triggered: i32,
     pub crafting_ticks: i32,
-    /// The block state's `triggered` when last ticked (not saved): the block
-    /// entity flag follows it only when it changes (`CrafterBlock.neighborChanged`).
-    pub state_triggered: Option<bool>,
 }
 impl Crafter {
     /// `CrafterBlockEntity.isTriggered`: `containerData.get(9) == 1`.
@@ -287,9 +284,6 @@ pub struct Jukebox {
     /// reference exists. Keep this separate from legacy playback adoption.
     pub song_clock_present: bool,
     pub playing: bool,
-    /// A clock a save brought back, not playing yet: `setSongWithoutPlaying`
-    /// keeps the song and its clock without the sound's level event 1010.
-    pub loaded_clock: bool,
 }
 impl Jukebox {
     /// `JukeboxBlockEntity.getTheItem`: the disc it holds.

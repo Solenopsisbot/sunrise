@@ -1,0 +1,2 @@
+# What a blast knocks loose (#8437).
+sunrise-client cut_layout::game::server_side::lan_pvp::tests::what_a_player_killed_by_a_blast_drops_survives_that_blast lib daily resources

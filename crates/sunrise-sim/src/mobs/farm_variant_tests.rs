@@ -580,7 +580,7 @@ fn pack_chicken_variant_spawns_round_trips_loot_view_and_egg() {
         Some(Tag::String("pack:golden_hen".into())),
     );
     let mut egg = Projectile::new(ProjectileKind::Egg, Vec3::ZERO, None);
-    egg.set_egg_item(&egg_stack);
+    egg.set_thrown_item(Some(egg_stack.clone()));
     assert_eq!(egg.egg_variant.as_deref(), Some("pack:golden_hen"));
     assert_eq!(
         egg.egg_variant
